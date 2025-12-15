@@ -1,0 +1,18 @@
+#ifndef JOB_BOARD_H
+#define JOB_BOARD_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include "internal/common.h"
+
+uint64_t job_board_init(JobBoardHandle* handle, bool should_create);
+
+uint64_t job_queues_init(MPPHandle* handle, bool should_create);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  // JOB_BOARD_H

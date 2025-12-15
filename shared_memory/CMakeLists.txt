@@ -1,0 +1,103 @@
+
+cmake_minimum_required(VERSION 3.15)
+
+# Project name and language
+project(shared_memory LANGUAGES C CXX)
+
+# Enforce C23
+set(CMAKE_C_STANDARD 23)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+include(FetchContent)
+
+# --- Configuration ---
+
+
+set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -std=c23 -fPIC -pthread")
+
+# Enable testing
+option(ENABLE_TESTING "Enable building of tests" ON)
+option(ENABLE_BENCH "Enable building of benchmarks" ON)
+
+
+# --- Directories ---
+
+
+set(SRC_DIR src)
+set(INCLUDE_DIR include)
+set(TEST_DIR tests)
+set(BENCH_DIR bench)
+
+
+# --- Third party ---
+
+
+set(TRACY_ENABLE ON)
+set(TRACY_NO_EXIT ON)
+FetchContent_Declare(
+    tracy
+    GIT_REPOSITORY https://github.com/wolfpld/tracy
+    GIT_TAG master
+    GIT_SHALLOW TRUE
+    GIT_PROGRESS TRUE
+)
+FetchContent_MakeAvailable(tracy)
+
+
+# --- Library Definition ---
+
+
+include_directories(${INCLUDE_DIR})
+include_directories(${SRC_DIR})
+
+file(GLOB LIBRARY_SRCS CONFIGURE_DEPENDS "${SRC_DIR}/*.c")
+
+add_library(${PROJECT_NAME} SHARED ${LIBRARY_SRCS})
+
+
+# --- Tests ---
+
+
+if(ENABLE_TESTING)
+    enable_testing()
+    message(STATUS "Building tests...")
+
+    file(GLOB_RECURSE BENCH_SRCS CONFIGURE_DEPENDS "${TEST_DIR}/*.c")
+
+    foreach(BENCH_SRC ${BENCH_SRCS})
+        message(${BENCH_SRC})
+
+        get_filename_component(TEST_NAME ${BENCH_SRC} NAME_WE)
+
+        add_executable(${TEST_NAME} ${BENCH_SRC})
+        target_compile_options(${TEST_NAME} PRIVATE $<$<CONFIG:Debug>:-g>)
+        target_link_libraries(${TEST_NAME} ${PROJECT_NAME})
+        add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
+    endforeach()
+endif()
+
+
+# --- Benches ---
+
+
+if(ENABLE_BENCH)
+    enable_testing()
+    message(STATUS "Building benches...")
+
+    file(GLOB_RECURSE BENCH_SRCS CONFIGURE_DEPENDS "${BENCH_DIR}/*.cpp")
+
+    foreach(BENCH_SRC ${BENCH_SRCS})
+        message(${BENCH_SRC})
+
+        get_filename_component(BENCH_NAME ${BENCH_SRC} NAME_WE)
+
+        add_executable(${BENCH_NAME} ${BENCH_SRC})
+        target_compile_options(${BENCH_NAME} PRIVATE $<$<CONFIG:Debug>:-g>)
+        target_link_libraries(${BENCH_NAME} PUBLIC ${PROJECT_NAME} TracyClient)
+        target_include_directories(${BENCH_NAME} PRIVATE TracyClient)
+
+        # This is not the correct func...
+        add_test(NAME ${BENCH_NAME} COMMAND ${BENCH_NAME})
+    endforeach()
+endif()
