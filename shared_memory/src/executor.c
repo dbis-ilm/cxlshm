@@ -156,6 +156,10 @@ int executor_finish_job(const JobBoardHandle* handle, Job* task,
     task->state.result_code = result_code;
     task->meta.result_payload = result_payload;
 
+    if (task->meta._params != INVALID_SHM_OBJ) {
+      shm_free(&handle->alloc_handle, task->meta._params);
+    }
+
     LOG_INF(API_PRINT_PREFIX
             "[%u] Executor finished task %u with status %u and result code %u. "
             "Result: '%s'\n",

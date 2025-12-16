@@ -132,7 +132,7 @@ int main() {
   //                  time until job status return
 
   param_thread_count = 2;
-  param_jobs = 100;  // 1000000
+  param_jobs = JOBS;
 
   // Setup a size that we map
   shm_unlink(BENCH_BOARD_NAME);
