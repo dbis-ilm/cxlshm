@@ -132,7 +132,7 @@ typedef struct {
 // Struct used by clients to identify a shared memory allocator instance
 typedef struct {
   AllocatorState* base_addr;
-  const uint8_t instance_id;
+  uint8_t instance_id;
 } shared_mem_allocator_handle;
 
 bool shm_alloc_handle_valid(shared_mem_allocator_handle* handle);

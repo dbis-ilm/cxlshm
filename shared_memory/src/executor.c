@@ -31,7 +31,10 @@ bool executor_init(JobBoardHandle* jbh) {
   // TODO err handling?
 
   if (job_board_init(jbh, false) != 0) {
-    LOG_ERR(API_PRINT_PREFIX "job_board_init failed", "");
+    LOG_ERR(API_PRINT_PREFIX
+            "[?%u]"
+            "job_board_init failed",
+            jbh->instance_board_id);
     exit(1);
   }
 
@@ -119,24 +122,27 @@ Job* executor_job_wait(const JobBoardHandle* handle) {
           shm_map_read(&handle->alloc_handle, handle->tasks[i].meta._params);
         }
 
-        return &handle->tasks[i];  // Return pointer to the claimed task
+        TRACY_ZONE_END
+        return &handle->tasks[i];
       }
     }
 
     _sleep();
   }
-
-  TRACY_ZONE_END
 }
 
 int executor_wd_reset(const JobBoardHandle* handle, Job* task) {
   assert(handle != NULL);
   assert(task != NULL);
 
+  TRACY_ZONE_START
+
   atomic_store(&task->state.watchdog_timeout,
                time(NULL) + WDT_DEF_SECONDS_INCREMENT);
 
-  return 0;
+  TRACY_ZONE_END
+
+  return LIB_SUCCESS;
 }
 
 int executor_finish_job(const JobBoardHandle* handle, Job* task,
@@ -146,35 +152,42 @@ int executor_finish_job(const JobBoardHandle* handle, Job* task,
 
   TRACY_ZONE_START
 
+  int retval = LIB_SUCCESS;
+
   // Only allow finishing if current status is IN_PROGRESS
   job_status_t expected_status = TASK_STATUS_IN_PROGRESS;
-  job_status_t result_status =
-      result_code == LIB_SUCCESS ? TASK_STATUS_FINISHED : TASK_STATUS_CANCELD;
-
+  job_status_t transition = TASK_STATUS_TRANSITION;
   if (atomic_compare_exchange_strong(&task->state.status, &expected_status,
-                                     result_status)) {
+                                     transition)) {
+    // Now we can savely edit the job
     task->state.result_code = result_code;
     task->meta.result_payload = result_payload;
-
     if (task->meta._params != INVALID_SHM_OBJ) {
       shm_free(&handle->alloc_handle, task->meta._params);
     }
+
+    job_status_t result_status =
+        result_code == LIB_SUCCESS ? TASK_STATUS_FINISHED : TASK_STATUS_CANCELD;
 
     LOG_INF(API_PRINT_PREFIX
             "[%u] Executor finished task %u with status %u and result code %u. "
             "Result: '%s'\n",
             handle->instance_board_id, task->meta.task_id, result_status,
             result_code, (char*)task->meta.result_payload);
-    return 0;
-  } else {
-    LOG_ERR(API_PRINT_PREFIX
-            "[%u] executor_finish_job error: Job %u not in expected "
-            "TASK_STATUS_IN_PROGRESS state.\n",
-            handle->instance_board_id, task->meta.task_id);
-    return -1;
+
+    // Now set the job in a finished state
+    if (!atomic_compare_exchange_strong(&task->state.status, &transition,
+                                        result_status)) {
+      LOG_ERR(API_PRINT_PREFIX
+              "[%u] executor_finish_job error: Job %u not in expected "
+              "TASK_STATUS_IN_PROGRESS state.\n",
+              handle->instance_board_id, task->meta.task_id);
+      retval = -1;
+    }
   }
 
   TRACY_ZONE_END
+  return retval;
 }
 
 void executor_close(JobBoardHandle* handle) {

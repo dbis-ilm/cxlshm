@@ -55,6 +55,7 @@ LibErr* scheduler_post_job(JobBoardHandle* handle, PostableJobTree* job,
   for (size_t i = 0; i < shm_get_job_num(handle); i++) {
     job_status_t expected = TASK_STATUS_INVALID;
     job_status_t also_expected = TASK_STATUS_FINISHED;
+    // TODO what about canceld jobs?
 
     if (atomic_compare_exchange_strong(&handle->tasks[i].state.status,
                                        &expected,
@@ -78,6 +79,7 @@ LibErr* scheduler_post_job(JobBoardHandle* handle, PostableJobTree* job,
       handle->tasks[i].state.result_code = 0;
 
       // Mark that this job has dependencies that need to be set
+      // TODO remove this?
       for (int j = 0; j < job->dependant_jobs_count; j++) {
         handle->tasks[i].state.dep_ids[j] = MAX_JOB_NUM;
       }
@@ -281,9 +283,9 @@ int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id_arg) {
   assert(handle != NULL);
   assert(handle->jb_state != NULL);
   assert(handle->tasks != NULL);
-  if (task_id_arg <= 0) {
+  if (task_id_arg <= INVALID_JOB_ID) {
     LOG_ERR(API_PRINT_PREFIX
-            "[%u] scheduler_job_wait error: Invalid arguments.\n",
+            "[%u] scheduler_job_wait error: Invalid task_id_arg.\n",
             handle ? handle->instance_board_id : 0);
     return -EINVAL;
   }

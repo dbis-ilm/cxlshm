@@ -75,6 +75,7 @@ void shm_close(JobBoardHandle* handle, bool unlink_on_close) {
 }
 
 void print_job(const JobBoardHandle* handle, size_t i, Job* t) {
+#ifdef ENABLE_LOGS
   LOG_INF(API_PRINT_PREFIX
           "[%u] [T%lu] Job: [%p]{ .id = %u, .deps_num = %u } [%p]{ .status = "
           "%u, .exec_id = %u, .deps: [ %u, %u, %u, %u, %u ]}\n",
@@ -82,6 +83,11 @@ void print_job(const JobBoardHandle* handle, size_t i, Job* t) {
           t->meta.dep_jobs_num, &t->state, atomic_load(&t->state.status),
           t->state.executor_id, t->state.dep_ids[0], t->state.dep_ids[1],
           t->state.dep_ids[2], t->state.dep_ids[3], t->state.dep_ids[4]);
+#else
+  (void)handle;
+  (void)i;
+  (void)t;
+#endif
 }
 void print_board_state_max_jobs(const JobBoardHandle* handle,
                                 uint16_t num_jobs) {
@@ -108,6 +114,8 @@ void print_board_state_max_jobs(const JobBoardHandle* handle,
 void print_board_state(const JobBoardHandle* handle) {
 #ifdef ENABLE_LOGS
   print_board_state_max_jobs(handle, shm_get_job_num(handle));
+#else
+  (void)handle;
 #endif
 }
 void print_jobBoardHandle(const JobBoardHandle* handle) {
@@ -120,6 +128,8 @@ void print_jobBoardHandle(const JobBoardHandle* handle) {
           handle->alloc_params.path, handle->instance_board_id,
           handle->alloc_handle.base_addr, handle->jb_state, handle->tasks,
           handle->jb_state->job_slots, handle->is_owner);
+#else
+  (void)handle;
 #endif
 }
 
@@ -132,5 +142,7 @@ void print_MPPHandle(const MPPHandle* handle) {
           "is_owner = %i }\n",
           handle->alloc_params.path, handle->handle_id,
           handle->alloc_handle.base_addr, handle->is_owner);
+#else
+  (void)handle;
 #endif
 }

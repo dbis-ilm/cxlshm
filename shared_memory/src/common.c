@@ -45,9 +45,17 @@ void print_trace(int skip) {
 }
 
 int _mprotect(void* p, size_t s, int f) {
+#ifdef DISABLE_MPROTECT
+  (void)p;
+  (void)s;
+  (void)f;
+  return 0;
+#else
+  return mprotect(p, s, f);
+#endif
   // print_trace(2);
   // LOG_INF("MPROT" "(%p, %lu, %u)\n", p,s,f);
-  return mprotect(p, s, f);
+  //
 }
 
 void _sleep() {

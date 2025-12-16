@@ -56,6 +56,7 @@ typedef enum {
   TASK_STATUS_FINISHED = 3,
   TASK_STATUS_CANCELD = 4,
   TASK_STATUS_POST_IN_PROGRESS = 5,
+  TASK_STATUS_TRANSITION = 6,
 } TaskStatus;
 
 // ---------------------------------

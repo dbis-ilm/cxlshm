@@ -50,9 +50,7 @@ uint64_t job_board_init(JobBoardHandle* handle, bool should_create) {
   handle->is_owner = false;
   handle->is_valid = true;
 
-  // LOG_INF(API_PRINT_PREFIX
-  //        "jbm[%p] (new: %u) {.magic=%x .tasks_at=%p .tasks=%u} \n",
-  //      jbm, is_new, jbm->_start_magic, handle->tasks, jbm->job_slots);
+  handle->alloc_handle.instance_id = handle->instance_board_id;
 
   print_jobBoardHandle(handle);
 

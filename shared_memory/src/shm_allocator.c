@@ -56,7 +56,10 @@ void write_valid_start_block(shared_mem_allocator_handle* handle,
   assert(handle != NULL);
   assert(params != NULL);
 
-  LOG_INF(SHM_ALLOC_PRINT_PREFIX "write_valid_start_block() \n", "");
+  LOG_INF(SHM_ALLOC_PRINT_PREFIX
+          "[%u] "
+          "write_valid_start_block() \n",
+          handle->instance_id);
 
   // We already have FRAME_SIZE mprotect read/write accessable.
   // Now initilaize them with the shared state that is required.
@@ -96,7 +99,10 @@ void write_valid_start_block(shared_mem_allocator_handle* handle,
       (bit_vec_page*)shm_generic_offset_to_ptr(s, s->start_bitvec);
   if (_mprotect(start_bitvec_ptr, bit_vec_byte_len, PROT_READ | PROT_WRITE) ==
       -1) {
-    fprintf(stderr, "mprotect failed");
+    fprintf(stderr,
+            "[%u] "
+            "mprotect failed",
+            handle->instance_id);
     exit(1);
   }
   memset(start_bitvec_ptr, 0, bit_vec_byte_len);
@@ -120,9 +126,10 @@ bool shm_alloc_handle_valid(shared_mem_allocator_handle* handle) {
 
 void shm_print_state(shared_mem_allocator_handle* handle) {
   LOG_INF(SHM_ALLOC_PRINT_PREFIX
+          "[%u] "
           "shm_handle[%p] = { .magic=%x .created=%ld .bv_pages=%u "
           ".total_bytes=%llu }\n",
-          handle->base_addr, handle->base_addr->magic,
+          handle->instance_id, handle->base_addr, handle->base_addr->magic,
           handle->base_addr->created, handle->base_addr->bitvec_pages,
           handle->base_addr->creation_size_bytes);
 }
@@ -189,7 +196,12 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
   // Linux:
   // TODO check if MAP_SYNC might be usefull here
   // TODO MAP_NORESERVE?
-  h->base_addr = mmap(NULL, initial_mapped_size, PROT_NONE, MAP_SHARED, fd, 0);
+  int flags_for_mmap = PROT_NONE;
+#ifdef DISABLE_MPROTECT
+  flags_for_mmap = PROT_READ | PROT_WRITE;
+#endif
+  h->base_addr =
+      mmap(NULL, initial_mapped_size, flags_for_mmap, MAP_SHARED, fd, 0);
   if (h->base_addr == MAP_FAILED) {
     close(fd);
     fprintf(stderr, "mmap failed\n");
@@ -203,8 +215,10 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
     exit(1);
   }
 
-  LOG_INF(SHM_ALLOC_PRINT_PREFIX "init(bytes=%u,path='%s') -> %p\n",
-          params->size_bytes, params->path, h->base_addr);
+  LOG_INF(SHM_ALLOC_PRINT_PREFIX
+          "[%u] "
+          "init(bytes=%u,path='%s') -> %p\n",
+          h->instance_id, params->size_bytes, params->path, h->base_addr);
 
   // -- Check if there is already a valid State structure
   if (!has_valid_start_magic(h)) {
@@ -215,7 +229,10 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
         shm_generic_offset_to_ptr(h->base_addr, h->base_addr->start_bitvec);
     if (_mprotect(bitvec_ptr, h->base_addr->bitvec_pages * FRAME_SIZE,
                   PROT_READ | PROT_WRITE) == -1) {
-      fprintf(stderr, "mprotect for bitvec pages failed\n");
+      fprintf(stderr,
+              "[%u] "
+              "mprotect for bitvec pages failed\n",
+              h->instance_id);
       exit(1);
     }
 
@@ -256,8 +273,11 @@ shm_obj_t shm_malloc(const shared_mem_allocator_handle* handle,
   // We need more bytes than requested as the first few are used for metadata
   requested_bytes += sizeof(allocated_block_metadata);
 
-  LOG_INF(SHM_ALLOC_PRINT_PREFIX "malloc(%llu): { prev_allocs=%llu } \n",
-          requested_bytes, handle->base_addr->_lifetime_allocations);
+  LOG_INF(SHM_ALLOC_PRINT_PREFIX
+          "[%u] "
+          "malloc(%llu): { prev_allocs=%llu } \n",
+          handle->instance_id, requested_bytes,
+          handle->base_addr->_lifetime_allocations);
 
   // Get correct amount of pages to satisfy request
   int required_frames =
@@ -286,9 +306,11 @@ shm_obj_t shm_malloc(const shared_mem_allocator_handle* handle,
         case 0:
           // All free
           new_bitvec_v = create_alloc_mask(bit_idx, required_frames);
-          LOG_INF("Map: Prev " PRINTF_BINARY_PATTERN_INT64
-                  " (req_frames: %u)\n",
-                  PRINTF_BYTE_TO_BINARY_INT64(new_bitvec_v), required_frames);
+          LOG_INF(
+              "[%u] "
+              "Map: Prev " PRINTF_BINARY_PATTERN_INT64 " (req_frames: %u)\n",
+              handle->instance_id, PRINTF_BYTE_TO_BINARY_INT64(new_bitvec_v),
+              required_frames);
           if (atomic_compare_exchange_strong(v, &current_bitvec_v,
                                              new_bitvec_v)) {
             assert(required_frames == POPCOUNT(*v) &&
@@ -305,17 +327,22 @@ shm_obj_t shm_malloc(const shared_mem_allocator_handle* handle,
 
           // Check if the available space in consecutive
           new_bitvec_v = current_bitvec_v;
-          LOG_INF("Map: Prev " PRINTF_BINARY_PATTERN_INT64
-                  " (req_frames: %u)\n",
-                  PRINTF_BYTE_TO_BINARY_INT64(new_bitvec_v), required_frames);
+          LOG_INF(
+              "[%u] "
+              "Map: Prev " PRINTF_BINARY_PATTERN_INT64 " (req_frames: %u)\n",
+              handle->instance_id, PRINTF_BYTE_TO_BINARY_INT64(new_bitvec_v),
+              required_frames);
           bit_idx = find_consecutive_space_then_apply_mask(&new_bitvec_v,
                                                            required_frames);
           if (bit_idx == -1UL) {
             // Available space is not consecutive
             continue;
           }
-          LOG_INF("Map: Now  " PRINTF_BINARY_PATTERN_INT64 " (idx: %zu)\n",
-                  PRINTF_BYTE_TO_BINARY_INT64(new_bitvec_v), bit_idx);
+          LOG_INF(
+              "[%u] "
+              "Map: Now  " PRINTF_BINARY_PATTERN_INT64 " (idx: %zu)\n",
+              handle->instance_id, PRINTF_BYTE_TO_BINARY_INT64(new_bitvec_v),
+              bit_idx);
 
           if (atomic_compare_exchange_strong(v, &current_bitvec_v,
                                              new_bitvec_v)) {
@@ -345,7 +372,10 @@ alloced_mem:
 
   void* shm_obj_ptr = shm_generic_offset_to_ptr(handle->base_addr, ret);
   if (_mprotect(shm_obj_ptr, allocated_bytes, PROT_READ | PROT_WRITE) == -1) {
-    fprintf(stderr, "mprotect failed grabbing shared mem object\n");
+    fprintf(stderr,
+            "[%u] "
+            "mprotect failed grabbing shared mem object\n",
+            handle->instance_id);
     TRACY_ZONE_END
     return 0;  // TODO maybe return -1 here instead!!
   }
@@ -357,10 +387,12 @@ alloced_mem:
   atomic_fetch_add(&handle->base_addr->_lifetime_allocations, 1);
 
   LOG_INF(SHM_ALLOC_PRINT_PREFIX
+          "[%u] "
           "malloc(%llu, base=%p): [%llu] bv_p=%zu bv_byte=%zu bv_bit=%zu "
           "allocated_bytes=%llu frames=%u -> shm_obj_t=%llu \n",
-          requested_bytes, handle->base_addr, shm_obj_meta->_id, page_idx,
-          byte_idx, bit_idx, allocated_bytes, required_frames, ret);
+          handle->instance_id, requested_bytes, handle->base_addr,
+          shm_obj_meta->_id, page_idx, byte_idx, bit_idx, allocated_bytes,
+          required_frames, ret);
 
   TRACY_ZONE_END
   TracyCAlloc(shm_obj_ptr, allocated_bytes);
@@ -377,16 +409,24 @@ void* shm_map_read(const shared_mem_allocator_handle* handle, shm_obj_t obj) {
 
   // Allow us to look at the metadata which is fixed size
   if (_mprotect(meta, FRAME_SIZE, PROT_READ | PROT_WRITE) == -1) {
-    fprintf(stderr, "mprotect on shared object metadata failed\n");
+    fprintf(stderr,
+            "[%u] "
+            "mprotect on shared object metadata failed\n",
+            handle->instance_id);
     TRACY_ZONE_END
     return NULL;
   }
   LOG_INF(SHM_ALLOC_PRINT_PREFIX
+          "[%u] "
           "map_read(%llu): [%llu] base=%p meta=%p size=%llu\n",
-          obj, meta->_id, handle->base_addr, meta, meta->size_bytes);
+          handle->instance_id, obj, meta->_id, handle->base_addr, meta,
+          meta->size_bytes);
   // Allow us to look at the actual object now that we know
   if (_mprotect(meta, meta->size_bytes, PROT_READ | PROT_WRITE) == -1) {
-    fprintf(stderr, "mprotect on shared object failed\n");
+    fprintf(stderr,
+            "[%u] "
+            "mprotect on shared object failed\n",
+            handle->instance_id);
     TRACY_ZONE_END
     return NULL;
   }
@@ -412,7 +452,10 @@ try_free:
   uint16_t refs = atomic_load(&meta->_refs);
   uint16_t decreased_refs = refs - 1;
   if (refs == 0) {
-    fprintf(stderr, "cant double free\n");
+    fprintf(stderr,
+            "[%u] "
+            "cant double free\n",
+            handle->instance_id);
     TRACY_ZONE_END
     return -1;
   }
@@ -421,9 +464,10 @@ try_free:
   }
 
   LOG_INF(SHM_ALLOC_PRINT_PREFIX
+          "[%u] "
           "free(%llu, base=%p): [%llu] size=%llu refs=%u -> dec_refs=%u\n",
-          obj, handle->base_addr, meta->_id, meta->size_bytes, meta->_refs,
-          decreased_refs);
+          handle->instance_id, obj, handle->base_addr, meta->_id,
+          meta->size_bytes, meta->_refs, decreased_refs);
 
   if (decreased_refs == 0) {
     obj -= handle->base_addr->start_mem;
@@ -433,47 +477,53 @@ try_free:
     size_t byte_idx = obj >= 1059498 ? obj / 1059498 : 0;
     size_t bit_idx = (obj % 1059498) / FRAME_SIZE;
 
-    uint16_t used_bits = meta->size_bytes / FRAME_SIZE;
+    // uint16_t used_bits = meta->size_bytes / FRAME_SIZE;
 
     bit_vec_page* page =
         ((bit_vec_page*)shm_generic_offset_to_ptr(
             handle->base_addr, handle->base_addr->start_bitvec)) +
         page_idx;
     _Atomic(uint64_t)* v = &page->_bitvec[byte_idx];
-  free_nask:
+  free_mask:
     uint64_t current_mask = atomic_load(v);
 
     size_t frames = (meta->size_bytes / FRAME_SIZE);
 
     LOG_INF(SHM_ALLOC_PRINT_PREFIX
+            "[%u] "
             "free(%llu, base=%p): [%llu] bv_p=%zu bv_byte=%zu bv_bit=%zu "
-            "consecutive_frames=%zu | %p=" PRINTF_BINARY_PATTERN_INT64 "\n",
-            obj, handle->base_addr, meta->_id, page_idx, byte_idx, bit_idx,
-            frames, page, PRINTF_BYTE_TO_BINARY_INT64(current_mask));
+            "consecutive_frames=%zu\n%p=" PRINTF_BINARY_PATTERN_INT64 "\n",
+            handle->instance_id, obj, handle->base_addr, meta->_id, page_idx,
+            byte_idx, bit_idx, frames, page,
+            PRINTF_BYTE_TO_BINARY_INT64(current_mask));
 
     // Create a mask that has exactly the bits we want to free turned to 0
     uint64_t new_mask = current_mask & ~create_alloc_mask(bit_idx, frames);
     // Replace the mask we know with the new one that has the frames marked as
     // free
     if (!atomic_compare_exchange_strong(v, &current_mask, new_mask)) {
-      goto free_nask;
+      goto free_mask;
     }
 
-    LOG_INF(
-        SHM_ALLOC_PRINT_PREFIX
-        "free(%llu, base=%p): [%llu] new_used_mask=" PRINTF_BINARY_PATTERN_INT64
-        "\n",
-        obj, handle->base_addr, meta->_id,
-        PRINTF_BYTE_TO_BINARY_INT64(new_mask));
+    LOG_INF(SHM_ALLOC_PRINT_PREFIX
+            "[%u] "
+            "free(%llu, base=%p): "
+            "[%llu]\nnew_used_mask=" PRINTF_BINARY_PATTERN_INT64 "\n",
+            handle->instance_id, obj, handle->base_addr, meta->_id,
+            PRINTF_BYTE_TO_BINARY_INT64(new_mask));
+
+    TracyCFree(meta);
   }
 
   if (_mprotect(meta, meta->size_bytes, PROT_NONE) == -1) {
-    fprintf(stderr, "mprotect failed to set PROT_NONE\n");
+    fprintf(stderr,
+            "[%u] "
+            "mprotect failed to set PROT_NONE\n",
+            handle->instance_id);
     TRACY_ZONE_END
     return -1;
   }
 
-  TracyCFree(meta);
   TRACY_ZONE_END
   return 0;
 }
