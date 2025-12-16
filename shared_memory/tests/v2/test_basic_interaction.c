@@ -73,9 +73,8 @@ void scheduler_proc(pthread_t child_id) {
   MPPHandle sched_handle = {.alloc_params = alloc_params};
   dispatcher_init(&sched_handle, 1);
   assert(sched_handle.is_valid && "Scheduler: Failed to initialize board");
-#ifdef ENABLE_LOGS
-  print_board_state(&sched_handle);
-#endif
+
+  // print_board_state(&sched_handle);
 
   shm_obj_t shared_mem_obj =
       shm_malloc(&sched_handle.alloc_handle, strlen(task_payload) + 1);
@@ -93,15 +92,13 @@ void scheduler_proc(pthread_t child_id) {
   uint64_t task_id = scheduler_post_job_tree(&sched_handle, &pjt);
   assert(task_id != 0 && "Scheduler: Failed to post task");
   printf("[Scheduler] Posted task %llu.\n", (unsigned long long)task_id);
-#ifdef ENABLE_LOGS
+
   print_board_state(&sched_handle);
-#endif
 
   int wait_result = scheduler_job_wait(&sched_handle, task_id);
   assert(wait_result == 0 && "Scheduler: Failed to wait for task completion");
-#ifdef ENABLE_LOGS
+
   print_board_state(&sched_handle);
-#endif
 
   // Check the final status and result
   Job* completed_task = NULL;
@@ -133,7 +130,7 @@ int main() {
   pthread_t child_id;
   int res = pthread_create(&child_id, NULL, executor_proc, NULL);
   if (res != 0) {
-    perror("pthread_create failed");
+    fprintf(stderr, "pthread_create failed");
     exit(1);
   }
 

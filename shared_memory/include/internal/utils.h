@@ -25,7 +25,8 @@ size_t shm_get_job_num(const JobBoardHandle* handle);
  * structures.
  * @return wether this call newly initialized the shared segment or not.
  */
-bool shm_create_or_open(JobBoardHandle* jbh, bool create);
+bool shm_create_or_open(shared_mem_allocator_handle* handle,
+                        shared_mem_allocator_init_params* params, bool create);
 
 // Helper to unmap shared memory and also optionally unlink it
 void shm_close(JobBoardHandle* handle, bool unlink_on_close);

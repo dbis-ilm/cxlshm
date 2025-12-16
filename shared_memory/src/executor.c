@@ -3,8 +3,6 @@
 #include <stdio.h>   // For perror, fprintf
 #include <stdlib.h>  // For malloc, free
 #include <string.h>  // For memset, strncpy
-#include <time.h>    // For nanosleep
-#include <unistd.h>  // For sleep on Unix
 
 // POSIX specific includes for shared memory
 #include <fcntl.h>     // For O_RDWR
@@ -21,40 +19,33 @@
 
 // --- Executor API Implementation ---
 
-void executor_init(JobBoardHandle* jbh) {
-  if (!jbh) {
-    LOG_ERR(API_PRINT_PREFIX "invalid job board handle.\n", " ");
-    return;
-  }
+bool executor_init(JobBoardHandle* jbh) {
+  assert(jbh != NULL);
+
+  TRACY_ZONE_START
 
   jbh->is_valid = false;
 
-  bool is_new = shm_create_or_open(jbh, false);
-  if (!jbh->is_valid) {
-    LOG_ERR(API_PRINT_PREFIX "shm_create_or_open failed for '%s'.\n",
-            jbh->alloc_params.path);
-  }
+  bool is_new =
+      shm_create_or_open(&jbh->alloc_handle, &jbh->alloc_params, false);
+  // TODO err handling?
 
   if (job_board_init(jbh, false) != 0) {
-    perror("job_board_init failed");
+    LOG_ERR(API_PRINT_PREFIX "job_board_init failed", "");
     exit(1);
   }
 
-  return;
+  TRACY_ZONE_END
+
+  return is_new;
 }
 
 Job* executor_job_wait(const JobBoardHandle* handle) {
-  if (handle == NULL) {
-    LOG_ERR(API_PRINT_PREFIX "[%u] executor_job_wait error: Invalid handle.\n",
-            handle ? handle->instance_board_id : 0);
-    return NULL;
-  }
-  if (!handle->jb_state || !handle->tasks) {
-    LOG_ERR(API_PRINT_PREFIX
-            "[%u] executor_job_wait error: Invalid handle jb_state or tasks.\n",
-            handle->instance_board_id);
-    return NULL;
-  }
+  assert(handle != NULL);
+  assert(handle->jb_state != NULL);
+  assert(handle->tasks != NULL);
+
+  TRACY_ZONE_START
 
   LOG_INF(API_PRINT_PREFIX "[%u] scanning for job...\n",
           handle->instance_board_id);
@@ -135,23 +126,15 @@ Job* executor_job_wait(const JobBoardHandle* handle) {
       }
     }
 
-    // LOG_INF( API_PRINT_PREFIX "[%u] none found. Sleeping\n",
-    // handle->instance_board_id);
-
-    // No job found, wait a bit before polling again
-    struct timespec ts = {.tv_sec = 0, .tv_nsec = 10000000};  // 10ms
-    nanosleep(&ts, NULL);
-    // sleep(10);
+    _sleep();
   }
+
+  TRACY_ZONE_END
 }
 
 int executor_wd_reset(const JobBoardHandle* handle, Job* task) {
-  if (!handle || !task) {
-    LOG_ERR(API_PRINT_PREFIX
-            "[%u] executor_wd_reset error: Invalid handle or task.\n",
-            handle ? handle->instance_board_id : 0);
-    return -1;
-  }
+  assert(handle != NULL);
+  assert(task != NULL);
 
   atomic_store(&task->state.watchdog_timeout,
                time(NULL) + WDT_DEF_SECONDS_INCREMENT);
@@ -161,12 +144,10 @@ int executor_wd_reset(const JobBoardHandle* handle, Job* task) {
 
 int executor_finish_job(const JobBoardHandle* handle, Job* task,
                         uint32_t result_code, void* result_payload) {
-  if (!handle || !task) {
-    LOG_ERR(API_PRINT_PREFIX
-            "[%u] executor_finish_job error: Invalid handle or task.\n",
-            handle ? handle->instance_board_id : 0);
-    return -1;
-  }
+  assert(handle != NULL);
+  assert(task != NULL);
+
+  TRACY_ZONE_START
 
   // Only allow finishing if current status is IN_PROGRESS
   job_status_t expected_status = TASK_STATUS_IN_PROGRESS;
@@ -191,14 +172,12 @@ int executor_finish_job(const JobBoardHandle* handle, Job* task,
             handle->instance_board_id, task->meta.task_id);
     return -1;
   }
+
+  TRACY_ZONE_END
 }
 
 void executor_close(JobBoardHandle* handle) {
-  if (!handle) {
-    LOG_ERR(API_PRINT_PREFIX "[%u] executor_close error: Invalid handle.\n",
-            handle ? handle->instance_board_id : 0);
-    return;
-  }
+  assert(handle != NULL);
 
   LOG_INF(API_PRINT_PREFIX "[%s:%u] closing board connection\n",
           handle->alloc_params.path, handle->instance_board_id);

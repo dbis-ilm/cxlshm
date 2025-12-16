@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "internal/logging.h"
 
@@ -46,6 +48,16 @@ int _mprotect(void* p, size_t s, int f) {
   // print_trace(2);
   // LOG_INF("MPROT" "(%p, %lu, %u)\n", p,s,f);
   return mprotect(p, s, f);
+}
+
+void _sleep() {
+#ifdef SLOWMODE_10ms
+  struct timespec ts = {.tv_sec = 0, .tv_nsec = 10000000};  // 10ms
+  nanosleep(&ts, NULL);
+#endif
+#ifdef SLOWMODE_1s
+  sleep(1);
+#endif
 }
 
 shm_obj_t job_get_input(Job* j) { return j->meta._params; }

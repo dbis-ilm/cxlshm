@@ -2,10 +2,9 @@
 #include <stdio.h>   // For perror, fprintf
 #include <stdlib.h>  // For malloc, free
 #include <string.h>  // For memset, strncpy
-#include <time.h>    // For nanosleep
-#include <unistd.h>  // For sleep on Unix
 
 // POSIX specific includes for shared memory
+#include <assert.h>
 #include <fcntl.h>     // For O_CREAT, O_RDWR, O_EXCL
 #include <sys/mman.h>  // For mmap, munmap, shm_open, shm_unlink
 #include <sys/stat.h>  // For S_IRUSR, S_IWUSR (permissions)
@@ -20,33 +19,35 @@
 // --- Scheduler API Implementation ---
 
 void scheduler_init(JobBoardHandle* jbh, int should_create) {
-  if (!jbh) {
-    LOG_ERR(API_PRINT_PREFIX "invalid jbh\n", " ");
-    return;
-  }
+  assert(jbh != NULL);
+
+  TRACY_ZONE_START
 
   jbh->is_valid = false;
 
-  bool is_new = shm_create_or_open(jbh, should_create);
-  if (!jbh->is_valid) {
-    LOG_ERR(API_PRINT_PREFIX "shm_create_or_open failed for '%s'.\n",
-            jbh->alloc_params.path);
-  }
+  bool is_new =
+      shm_create_or_open(&jbh->alloc_handle, &jbh->alloc_params, should_create);
+  // TODO err handling?
 
   if (job_board_init(jbh, should_create) != 0) {
-    perror("job_board_init failed");
+    fprintf(stderr, "job_board_init failed");
     exit(1);
   }
+
+  TRACY_ZONE_END
 
   return;
 }
 
 LibErr* scheduler_post_job(JobBoardHandle* handle, PostableJobTree* job,
                            job_id_t* posted_job_id) {
-  if (!handle || !handle->jb_state || !handle->tasks || !job ||
-      !posted_job_id) {
-    return new_err(LIB_ERROR, "invalid params");
-  }
+  assert(handle != NULL);
+  assert(handle->jb_state != NULL);
+  assert(handle->tasks != NULL);
+  assert(job != NULL);
+  assert(posted_job_id != NULL);
+
+  TRACY_ZONE_START
 
   *posted_job_id = INVALID_JOB_ID;
 
@@ -85,16 +86,18 @@ LibErr* scheduler_post_job(JobBoardHandle* handle, PostableJobTree* job,
       if (!atomic_compare_exchange_strong(&handle->tasks[i].state.status,
                                           &in_progress, TASK_STATUS_POSTED)) {
         atomic_store(&handle->tasks[i].state.status, TASK_STATUS_INVALID);
+        TRACY_ZONE_END
         return new_err(LIB_ERROR,
                        "failed to set job from TASK_STATUS_POST_IN_PROGRESS to "
                        "TASK_STATUS_POSTED");
       }
 
       *posted_job_id = handle->tasks[i].meta.task_id;
+      TRACY_ZONE_END
       return NULL;
     }
   }
-
+  TRACY_ZONE_END
   return new_err(LIB_ERROR, "all %zu task slots occupied",
                  shm_get_job_num(handle));
 }
@@ -195,12 +198,10 @@ LibErr* visit_pjt_node_and_post_jobs(JobBoardHandle* handle,
 
 int64_t scheduler_post_job_tree(const JobBoardHandle* handle,
                                 PostableJobTree* job_tree_root) {
-  if (!handle || job_tree_root == NULL) {
-    LOG_ERR(API_PRINT_PREFIX
-            "[%u] scheduler_post_job_tree error: Invalid handle or job_tree.\n",
-            handle ? handle->instance_board_id : 0);
-    return INVALID_JOB_ID;
-  }
+  assert(handle != NULL);
+  assert(job_tree_root != NULL);
+
+  TRACY_ZONE_START
 
   // 0. Traverse tree and collect meta data
   // 1. Allocate job slots
@@ -213,6 +214,7 @@ int64_t scheduler_post_job_tree(const JobBoardHandle* handle,
   if (err != NULL) {
     LOG_ERR(API_PRINT_PREFIX "[%u] scheduler_post_job_tree error: (%i) %s.\n",
             handle->instance_board_id, err->err_code, err->msg);
+    TRACY_ZONE_END
     return INVALID_JOB_ID;
   }
   LOG_INF(API_PRINT_PREFIX
@@ -226,6 +228,7 @@ int64_t scheduler_post_job_tree(const JobBoardHandle* handle,
             "[%u] scheduler_post_job_tree error: cant allocate enought jobs on "
             "board\n",
             handle->instance_board_id);
+    TRACY_ZONE_END
     return INVALID_JOB_ID;
   }
   // Now check if we can grab enough slots
@@ -238,6 +241,7 @@ int64_t scheduler_post_job_tree(const JobBoardHandle* handle,
             "[%u] scheduler_post_job_tree error: state change during critical "
             "seciton. Try again\n",
             handle->instance_board_id);
+    TRACY_ZONE_END
     return INVALID_JOB_ID;
   }
   LOG_INF(API_PRINT_PREFIX
@@ -253,11 +257,14 @@ int64_t scheduler_post_job_tree(const JobBoardHandle* handle,
     atomic_fetch_sub(&handle->jb_state->active_slots, jobs_needed);
     LOG_ERR(API_PRINT_PREFIX "[%u] scheduler_post_job_tree error: (%i) %s.\n",
             handle->instance_board_id, err->err_code, err->msg);
+    TRACY_ZONE_END
     return INVALID_JOB_ID;
   }
 
   LOG_INF(API_PRINT_PREFIX "[%u] posted tree of %hhu jobs. Root job id: %u \n",
           handle->instance_board_id, jobs_needed, root_job_id);
+
+  TRACY_ZONE_END
 
   return root_job_id;
 }
@@ -271,12 +278,17 @@ int scheduler_job_state(const JobBoardHandle* handle, int64_t task_id) {
 }
 
 int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id_arg) {
-  if (!handle || !handle->jb_state || !handle->tasks || task_id_arg <= 0) {
+  assert(handle != NULL);
+  assert(handle->jb_state != NULL);
+  assert(handle->tasks != NULL);
+  if (task_id_arg <= 0) {
     LOG_ERR(API_PRINT_PREFIX
             "[%u] scheduler_job_wait error: Invalid arguments.\n",
             handle ? handle->instance_board_id : 0);
     return -EINVAL;
   }
+
+  TRACY_ZONE_START
 
   job_id_t task_id = (job_id_t)task_id_arg;
 
@@ -306,11 +318,13 @@ int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id_arg) {
         atomic_fetch_sub(&handle->jb_state->active_slots, jobs_);
         LOG_INF(API_PRINT_PREFIX "[%u] Scheduler: Job %u finished.\n",
                 handle->instance_board_id, task_id);
+        TRACY_ZONE_END
         return 0;
       case TASK_STATUS_CANCELD:
         // TODO check implications for job dependencies
         LOG_ERR(API_PRINT_PREFIX "[%u] Scheduler: Job %u has been canceld.\n",
                 handle->instance_board_id, task_id);
+        TRACY_ZONE_END
         return handle->tasks[slot_index].state.result_code;
 
       case TASK_STATUS_IN_PROGRESS:
@@ -340,16 +354,7 @@ int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id_arg) {
         break;
     }
 
-    // LOG_INF( "Scheduler: waiting on Job %llu...\n", (unsigned long
-    // long)task_id);
-
-    // TODO now check all sub jobs?
-
-    // struct timespec ts = { .tv_sec = 0, .tv_nsec = 10000000 }; // 10ms
-    // nanosleep(&ts, NULL);
-
-    // Just wait a sec
-    sleep(1);
+    _sleep();
   }
 
   // Should not be reached in current implementation without timeout/error

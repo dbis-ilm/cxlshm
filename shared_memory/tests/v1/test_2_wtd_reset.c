@@ -147,7 +147,7 @@ int main() {
   pthread_t child_id;
   int res = pthread_create(&child_id, NULL, executor_proc, NULL);
   if (res != 0) {
-    perror("pthread_create failed");
+    fprintf(stderr, "pthread_create failed");
     exit(1);
   }
 

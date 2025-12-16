@@ -15,9 +15,9 @@ extern "C" {
  * and acquires a unique executor ID.
  *
  * @param name The name/path of the job board shared memory segment.
- * @return A pointer to a JobBoardHandle struct on success, or NULL on failure.
+ * @return
  */
-void executor_init(JobBoardHandle* handle);
+bool executor_init(JobBoardHandle* handle);
 
 /**
  * @brief Waits until a job is posted and claims it.

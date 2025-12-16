@@ -36,14 +36,14 @@ static void* scheduler_func(void* args) {
                                              .size_bytes = 4194304};
   bool is_new = shm_alloctor_init(&handle, &params);
   if (!shm_alloc_handle_valid(&handle)) {
-    perror("shm_alloctor_init failed to produce valid allocator handle");
+    fprintf(stderr,"shm_alloctor_init failed to produce valid allocator handle");
     exit(1);
   }
   assert(is_new);
 
   MPPHandle h = {.alloc_handle = handle, .alloc_params = params};
   if (job_queues_init(&h, true) != 0) {
-    perror("job_queues_init failed");
+    fprintf(stderr,"job_queues_init failed");
     exit(1);
   }
 
@@ -71,14 +71,14 @@ static void* exec_func(void* args) {
                                              .size_bytes = 4194304};
   bool is_new = shm_alloctor_init(&handle, &params);
   if (!shm_alloc_handle_valid(&handle)) {
-    perror("shm_alloctor_init failed to produce valid allocator handle");
+    fprintf(stderr,"shm_alloctor_init failed to produce valid allocator handle");
     exit(1);
   }
   assert(!is_new);
 
   MPPHandle h = {.alloc_handle = handle, .alloc_params = params};
   if (job_queues_init(&h, false) != 0) {
-    perror("job_queues_init failed");
+    fprintf(stderr,"job_queues_init failed");
     exit(1);
   }
 
@@ -100,6 +100,8 @@ int main() {
   param_thread_count = 4;
   param_jobs = 1000000;
 
+  printf("Running queue Benchmark...\n\n");
+
   // Setup a size that we map
   shm_unlink(TEST_BOARD_NAME);
 
@@ -114,7 +116,7 @@ int main() {
     int res = pthread_create(&child_ids[i], NULL,
                              i == 0 ? scheduler_func : exec_func, NULL);
     if (res != 0) {
-      perror("pthread_create failed");
+      fprintf(stderr,"pthread_create failed");
       exit(1);
     }
   }
@@ -123,7 +125,7 @@ int main() {
   for (int i = 0; i < param_thread_count; i++) {
     int res = pthread_join(child_ids[i], NULL);
     if (res != 0) {
-      perror("pthread_join failed");
+      fprintf(stderr,"pthread_join failed");
       exit(1);
     }
   }

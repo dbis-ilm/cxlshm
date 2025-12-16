@@ -42,7 +42,7 @@ static void* some_func(void* args) {
                                              .size_bytes = 4194304};
   bool is_new = shm_alloctor_init(&handle, &params);
   if (!shm_alloc_handle_valid(&handle)) {
-    perror("shm_alloctor_init failed to produce valid allocator handle");
+    fprintf(stderr,"shm_alloctor_init failed to produce valid allocator handle");
     exit(1);
   }
   assert(is_new);
@@ -106,7 +106,7 @@ int main() {
   for (int i = 0; i < thread_count; i++) {
     int res = pthread_create(&child_ids[i], NULL, some_func, NULL);
     if (res != 0) {
-      perror("pthread_create failed");
+      fprintf(stderr,"pthread_create failed");
       exit(1);
     }
   }
@@ -115,7 +115,7 @@ int main() {
   for (int i = 0; i < thread_count; i++) {
     int res = pthread_join(child_ids[i], NULL);
     if (res != 0) {
-      perror("pthread_join failed");
+      fprintf(stderr,"pthread_join failed");
       exit(1);
     }
   }

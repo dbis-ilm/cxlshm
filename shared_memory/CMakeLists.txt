@@ -49,11 +49,34 @@ FetchContent_MakeAvailable(tracy)
 
 
 include_directories(${INCLUDE_DIR})
+include_directories(PUBLIC TracyClient)
 include_directories(${SRC_DIR})
 
 file(GLOB LIBRARY_SRCS CONFIGURE_DEPENDS "${SRC_DIR}/*.c")
 
 add_library(${PROJECT_NAME} SHARED ${LIBRARY_SRCS})
+
+# Link TracyClient properly
+target_link_libraries(${PROJECT_NAME}
+    PUBLIC TracyClient
+)
+
+# Include directories
+target_include_directories(${PROJECT_NAME}
+    PUBLIC
+    ${INCLUDE_DIR}
+    ${tracy_SOURCE_DIR}/public/tracy
+    PRIVATE
+    ${SRC_DIR}
+)
+
+# Enable Tracy
+target_compile_definitions(${PROJECT_NAME}
+    PUBLIC TRACY_ENABLE
+)
+
+# Make sure C++ linking works (Tracy is C++)
+set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)
 
 
 # --- Tests ---
@@ -71,7 +94,7 @@ if(ENABLE_TESTING)
         get_filename_component(TEST_NAME ${BENCH_SRC} NAME_WE)
 
         add_executable(${TEST_NAME} ${BENCH_SRC})
-        target_compile_options(${TEST_NAME} PRIVATE $<$<CONFIG:Debug>:-g>)
+        target_compile_options(${TEST_NAME} PRIVATE $<$<CONFIG:Debug>:-g> $<$<CONFIG:Release>:NDEBUG>)
         target_link_libraries(${TEST_NAME} ${PROJECT_NAME})
         add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
     endforeach()
@@ -85,7 +108,7 @@ if(ENABLE_BENCH)
     enable_testing()
     message(STATUS "Building benches...")
 
-    file(GLOB_RECURSE BENCH_SRCS CONFIGURE_DEPENDS "${BENCH_DIR}/*.cpp")
+    file(GLOB_RECURSE BENCH_SRCS CONFIGURE_DEPENDS "${BENCH_DIR}/*.c*")
 
     foreach(BENCH_SRC ${BENCH_SRCS})
         message(${BENCH_SRC})
@@ -93,9 +116,8 @@ if(ENABLE_BENCH)
         get_filename_component(BENCH_NAME ${BENCH_SRC} NAME_WE)
 
         add_executable(${BENCH_NAME} ${BENCH_SRC})
-        target_compile_options(${BENCH_NAME} PRIVATE $<$<CONFIG:Debug>:-g>)
-        target_link_libraries(${BENCH_NAME} PUBLIC ${PROJECT_NAME} TracyClient)
-        target_include_directories(${BENCH_NAME} PRIVATE TracyClient)
+        target_compile_options(${BENCH_NAME} PRIVATE $<$<CONFIG:Debug>:-g> $<$<CONFIG:Release>:NDEBUG>)
+        target_link_libraries(${BENCH_NAME} ${PROJECT_NAME})
 
         # This is not the correct func...
         add_test(NAME ${BENCH_NAME} COMMAND ${BENCH_NAME})

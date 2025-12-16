@@ -5,8 +5,8 @@
 extern "C" {
 #endif
 
-#include <assert.h>     // For asserts
-#include <stdatomic.h>  // For _Atomic keyword and atomic operations
+#include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>  // For size_t
 #include <stdint.h>  // For uint64_t, uint32_t
@@ -15,6 +15,7 @@ extern "C" {
 #include <unistd.h>  // For pid_t
 
 #include "logging.h"
+#include "profiler.h"
 #include "smm/allocator.h"
 
 // Define CACHE_LINE_SIZE for alignment
@@ -40,6 +41,7 @@ extern "C" {
 // Watchdog
 #define WDT_DEF_SECONDS_INCREMENT 10
 
+// --- Custom Types
 typedef uint32_t job_id_t;
 typedef uint32_t job_status_t;
 typedef uint8_t job_deps_t;
@@ -215,8 +217,10 @@ typedef struct {
 // ------------------------
 
 typedef struct SubmissionQueue {
+  // TODO
 } SubmissionQueue;
 typedef struct CompletionQueue {
+  // TODO
 } CompletionQueue;
 
 typedef struct QueuePair {
@@ -239,10 +243,11 @@ typedef struct RingBearer {
   //
   QueuePair queue_pairs[MAX_CONCURRENT_HOSTS];
 
-    // END MAGIC
+  // END MAGIC
   uint32_t _end_magic;
 } RingBearer;
-static_assert(sizeof(RingBearer) <= FRAME_SIZE, "RingBearer must be at most FRAME_SIZE");
+static_assert(sizeof(RingBearer) <= FRAME_SIZE,
+              "RingBearer must be at most FRAME_SIZE");
 
 // This struct holds pointer to the state structure on the shared memory.
 // User the is_valid flag to check if it is considered valid for use.
@@ -282,6 +287,8 @@ typedef struct DispatchaBatch {
 // ---------------------------------
 
 int _mprotect(void* p, size_t s, int f);
+
+void _sleep();
 
 shm_obj_t job_get_input(Job* j);
 

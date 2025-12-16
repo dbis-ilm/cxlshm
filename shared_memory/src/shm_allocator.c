@@ -96,7 +96,7 @@ void write_valid_start_block(shared_mem_allocator_handle* handle,
       (bit_vec_page*)shm_generic_offset_to_ptr(s, s->start_bitvec);
   if (_mprotect(start_bitvec_ptr, bit_vec_byte_len, PROT_READ | PROT_WRITE) ==
       -1) {
-    perror("mprotect failed");
+    fprintf(stderr, "mprotect failed");
     exit(1);
   }
   memset(start_bitvec_ptr, 0, bit_vec_byte_len);
@@ -134,13 +134,13 @@ void aquire_lock(const shared_mem_allocator_init_params* params) {
 
   semaphore = sem_open(sem_name, O_CREAT, 1);
   if (semaphore == SEM_FAILED) {
-    perror("Failed to open semphore");
+    fprintf(stderr, "Failed to open semphore");
     exit(1);
   }
 
   int res = sem_wait(semaphore);
   if (res != 0) {
-    perror("Failed to wait for semaphore");
+    fprintf(stderr, "Failed to wait for semaphore");
     exit(1);
   }
 }
@@ -170,18 +170,18 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
     if (errno == ENOENT) {
       fd = shm_open(params->path, O_CREAT | O_EXCL | flags, mode);
       if (fd == -1) {
-        perror("shm_open failed to create");
+        fprintf(stderr, "shm_open failed to create\n");
         exit(1);
       }
       if (ftruncate(fd, initial_mapped_size) == -1) {
-        perror("ftruncate failed");
+        fprintf(stderr, "ftruncate failed\n");
         shm_unlink(params->path);
         close(fd);
         exit(1);
       }
       was_created_new = 1;
     } else {
-      perror("shm_open failed to open existing");
+      fprintf(stderr, "shm_open failed to open existing\n");
       exit(1);
     }
   }
@@ -192,14 +192,14 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
   h->base_addr = mmap(NULL, initial_mapped_size, PROT_NONE, MAP_SHARED, fd, 0);
   if (h->base_addr == MAP_FAILED) {
     close(fd);
-    perror("mmap failed");
+    fprintf(stderr, "mmap failed\n");
     exit(1);
   }
   close(fd);
 
   // Make sure that all memory for the shared alloc state is accessable
   if (_mprotect(h->base_addr, FRAME_SIZE, PROT_READ | PROT_WRITE) == -1) {
-    perror("mprotect for AllocState failed");
+    fprintf(stderr, "mprotect for AllocState failed\n");
     exit(1);
   }
 
@@ -215,7 +215,7 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
         shm_generic_offset_to_ptr(h->base_addr, h->base_addr->start_bitvec);
     if (_mprotect(bitvec_ptr, h->base_addr->bitvec_pages * FRAME_SIZE,
                   PROT_READ | PROT_WRITE) == -1) {
-      perror("mprotect for bitvec pages failed");
+      fprintf(stderr, "mprotect for bitvec pages failed\n");
       exit(1);
     }
 
@@ -341,7 +341,7 @@ alloced_mem:
 
   void* shm_obj_ptr = shm_generic_offset_to_ptr(handle->base_addr, ret);
   if (_mprotect(shm_obj_ptr, allocated_bytes, PROT_READ | PROT_WRITE) == -1) {
-    perror("mprotect failed for grabbing shared mem object");
+    fprintf(stderr, "mprotect failed for grabbing shared mem object\n");
     return 0;  // TODO maybe return -1 here instead!!
   }
   // Init shared mem object meta data
@@ -366,7 +366,7 @@ void* shm_map_read(const shared_mem_allocator_handle* handle, shm_obj_t obj) {
 
   // Allow us to look at the metadata which is fixed size
   if (_mprotect(meta, FRAME_SIZE, PROT_READ | PROT_WRITE) == -1) {
-    perror("mprotect on shared object metadata failed");
+    fprintf(stderr, "mprotect on shared object metadata failed");
     return NULL;
   }
   LOG_INF(SHM_ALLOC_PRINT_PREFIX
@@ -374,7 +374,7 @@ void* shm_map_read(const shared_mem_allocator_handle* handle, shm_obj_t obj) {
           obj, meta->_id, handle->base_addr, meta, meta->size_bytes);
   // Allow us to look at the actual object now that we know
   if (_mprotect(meta, meta->size_bytes, PROT_READ | PROT_WRITE) == -1) {
-    perror("mprotect on shared object failed");
+    fprintf(stderr, "mprotect on shared object failed");
     return NULL;
   }
 
@@ -395,7 +395,7 @@ try_free:
   uint16_t refs = atomic_load(&meta->_refs);
   uint16_t decreased_refs = refs - 1;
   if (refs == 0) {
-    perror("cant free due to already free");
+    fprintf(stderr, "cant free due to already free");
     return -1;
   }
   if (!atomic_compare_exchange_strong(&meta->_refs, &refs, decreased_refs)) {
@@ -450,7 +450,7 @@ try_free:
   }
 
   if (_mprotect(meta, meta->size_bytes, PROT_NONE) == -1) {
-    perror("mprotect failed to set PROT_NONE");
+    fprintf(stderr, "mprotect failed to set PROT_NONE");
     return -1;
   }
 

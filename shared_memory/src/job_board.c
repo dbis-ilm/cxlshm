@@ -7,6 +7,8 @@
 #include "smm/allocator.h"
 
 uint64_t job_board_init(JobBoardHandle* handle, bool should_create) {
+  TRACY_ZONE_START
+
   shm_obj_t jbm_obj = handle->alloc_handle.base_addr->user_data1;
   if (jbm_obj == INVALID_SHM_OBJ || should_create) {
     // Allocate space on the board to place our data structures
@@ -52,9 +54,9 @@ uint64_t job_board_init(JobBoardHandle* handle, bool should_create) {
   //        "jbm[%p] (new: %u) {.magic=%x .tasks_at=%p .tasks=%u} \n",
   //      jbm, is_new, jbm->_start_magic, handle->tasks, jbm->job_slots);
 
-#ifdef ENABLE_LOGS
   print_jobBoardHandle(handle);
-#endif
+
+  TRACY_ZONE_END
 
   return 0;
 }
@@ -93,7 +95,7 @@ uint64_t job_queues_init(MPPHandle* handle, bool should_create) {
   handle->is_owner = should_create;
   handle->is_valid = true;
 
-#ifdef ENABLE_LOGS
   print_MPPHandle(handle);
-#endif
+
+  return LIB_SUCCESS;
 }

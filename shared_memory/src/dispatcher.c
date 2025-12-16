@@ -2,8 +2,6 @@
 #include <stdio.h>   // For perror, fprintf
 #include <stdlib.h>  // For malloc, free
 #include <string.h>  // For memset, strncpy
-#include <time.h>    // For nanosleep
-#include <unistd.h>  // For sleep on Unix
 
 // POSIX specific includes for shared memory
 #include <fcntl.h>     // For O_CREAT, O_RDWR, O_EXCL
@@ -20,7 +18,8 @@ void dispatcher_init(MPPHandle* handle, int should_create) {
   assert(handle != NULL);
   handle->is_valid = false;
 
-  bool is_new = shm_create_or_open(handle, should_create);
+  bool is_new = shm_create_or_open(&handle->alloc_handle, &handle->alloc_params,
+                                   should_create);
   if (!handle->is_valid) {
     LOG_ERR(API_PRINT_PREFIX "shm_create_or_open failed for '%s'.\n",
             handle->alloc_params.path);
@@ -42,7 +41,7 @@ void dispatcher_init(MPPHandle* handle, int should_create) {
     // mem so we just calc the correct offset
     jbm_obj = handle->alloc_handle.base_addr->start_mem;
     if (shm_map_read(&handle->alloc_handle, jbm_obj) == NULL) {
-      perror("shm_map_read failed to map jobBoardState");
+      fprintf(stderr, "shm_map_read failed to map jobBoardState");
       exit(1);
     }
   }
@@ -52,7 +51,7 @@ void dispatcher_init(MPPHandle* handle, int should_create) {
   if (!(rb->_start_magic == JBM_VALID_MAGIC &&
         rb->_end_magic == JBM_VALID_MAGIC_2)) {
     if (!is_new) {
-      perror("invalid magic but not newly created?");
+      fprintf(stderr, "invalid magic but not newly created?");
       exit(1);
     }
 
@@ -103,5 +102,6 @@ int dispatcher_job_wait(const MPPHandle* handle, int64_t job_id) {
 
 void dispatcher_close(MPPHandle* handle, int unlink_on_close) {
   assert(handle != NULL);
+  (void)unlink_on_close;
   // close connection to the board
 }

@@ -14,14 +14,12 @@ https://max0x7ba.github.io/atomic_queue/
 #include <stdlib.h>
 #include <sys/mman.h>
 
-#include <tracy/Tracy.hpp>
-
 #include "executor_api.h"
 #include "internal/job_board.h"
 #include "scheduler_api.h"
 #include "smm/allocator.h"
 
-#define BENCH_BOARD_NAME "/bench_board"
+#define BENCH_BOARD_NAME "/shm_bench_board"
 #define JOBS 1000000
 
 char task_payload[] = "Hello from Scheduler!";
@@ -36,8 +34,6 @@ shared_mem_allocator_init_params params = {.path = BENCH_BOARD_NAME,
 
 static void* scheduler_func(void* args) {
   (void)args;
-
-  ZoneScoped;
 
   uint8_t local_thread_id = atomic_fetch_add(&thread_id, 1);
   printf(
@@ -77,8 +73,6 @@ static void* scheduler_func(void* args) {
     shm_free(&sched_handle.alloc_handle, shared_mem_obj);
 
     job_counter += 1;
-
-    FrameMark;
   }
 
   return NULL;
@@ -86,8 +80,6 @@ static void* scheduler_func(void* args) {
 
 static void* exec_func(void* args) {
   (void)args;
-
-  ZoneScoped;
 
   uint8_t local_thread_id = atomic_fetch_add(&thread_id, 1);
   printf("[%u] Exec\n", local_thread_id);
@@ -98,7 +90,6 @@ static void* exec_func(void* args) {
   Job* claimed_task;
   size_t job_counter = 0;
   while (job_counter <= param_jobs) {
-    
     // Get a job
     claimed_task = executor_job_wait(&exec_handle);
     if (claimed_task == NULL) {
@@ -119,21 +110,30 @@ static void* exec_func(void* args) {
           local_thread_id);
       exit(1);
     }
-    
-    job_counter += 1;
 
-    FrameMark;
+    job_counter += 1;
   }
 
   return NULL;
 }
 
 int main() {
+  
+  printf("Running board benchmark...\n\n");
+
+  // TODO print params
+
+  // SETUP data collection
+  // -> we need jobs/s
+  // -> metrics like time until job accept
+  //                  time until job status return
+
   param_thread_count = 2;
   param_jobs = 100;  // 1000000
 
   // Setup a size that we map
   shm_unlink(BENCH_BOARD_NAME);
+  sleep(1);
 
   // remove("bench_board_res.csv");
   //  log_file = fopen("bench_board_res.csv", "a");
@@ -145,7 +145,7 @@ int main() {
     int res = pthread_create(&child_ids[i], NULL,
                              i == 0 ? scheduler_func : exec_func, NULL);
     if (res != 0) {
-      perror("pthread_create failed");
+      fprintf(stderr,"pthread_create failed");
       exit(1);
     }
   }
@@ -154,7 +154,7 @@ int main() {
   for (size_t i = 0; i < param_thread_count; i++) {
     int res = pthread_join(child_ids[i], NULL);
     if (res != 0) {
-      perror("pthread_join failed");
+      fprintf(stderr,"pthread_join failed");
       exit(1);
     }
   }

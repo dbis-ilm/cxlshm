@@ -21,24 +21,29 @@ size_t shm_get_job_num(const JobBoardHandle* handle) {
   return handle->jb_state->job_slots;
 }
 
-bool shm_create_or_open(JobBoardHandle* jbh, bool create) {
-  assert(jbh->alloc_params.path != NULL);
+bool shm_create_or_open(shared_mem_allocator_handle* handle,
+                        shared_mem_allocator_init_params* params, bool create) {
+  assert(handle != NULL);
+  assert(params != NULL);
+  assert(params->path != NULL);
+  assert(params->size_bytes != 0);
 
   // When we want to create the board we unlink the name
   // to make sure that we get a clean new shared memory segment
   if (create) {
-    if (shm_unlink(jbh->alloc_params.path) == -1) {
+    if (shm_unlink(params->path) == -1) {
       if (errno != ENOENT) {
-        perror("shm_unlink failed with");
+        fprintf(stderr, "shm_unlink failed with");
         exit(1);
       }
     };
   }
 
   // Get a shared memory management segment
-  bool is_new = shm_alloctor_init(&jbh->alloc_handle, &jbh->alloc_params);
-  if (!shm_alloc_handle_valid(&jbh->alloc_handle)) {
-    perror("shm_alloctor_init failed to produce valid allocator handle");
+  bool is_new = shm_alloctor_init(handle, params);
+  if (!shm_alloc_handle_valid(handle)) {
+    fprintf(stderr,
+            "shm_alloctor_init failed to produce valid allocator handle");
     exit(1);
   }
 
@@ -52,7 +57,7 @@ void shm_close(JobBoardHandle* handle, bool unlink_on_close) {
 
   // if (handle->shm_base_ptr != MAP_FAILED && handle->shm_base_ptr != NULL) {
   // if (munmap(handle->shm_base_ptr, handle->shm_size) == -1) {
-  //     perror("munmap failed");
+  //     fprintf(stderr,"munmap failed");
   // }
   //    handle->shm_base_ptr = NULL;
   //}
@@ -63,7 +68,7 @@ void shm_close(JobBoardHandle* handle, bool unlink_on_close) {
       // It's common for this to fail if another process already unlinked it, or
       // if it's already gone. Only log if it's an unexpected error.
       if (errno != ENOENT) {
-        perror("shm_unlink warning");
+        fprintf(stderr, "shm_unlink warning");
       }
     }
   }
@@ -101,9 +106,12 @@ void print_board_state_max_jobs(const JobBoardHandle* handle,
   }
 }
 void print_board_state(const JobBoardHandle* handle) {
+#ifdef ENABLE_LOGS
   print_board_state_max_jobs(handle, shm_get_job_num(handle));
+#endif
 }
 void print_jobBoardHandle(const JobBoardHandle* handle) {
+#ifdef ENABLE_LOGS
   assert(handle != NULL);
 
   LOG_INF(API_PRINT_PREFIX
@@ -112,9 +120,11 @@ void print_jobBoardHandle(const JobBoardHandle* handle) {
           handle->alloc_params.path, handle->instance_board_id,
           handle->alloc_handle.base_addr, handle->jb_state, handle->tasks,
           handle->jb_state->job_slots, handle->is_owner);
+#endif
 }
 
 void print_MPPHandle(const MPPHandle* handle) {
+#ifdef ENABLE_LOGS
   assert(handle != NULL);
 
   LOG_INF(API_PRINT_PREFIX
@@ -122,4 +132,5 @@ void print_MPPHandle(const MPPHandle* handle) {
           "is_owner = %i }\n",
           handle->alloc_params.path, handle->handle_id,
           handle->alloc_handle.base_addr, handle->is_owner);
+#endif
 }
