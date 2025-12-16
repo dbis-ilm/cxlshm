@@ -74,7 +74,7 @@ target_include_directories(${PROJECT_NAME}
 
 # Enable Tracy
 target_compile_definitions(${PROJECT_NAME}
-    PUBLIC TRACY_ENABLE ENABLE_LOGS NDEBUG
+    PRIVATE TRACY_ENABLE ENABLE_LOGS NDEBUG
 )
 
 # Make sure C++ linking works (Tracy is C++)
