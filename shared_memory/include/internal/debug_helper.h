@@ -8,8 +8,8 @@ extern "C" {
 // Use these to force sleeps between shared memory accesses in some functions
 // Should be treated mutually exclusive
 // -> _sleep()
-// #define SLOWMODE_10ms
-#define SLOWMODE_1s
+#define SLOWMODE_10ms
+// #define SLOWMODE_1s
 
 #include "common.h"
 

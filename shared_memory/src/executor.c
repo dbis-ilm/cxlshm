@@ -134,6 +134,7 @@ Job* executor_job_wait(const JobBoardHandle* handle) {
 int executor_wd_reset(const JobBoardHandle* handle, Job* task) {
   assert(handle != NULL);
   assert(task != NULL);
+  (void)handle;
 
   TRACY_ZONE_START
 

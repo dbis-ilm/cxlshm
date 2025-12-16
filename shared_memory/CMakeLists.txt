@@ -17,11 +17,16 @@ include(FetchContent)
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -std=c23 -fPIC -pthread")
 
 # Compile options
-option(ENABLE_LOGS "Enable log emit from within the library" ON)
 option(ENABLE_TESTING "Enable building of tests" ON)
 option(ENABLE_BENCH "Enable building of benchmarks" ON)
-option(NDEBUG "Disable assert statements" OFF) # This is off by default when using "Release"
-option(TRACY_ENABLE "Enable Tracy integration" OFF)
+# ON -> assert statements do nothing
+option(NDEBUG "Disable assert statements" OFF) # This is ON by default when using "Release"
+# ON -> emits logs directly from the library
+option(ENABLE_LOGS "Enable log emit from within the library" ON)
+# ON -> enable tracy instrumentation
+option(TRACY_ENABLE "Enable Tracy integration" ON)
+# ON -> disables all mprotect calls
+option(DISABLE_MPROTECT "Disables mprotect calls" OFF)
 
 
 # --- Directories ---
@@ -74,7 +79,14 @@ target_include_directories(${PROJECT_NAME}
 
 # Enable Tracy
 target_compile_definitions(${PROJECT_NAME}
-    PRIVATE TRACY_ENABLE ENABLE_LOGS NDEBUG
+    PRIVATE
+    #$<$<BOOL:${ENABLE_TRACY}>:TRACY_ENABLE
+    #$<$<BOOL:${ENABLE_LOGS}>:
+    #ENABLE_LOGS
+    #$<$<BOOL:${NDEBUG}>:NDEBUG
+    #$<$<BOOL:${DISABLE_MPROTECT}>:DISABLE_MPROTECT
+    NDEBUG
+    DISABLE_MPROTECT
 )
 
 # Make sure C++ linking works (Tracy is C++)

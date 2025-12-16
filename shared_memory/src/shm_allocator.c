@@ -125,6 +125,7 @@ bool shm_alloc_handle_valid(shared_mem_allocator_handle* handle) {
 }
 
 void shm_print_state(shared_mem_allocator_handle* handle) {
+#ifdef ENABLE_LOGS
   LOG_INF(SHM_ALLOC_PRINT_PREFIX
           "[%u] "
           "shm_handle[%p] = { .magic=%x .created=%ld .bv_pages=%u "
@@ -132,6 +133,9 @@ void shm_print_state(shared_mem_allocator_handle* handle) {
           handle->instance_id, handle->base_addr, handle->base_addr->magic,
           handle->base_addr->created, handle->base_addr->bitvec_pages,
           handle->base_addr->creation_size_bytes);
+#else
+  (void)handle;
+#endif
 }
 
 char sem_name[256];
