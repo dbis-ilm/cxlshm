@@ -27,6 +27,9 @@ char task_payload[] = "Hello from Scheduler!";
 size_t param_jobs;
 size_t param_thread_count;
 
+size_t posted_jobs_counter = 0;
+atomic_bool scheduler_ready = false;
+
 FILE* log_file;
 _Atomic(uint8_t) thread_id = 0;
 shared_mem_allocator_init_params params = {.path = BENCH_BOARD_NAME,
@@ -36,13 +39,11 @@ static void* scheduler_func(void* args) {
   (void)args;
 
   uint8_t local_thread_id = atomic_fetch_add(&thread_id, 1);
-  printf(
-      "[%u] "
-      "Scheduler\n",
-      local_thread_id);
 
   JobBoardHandle sched_handle = {.alloc_params = params};
   scheduler_init(&sched_handle, 1);
+
+  atomic_exchange(&scheduler_ready, true);
 
   size_t job_counter = 0;
   shm_obj_t shared_mem_obj = INVALID_SHM_OBJ;
@@ -73,6 +74,7 @@ static void* scheduler_func(void* args) {
     shm_free(&sched_handle.alloc_handle, shared_mem_obj);
 
     job_counter += 1;
+    posted_jobs_counter+=1;
   }
 
   return NULL;
@@ -82,10 +84,12 @@ static void* exec_func(void* args) {
   (void)args;
 
   // Scheduler needs a bit of time for setup
-  sleep(1);
+  while(!atomic_load(&scheduler_ready)){
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 10000000};  // 10ms
+    nanosleep(&ts, NULL);
+  }
 
   uint8_t local_thread_id = atomic_fetch_add(&thread_id, 1);
-  printf("[%u] Exec\n", local_thread_id);
 
   JobBoardHandle exec_handle = {.alloc_params = params};
   executor_init(&exec_handle);
@@ -120,14 +124,37 @@ static void* exec_func(void* args) {
   return NULL;
 }
 
+bool monitor_stop = false;
+static void* monitor(void* args) {
+
+  time_t start_time = time(NULL);
+  uint64_t last = 0;
+
+  printf("Params: Jobs=%zu, Threads=%zu\n", param_jobs,param_thread_count);
+
+  while(!monitor_stop){
+    sleep(1);
+
+    size_t current = posted_jobs_counter;
+
+    time_t elapsed = time(NULL) - start_time;
+    float time_per_event = current == 0 ? 0 : (float)current / (float)elapsed;
+
+    printf("\033[2K\r");
+    printf("Runtime: %ld s | ~%f jobs/sec. | %lu jobs processed", elapsed, time_per_event,  current);
+    fflush(stdout);
+
+    last = current;
+  }
+
+  return NULL;
+}
+
 int main() {
   
   printf("Running board benchmark...\n\n");
 
-  // TODO print params
-
   // SETUP data collection
-  // -> we need jobs/s
   // -> metrics like time until job accept
   //                  time until job status return
 
@@ -142,6 +169,8 @@ int main() {
   //  log_file = fopen("bench_board_res.csv", "a");
   //  fprintf(log_file, "thread_id, shm_malloc(ns), bytes \n");
 
+  // START TIME
+
   // Start the threads
   pthread_t child_ids[param_thread_count];
   for (size_t i = 0; i < param_thread_count; i++) {
@@ -151,6 +180,15 @@ int main() {
       fprintf(stderr,"pthread_create failed");
       exit(1);
     }
+  }
+  
+  // Start the monitor thread
+  pthread_t mon_id;
+  int res = pthread_create(&mon_id, NULL,
+                             monitor, NULL);
+  if (res != 0) {
+    fprintf(stderr,"pthread_create failed for monitor");
+    exit(1);
   }
 
   // Wait for them to be finished
@@ -162,8 +200,14 @@ int main() {
     }
   }
 
-  // Collect and present data
-  // TODO
+  monitor_stop = true;
+  res = pthread_join(mon_id, NULL);
+  if (res != 0) {
+    fprintf(stderr,"pthread_join failed for monitor");
+    exit(1);
+  }
+
+  printf("\nFinished\n");
 
   return 0;
 }
