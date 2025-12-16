@@ -2,8 +2,6 @@
 
 #include <string.h>
 
-#define ENABLE_LOGS
-
 #ifdef ENABLE_LOGS
 
 #define LIB_PRINT_PREFIX "[SHM] "

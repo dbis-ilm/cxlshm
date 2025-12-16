@@ -16,9 +16,12 @@ include(FetchContent)
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -std=c23 -fPIC -pthread")
 
-# Enable testing
+# Compile options
+option(ENABLE_LOGS "Enable log emit from within the library" ON)
 option(ENABLE_TESTING "Enable building of tests" ON)
 option(ENABLE_BENCH "Enable building of benchmarks" ON)
+option(NDEBUG "Disable assert statements" OFF) # This is off by default when using "Release"
+option(TRACY_ENABLE "Enable Tracy integration" OFF)
 
 
 # --- Directories ---
@@ -33,8 +36,7 @@ set(BENCH_DIR bench)
 # --- Third party ---
 
 
-set(TRACY_ENABLE ON)
-set(TRACY_NO_EXIT ON)
+set(TRACY_NO_EXIT ON) #Used to keep connection open until client connects (does not work on MacOS)
 FetchContent_Declare(
     tracy
     GIT_REPOSITORY https://github.com/wolfpld/tracy
@@ -72,7 +74,7 @@ target_include_directories(${PROJECT_NAME}
 
 # Enable Tracy
 target_compile_definitions(${PROJECT_NAME}
-    PUBLIC TRACY_ENABLE
+    PUBLIC TRACY_ENABLE ENABLE_LOGS NDEBUG
 )
 
 # Make sure C++ linking works (Tracy is C++)

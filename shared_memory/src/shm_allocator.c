@@ -239,13 +239,17 @@ shm_obj_t shm_malloc(const shared_mem_allocator_handle* handle,
                      uint64_t requested_bytes) {
   assert(handle != NULL);
 
+  TRACY_ZONE_START
+
   // TODO maybe add unlikely?
   if (requested_bytes == 0) {
+    TRACY_ZONE_END
     return 0;  // TODO maybe return -1 here instead
   }
 
   if (requested_bytes >= (64 * 16384) - sizeof(allocated_block_metadata)) {
     // Currently not supported
+    TRACY_ZONE_END
     return 0;
   }
 
@@ -341,7 +345,8 @@ alloced_mem:
 
   void* shm_obj_ptr = shm_generic_offset_to_ptr(handle->base_addr, ret);
   if (_mprotect(shm_obj_ptr, allocated_bytes, PROT_READ | PROT_WRITE) == -1) {
-    fprintf(stderr, "mprotect failed for grabbing shared mem object\n");
+    fprintf(stderr, "mprotect failed grabbing shared mem object\n");
+    TRACY_ZONE_END
     return 0;  // TODO maybe return -1 here instead!!
   }
   // Init shared mem object meta data
@@ -356,17 +361,24 @@ alloced_mem:
           "allocated_bytes=%llu frames=%u -> shm_obj_t=%llu \n",
           requested_bytes, handle->base_addr, shm_obj_meta->_id, page_idx,
           byte_idx, bit_idx, allocated_bytes, required_frames, ret);
+
+  TRACY_ZONE_END
+  TracyCAlloc(shm_obj_ptr, allocated_bytes);
+
   return ret;
 }
 
 void* shm_map_read(const shared_mem_allocator_handle* handle, shm_obj_t obj) {
   assert(handle != NULL);
 
+  TRACY_ZONE_START
+
   allocated_block_metadata* meta = shm_obj_ptr_meta(handle->base_addr, obj);
 
   // Allow us to look at the metadata which is fixed size
   if (_mprotect(meta, FRAME_SIZE, PROT_READ | PROT_WRITE) == -1) {
-    fprintf(stderr, "mprotect on shared object metadata failed");
+    fprintf(stderr, "mprotect on shared object metadata failed\n");
+    TRACY_ZONE_END
     return NULL;
   }
   LOG_INF(SHM_ALLOC_PRINT_PREFIX
@@ -374,7 +386,8 @@ void* shm_map_read(const shared_mem_allocator_handle* handle, shm_obj_t obj) {
           obj, meta->_id, handle->base_addr, meta, meta->size_bytes);
   // Allow us to look at the actual object now that we know
   if (_mprotect(meta, meta->size_bytes, PROT_READ | PROT_WRITE) == -1) {
-    fprintf(stderr, "mprotect on shared object failed");
+    fprintf(stderr, "mprotect on shared object failed\n");
+    TRACY_ZONE_END
     return NULL;
   }
 
@@ -384,18 +397,23 @@ void* shm_map_read(const shared_mem_allocator_handle* handle, shm_obj_t obj) {
   // CXL2.0 allows at max 16 hosts. so we could just use a single bit map to
   // track which host has read mapped this allocation?
 
+  TRACY_ZONE_END
+
   return shm_obj_ptr_data(handle->base_addr, obj);
 }
 
 int shm_free(const shared_mem_allocator_handle* handle, shm_obj_t obj) {
   assert(handle != NULL);
 
+  TRACY_ZONE_START
+
   allocated_block_metadata* meta = shm_obj_ptr_meta(handle->base_addr, obj);
 try_free:
   uint16_t refs = atomic_load(&meta->_refs);
   uint16_t decreased_refs = refs - 1;
   if (refs == 0) {
-    fprintf(stderr, "cant free due to already free");
+    fprintf(stderr, "cant double free\n");
+    TRACY_ZONE_END
     return -1;
   }
   if (!atomic_compare_exchange_strong(&meta->_refs, &refs, decreased_refs)) {
@@ -450,10 +468,13 @@ try_free:
   }
 
   if (_mprotect(meta, meta->size_bytes, PROT_NONE) == -1) {
-    fprintf(stderr, "mprotect failed to set PROT_NONE");
+    fprintf(stderr, "mprotect failed to set PROT_NONE\n");
+    TRACY_ZONE_END
     return -1;
   }
 
+  TracyCFree(meta);
+  TRACY_ZONE_END
   return 0;
 }
 

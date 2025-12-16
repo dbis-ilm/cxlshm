@@ -119,9 +119,6 @@ Job* executor_job_wait(const JobBoardHandle* handle) {
           shm_map_read(&handle->alloc_handle, handle->tasks[i].meta._params);
         }
 
-        // LOG_INF( API_PRINT_PREFIX "[%llu] claimed job %llu from slot %zu.\n",
-        // handle->instance_board_id, handle->tasks[i].meta.task_id, i);
-
         return &handle->tasks[i];  // Return pointer to the claimed task
       }
     }

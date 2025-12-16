@@ -81,6 +81,9 @@ static void* scheduler_func(void* args) {
 static void* exec_func(void* args) {
   (void)args;
 
+  // Scheduler needs a bit of time for setup
+  sleep(1);
+
   uint8_t local_thread_id = atomic_fetch_add(&thread_id, 1);
   printf("[%u] Exec\n", local_thread_id);
 
@@ -95,7 +98,7 @@ static void* exec_func(void* args) {
     if (claimed_task == NULL) {
       printf(
           "[%u] "
-          "claimed_task == NULL)\n",
+          "claimed_task == NULL\n",
           local_thread_id);
       exit(1);
     }
