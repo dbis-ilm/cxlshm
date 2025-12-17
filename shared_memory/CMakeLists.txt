@@ -16,18 +16,6 @@ include(FetchContent)
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -std=c23 -fPIC -pthread")
 
-# Compile options
-option(ENABLE_TESTING "Enable building of tests" ON)
-option(ENABLE_BENCH "Enable building of benchmarks" ON)
-# ON -> assert statements do nothing
-option(NDEBUG "Disable assert statements" OFF) # This is ON by default when using "Release"
-# ON -> emits logs directly from the library
-option(ENABLE_LOGS "Enable log emit from within the library" ON)
-# ON -> enable tracy instrumentation
-option(TRACY_ENABLE "Enable Tracy integration" ON)
-# ON -> disables all mprotect calls
-option(DISABLE_MPROTECT "Disables mprotect calls" OFF)
-
 
 # --- Directories ---
 
@@ -36,20 +24,6 @@ set(SRC_DIR src)
 set(INCLUDE_DIR include)
 set(TEST_DIR tests)
 set(BENCH_DIR bench)
-
-
-# --- Third party ---
-
-
-set(TRACY_NO_EXIT ON) #Used to keep connection open until client connects (does not work on MacOS)
-FetchContent_Declare(
-    tracy
-    GIT_REPOSITORY https://github.com/wolfpld/tracy
-    GIT_TAG master
-    GIT_SHALLOW TRUE
-    GIT_PROGRESS TRUE
-)
-FetchContent_MakeAvailable(tracy)
 
 
 # --- Library Definition ---
@@ -63,33 +37,61 @@ file(GLOB LIBRARY_SRCS CONFIGURE_DEPENDS "${SRC_DIR}/*.c")
 
 add_library(${PROJECT_NAME} SHARED ${LIBRARY_SRCS})
 
-# Link TracyClient properly
-target_link_libraries(${PROJECT_NAME}
-    PUBLIC TracyClient
-)
+# -- Compile options
+message("Using:")
+macro(set_option option help value)
+    option(${option} ${help} ${value})
+    set(${option} ${value})
+    if(${option})
+        message(STATUS "${option}: ON")
+        target_compile_definitions(${PROJECT_NAME} PUBLIC ${option})
+    else()
+        message(STATUS "${option}: OFF")
+    endif()
+endmacro()
+# ON -> emits logs directly from the library
+set_option(ENABLE_LOGS "Enable log emit from within the library" OFF)
+# ON -> assert statements do nothing
+set_option(NDEBUG "Disable assert statements" ON)
+# ON -> enables all mprotect calls
+set_option(ENABLE_MPROTECT "Enable mprotect syscalls" OFF)
+# ON -> enable tracy instrumentation
+set_option(TRACY_ENABLE "Enable Tracy integration" OFF)
+# - Release build should set
+# NDEBUG ON
+# ENABLE_MPROTECT ON
+# ENABLE_LOGS OFF
+# ENABLE_TRACY OFF
 
-# Include directories
-target_include_directories(${PROJECT_NAME}
-    PUBLIC
-    ${INCLUDE_DIR}
-    ${tracy_SOURCE_DIR}/public/tracy
-    PRIVATE
-    ${SRC_DIR}
-)
 
-# Enable Tracy
-target_compile_definitions(${PROJECT_NAME}
-    PRIVATE
-    #$<$<BOOL:${ENABLE_TRACY}>:TRACY_ENABLE
-    #$<$<BOOL:${ENABLE_LOGS}>:
-    #ENABLE_LOGS
-    #$<$<BOOL:${NDEBUG}>:NDEBUG
-    #$<$<BOOL:${DISABLE_MPROTECT}>:DISABLE_MPROTECT
-    NDEBUG
-    DISABLE_MPROTECT
-)
+# --- Third Party ---
 
-# Make sure C++ linking works (Tracy is C++)
+
+if(TRACY_ENABLE)
+    set(TRACY_NO_EXIT ON) #Used to keep connection open until client connects (does not work on MacOS)
+    FetchContent_Declare(
+        tracy
+        GIT_REPOSITORY https://github.com/wolfpld/tracy
+        GIT_TAG master
+        GIT_SHALLOW TRUE
+        GIT_PROGRESS TRUE
+    )
+    FetchContent_MakeAvailable(tracy)
+
+
+    target_link_libraries(${PROJECT_NAME}
+        PUBLIC TracyClient
+    )
+    target_include_directories(${PROJECT_NAME}
+        PUBLIC
+        ${INCLUDE_DIR}
+        ${tracy_SOURCE_DIR}/public/tracy
+        PRIVATE
+        ${SRC_DIR}
+    )
+endif()
+
+# Tracy requires this so we always use it to avoid inconsistencies
 set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)
 
 
@@ -108,7 +110,7 @@ if(ENABLE_TESTING)
         get_filename_component(TEST_NAME ${BENCH_SRC} NAME_WE)
 
         add_executable(${TEST_NAME} ${BENCH_SRC})
-        target_compile_options(${TEST_NAME} PRIVATE $<$<CONFIG:Debug>:-g> $<$<CONFIG:Release>:NDEBUG>)
+        target_compile_options(${TEST_NAME} PRIVATE $<$<CONFIG:Debug>:-g>)
         target_link_libraries(${TEST_NAME} ${PROJECT_NAME})
         add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
     endforeach()
@@ -130,7 +132,7 @@ if(ENABLE_BENCH)
         get_filename_component(BENCH_NAME ${BENCH_SRC} NAME_WE)
 
         add_executable(${BENCH_NAME} ${BENCH_SRC})
-        target_compile_options(${BENCH_NAME} PRIVATE $<$<CONFIG:Debug>:-g> $<$<CONFIG:Release>:NDEBUG>)
+        target_compile_options(${BENCH_NAME} PRIVATE $<$<CONFIG:Debug>:-g>)
         target_link_libraries(${BENCH_NAME} ${PROJECT_NAME})
 
         # This is not the correct func...

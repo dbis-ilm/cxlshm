@@ -11,10 +11,16 @@ extern "C" {
 #define TRACY_ZONE_START TracyCZone(__tracy_ctx, 1)
 #define TRACY_ZONE_END TracyCZoneEnd(__tracy_ctx)
 
+#define TRACY_ALLOC(p,s) TracyCAlloc(p, s)
+#define TRACY_FREE(p) TracyCFree(p)
+
 #else
 
 #define TRACY_ZONE_START
 #define TRACY_ZONE_END
+
+#define TRACY_ALLOC(p,s)
+#define TRACY_FREE(p)
 
 #endif
 

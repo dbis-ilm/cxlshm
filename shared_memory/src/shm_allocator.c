@@ -200,9 +200,10 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
   // Linux:
   // TODO check if MAP_SYNC might be usefull here
   // TODO MAP_NORESERVE?
+#ifdef ENABLE_MPROTECT
   int flags_for_mmap = PROT_NONE;
-#ifdef DISABLE_MPROTECT
-  flags_for_mmap = PROT_READ | PROT_WRITE;
+#else
+  int flags_for_mmap = PROT_READ | PROT_WRITE;
 #endif
   h->base_addr =
       mmap(NULL, initial_mapped_size, flags_for_mmap, MAP_SHARED, fd, 0);
@@ -399,7 +400,7 @@ alloced_mem:
           required_frames, ret);
 
   TRACY_ZONE_END
-  TracyCAlloc(shm_obj_ptr, allocated_bytes);
+  TRACY_ALLOC(shm_obj_ptr, allocated_bytes);
 
   return ret;
 }
@@ -516,7 +517,7 @@ try_free:
             handle->instance_id, obj, handle->base_addr, meta->_id,
             PRINTF_BYTE_TO_BINARY_INT64(new_mask));
 
-    TracyCFree(meta);
+    TRACY_FREE(meta);
   }
 
   if (_mprotect(meta, meta->size_bytes, PROT_NONE) == -1) {
