@@ -33,10 +33,10 @@ bool shm_create_or_open(shared_mem_allocator_handle* handle,
   if (create) {
     if (shm_unlink(params->path) == -1) {
       if (errno != ENOENT) {
-        fprintf(stderr, "shm_unlink failed with");
+        perror("shm_unlink failed");
         exit(1);
       }
-    };
+    }
   }
 
   // Get a shared memory management segment
@@ -65,10 +65,8 @@ void shm_close(JobBoardHandle* handle, bool unlink_on_close) {
   // Unlink the shared memory object if requested
   if (unlink_on_close) {
     if (shm_unlink(handle->alloc_params.path) == -1) {
-      // It's common for this to fail if another process already unlinked it, or
-      // if it's already gone. Only log if it's an unexpected error.
       if (errno != ENOENT) {
-        fprintf(stderr, "shm_unlink warning");
+        perror("shm_unlink failed");
       }
     }
   }

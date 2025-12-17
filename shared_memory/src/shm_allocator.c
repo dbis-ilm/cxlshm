@@ -101,8 +101,8 @@ void write_valid_start_block(shared_mem_allocator_handle* handle,
       -1) {
     fprintf(stderr,
             "[%u] "
-            "mprotect failed",
-            handle->instance_id);
+            "mprotect : %s\n",
+            handle->instance_id, strerror(errno));
     exit(1);
   }
   memset(start_bitvec_ptr, 0, bit_vec_byte_len);
@@ -145,13 +145,13 @@ void aquire_lock(const shared_mem_allocator_init_params* params) {
 
   semaphore = sem_open(sem_name, O_CREAT, 1);
   if (semaphore == SEM_FAILED) {
-    fprintf(stderr, "Failed to open semphore");
+    perror("Failed to open semphore");
     exit(1);
   }
 
   int res = sem_wait(semaphore);
   if (res != 0) {
-    fprintf(stderr, "Failed to wait for semaphore");
+    perror("Failed to wait for semaphore");
     exit(1);
   }
 }
@@ -181,18 +181,17 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
     if (errno == ENOENT) {
       fd = shm_open(params->path, O_CREAT | O_EXCL | flags, mode);
       if (fd == -1) {
-        fprintf(stderr, "shm_open failed to create\n");
+        perror("shm_open failed to create");
         exit(1);
       }
       if (ftruncate(fd, initial_mapped_size) == -1) {
-        fprintf(stderr, "ftruncate failed\n");
-        shm_unlink(params->path);
+        perror("ftruncate failed");
         close(fd);
         exit(1);
       }
       was_created_new = 1;
     } else {
-      fprintf(stderr, "shm_open failed to open existing\n");
+      perror("shm_open failed to open existing");
       exit(1);
     }
   }
@@ -209,7 +208,7 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
       mmap(NULL, initial_mapped_size, flags_for_mmap, MAP_SHARED, fd, 0);
   if (h->base_addr == MAP_FAILED) {
     close(fd);
-    fprintf(stderr, "mmap failed\n");
+    perror("mmap failed");
     exit(1);
   }
   close(fd);
