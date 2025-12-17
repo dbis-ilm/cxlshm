@@ -13,6 +13,7 @@ https://max0x7ba.github.io/atomic_queue/
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <chrono>
 
 #include "executor_api.h"
 #include "internal/job_board.h"
@@ -127,21 +128,28 @@ static void* exec_func(void* args) {
 bool monitor_stop = false;
 static void* monitor(void* args) {
 
-  time_t start_time = time(NULL);
+  // THIS IS NOT THE CORRECT WAY TO DO THIS LOL :D stupid claude
+  // TODO make this use a higher res clock!
+  
+  auto start = std::chrono::high_resolution_clock::now();
+  
   uint64_t last = 0;
 
   printf("Params: Jobs=%zu, Threads=%zu\n", param_jobs,param_thread_count);
 
   while(!monitor_stop){
-    sleep(1);
+    struct timespec ts = {.tv_sec = 0, .tv_nsec = 10000000};  // 10ms
+    nanosleep(&ts, NULL);
 
     size_t current = posted_jobs_counter;
 
-    time_t elapsed = time(NULL) - start_time;
-    float time_per_event = current == 0 ? 0 : (float)current / (float)elapsed;
+    auto end = std::chrono::high_resolution_clock::now();
+    auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(end-start).count();
+    uint64_t time_per_event = current == 0 ? 0 : (double)(current*1000000000) / (double)elapsed;
+    auto time_spent = (double)((double)elapsed / 1000000000);
 
     printf("\033[2K\r");
-    printf("Runtime: %ld s | ~%f jobs/sec. | %lu jobs processed", elapsed, time_per_event,  current);
+    printf("Runtime: %f s | ~%lld jobs/sec. | %lu jobs processed", time_spent, time_per_event,  current);
     fflush(stdout);
 
     last = current;
