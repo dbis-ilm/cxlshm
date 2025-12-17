@@ -15,7 +15,8 @@ include(FetchContent)
 
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -Wextra -std=c23 -fPIC -pthread")
-
+set(ENABLE_TESTING ON)
+set(ENABLE_BENCH ON)
 
 # --- Directories ---
 
