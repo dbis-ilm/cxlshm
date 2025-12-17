@@ -27,10 +27,13 @@ void scheduler_init(JobBoardHandle* jbh, int should_create) {
 
   bool is_new =
       shm_create_or_open(&jbh->alloc_handle, &jbh->alloc_params, should_create);
-  // TODO err handling?
+  if (should_create && !is_new) {
+    fprintf(stderr, "should have created a new board but didnt?\n");
+    exit(1);
+  }
 
   if (job_board_init(jbh, should_create) != 0) {
-    fprintf(stderr, "job_board_init failed");
+    fprintf(stderr, "job_board_init failed\n");
     exit(1);
   }
 

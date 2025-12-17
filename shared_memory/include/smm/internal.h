@@ -25,7 +25,7 @@ shminfo:
 
 */
 
-#include <_static_assert.h>
+#include <assert.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>

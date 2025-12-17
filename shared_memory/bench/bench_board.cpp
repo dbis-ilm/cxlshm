@@ -16,9 +16,7 @@ https://max0x7ba.github.io/atomic_queue/
 #include <chrono>
 
 #include "executor_api.h"
-#include "internal/job_board.h"
 #include "scheduler_api.h"
-#include "smm/allocator.h"
 
 #define BENCH_BOARD_NAME "/shm_bench_board"
 #define JOBS 1000000
