@@ -67,7 +67,7 @@ int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id);
  * @param handle A pointer to the JobBoardHandle struct.
  * @param unlink_on_close If true, attempts to unlink the shared memory object.
  */
-void scheduler_close(JobBoardHandle* handle, int unlink_on_close);
+void scheduler_close(JobBoardHandle* handle, bool unlink_on_close);
 
 #ifdef __cplusplus
 }

@@ -366,15 +366,13 @@ int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id_arg) {
   // return -1;
 }
 
-void scheduler_close(JobBoardHandle* handle, int unlink_on_close) {
-  if (!handle) {
-    LOG_ERR(API_PRINT_PREFIX "[%u] scheduler_close error: Invalid handle.\n",
-            handle ? handle->instance_board_id : 0);
-    return;
-  }
+void scheduler_close(JobBoardHandle* handle, bool unlink_on_close) {
+  assert(handle != NULL);
 
   LOG_INF(API_PRINT_PREFIX "[%s:%u] closing board\n", handle->alloc_params.path,
           handle->instance_board_id);
+
+  job_board_close(handle);
 
   shm_close(handle, unlink_on_close);
 }

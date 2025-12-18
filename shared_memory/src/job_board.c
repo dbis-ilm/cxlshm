@@ -38,6 +38,9 @@ uint64_t job_board_init(JobBoardHandle* handle, bool should_create) {
     jbm->next_instance_id = 1;
     jbm->next_task_id = 1;
 
+    jbm->alive =
+        true;  // TODO have an option to turn it back on if we want that?
+
     jbm->_end_magic = JBM_VALID_MAGIC;
   }
   // Now we have a valid JobBoardState
@@ -57,6 +60,10 @@ uint64_t job_board_init(JobBoardHandle* handle, bool should_create) {
   TRACY_ZONE_END
 
   return 0;
+}
+
+void job_board_close(JobBoardHandle* handle) {
+  handle->jb_state->alive = false;
 }
 
 uint64_t job_queues_init(MPPHandle* handle, bool should_create) {

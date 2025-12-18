@@ -76,6 +76,8 @@ static void* scheduler_func(void* args) {
     posted_jobs_counter+=1;
   }
 
+  scheduler_close(&sched_handle, true);
+
   return NULL;
 }
 
@@ -125,9 +127,6 @@ static void* exec_func(void* args) {
 
 bool monitor_stop = false;
 static void* monitor(void* args) {
-
-  // THIS IS NOT THE CORRECT WAY TO DO THIS LOL :D stupid claude
-  // TODO make this use a higher res clock!
   
   auto start = std::chrono::high_resolution_clock::now();
   

@@ -102,7 +102,9 @@ typedef struct {
   _Atomic(uint32_t)
       next_instance_id;  // Counter for assigning unique executor IDs
 
-  char _pad[104];
+  bool alive; // Indicates wether this board is in an actve state
+
+  char _pad[103];
 
   uint32_t _end_magic;
 } JobBoardState __attribute__((aligned(CACHE_LINE_SIZE)));

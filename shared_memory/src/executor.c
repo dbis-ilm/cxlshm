@@ -57,6 +57,14 @@ Job* executor_job_wait(const JobBoardHandle* handle) {
   while (1) {
     // print_board_state(handle);
 
+    if (handle->jb_state->alive == false) {
+      LOG_INF(API_PRINT_PREFIX "[%u] board closed\n",
+              handle->instance_board_id);
+      // board down so we quit
+      TRACY_ZONE_END
+      return NULL;
+    }
+
     for (size_t i = 0; i < shm_get_job_num(handle); i++) {
     check_has_deps:
       for (int dep_jobs_idx = 0; dep_jobs_idx < MAX_DEPENDANT_JOBS;
