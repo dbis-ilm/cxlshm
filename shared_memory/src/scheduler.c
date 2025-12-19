@@ -321,13 +321,13 @@ int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id_arg) {
         uint32_t jobs_ =
             atomic_load(&handle->tasks[slot_index].meta.dep_jobs_num);
         atomic_fetch_sub(&handle->jb_state->active_slots, jobs_);
-        LOG_INF(API_PRINT_PREFIX "[%u] Scheduler: Job %u finished.\n",
+        LOG_INF(API_PRINT_PREFIX "[%u] Scheduler: Job %u finished\n",
                 handle->instance_board_id, task_id);
         TRACY_ZONE_END
         return 0;
       case TASK_STATUS_CANCELD:
         // TODO check implications for job dependencies
-        LOG_ERR(API_PRINT_PREFIX "[%u] Scheduler: Job %u has been canceld.\n",
+        LOG_ERR(API_PRINT_PREFIX "[%u] Scheduler: Job %u has been canceld\n",
                 handle->instance_board_id, task_id);
         TRACY_ZONE_END
         return handle->tasks[slot_index].state.result_code;
@@ -337,9 +337,6 @@ int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id_arg) {
         time_t current_time = time(NULL);
         time_t wdt =
             atomic_load(&handle->tasks[slot_index].state.watchdog_timeout);
-        // LOG_INF(  API_PRINT_PREFIX "Scheduler: Job %llu e.exec_id=%llu
-        // wdt=%ld t=%ld \n", (unsigned long long)task_id,
-        // handle->tasks[slot_index].state.executor_id, wdt, current_time);
         if (wdt != 0 && wdt < current_time) {
           LOG_INF(API_PRINT_PREFIX
                   "[%u] Scheduler: Job %u timed out. Resetting job...\n",
@@ -352,7 +349,6 @@ int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id_arg) {
           atomic_store(&handle->tasks[slot_index].state.watchdog_timeout, 0);
           handle->tasks[slot_index].state.executor_id = 0;
         }
-        // LOG_INF( "Scheduler: wdt=%lu c=%lu\n", wdt, current_time);
         break;
 
       default:

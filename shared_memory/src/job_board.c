@@ -17,7 +17,7 @@ uint64_t job_board_init(JobBoardHandle* handle, bool should_create) {
     handle->alloc_handle.base_addr->user_data1 = jbm_obj;
   } else {
     if (shm_map_read(&handle->alloc_handle, jbm_obj) == NULL) {
-      return -1;
+      return LIB_ERROR;
     }
   }
 
@@ -26,8 +26,9 @@ uint64_t job_board_init(JobBoardHandle* handle, bool should_create) {
 
   if (!(jbm->_start_magic == JBM_VALID_MAGIC &&
         jbm->_end_magic == JBM_VALID_MAGIC)) {
-    // LOG_INF(API_PRINT_PREFIX "invalid magic found. Recreating...\n", "");
-
+    if (!should_create) {
+      return -2;
+    }
     // We need to init everything as the data is not valid
     jbm->_start_magic = JBM_VALID_MAGIC;
 
@@ -50,9 +51,8 @@ uint64_t job_board_init(JobBoardHandle* handle, bool should_create) {
   if (should_create) {
     memset(handle->tasks, 0, jbm->job_slots * sizeof(Job));
   }
-  handle->is_owner = false;
+  handle->is_owner = should_create;
   handle->is_valid = true;
-
   handle->alloc_handle.instance_id = handle->instance_board_id;
 
   print_jobBoardHandle(handle);
