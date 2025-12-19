@@ -213,6 +213,9 @@ typedef struct {
   Job* tasks;    // Pointer to the array of tasks in shared memory
   int is_owner;  // Flag to indicate if this process created the segment
   bool is_valid;
+  // -- Integrity
+  uint16_t org_version;    
+  uint16_t org_job_slots;
 } JobBoardHandle;
 
 // ------------------------
@@ -292,6 +295,8 @@ typedef struct DispatchaBatch {
 int _mprotect(void* p, size_t s, int f);
 
 void _sleep();
+
+bool _integrity_check(const JobBoardHandle* jbh);
 
 shm_obj_t job_get_input(Job* j);
 

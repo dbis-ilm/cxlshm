@@ -37,6 +37,10 @@ void scheduler_init(JobBoardHandle* jbh, int should_create) {
     exit(1);
   }
 
+  // Copy sane values for very simple integrity checks
+  jbh->org_job_slots = shm_get_job_num(jbh);
+  jbh->org_version = jbh->jb_state->version;
+
   TRACY_ZONE_END
 
   return;
@@ -49,6 +53,7 @@ LibErr* scheduler_post_job(JobBoardHandle* handle, PostableJobTree* job,
   assert(handle->tasks != NULL);
   assert(job != NULL);
   assert(posted_job_id != NULL);
+  assert(_integrity_check(handle));
 
   TRACY_ZONE_START
 
@@ -57,15 +62,16 @@ LibErr* scheduler_post_job(JobBoardHandle* handle, PostableJobTree* job,
   // Post task if able
   for (size_t i = 0; i < shm_get_job_num(handle); i++) {
     job_status_t expected = TASK_STATUS_INVALID;
-    job_status_t also_expected = TASK_STATUS_FINISHED;
-    // TODO what about canceld jobs?
+    // job_status_t also_expected = TASK_STATUS_FINISHED;
+    //  TODO what about canceld jobs?
 
     if (atomic_compare_exchange_strong(&handle->tasks[i].state.status,
-                                       &expected,
-                                       TASK_STATUS_POST_IN_PROGRESS) ||
-        atomic_compare_exchange_strong(&handle->tasks[i].state.status,
-                                       &also_expected,
-                                       TASK_STATUS_POST_IN_PROGRESS)) {
+                                       &expected, TASK_STATUS_POST_IN_PROGRESS)
+        //||
+        // atomic_compare_exchange_strong(&handle->tasks[i].state.status,
+        //                               &also_expected,
+        //  TASK_STATUS_POST_IN_PROGRESS)
+    ) {
       // Slot claimed! Initialize the task.
       uint64_t new_task_id =
           atomic_fetch_add(&handle->jb_state->next_task_id, 1);
@@ -205,6 +211,7 @@ int64_t scheduler_post_job_tree(const JobBoardHandle* handle,
                                 PostableJobTree* job_tree_root) {
   assert(handle != NULL);
   assert(job_tree_root != NULL);
+  assert(_integrity_check(handle));
 
   TRACY_ZONE_START
 
@@ -222,9 +229,6 @@ int64_t scheduler_post_job_tree(const JobBoardHandle* handle,
     TRACY_ZONE_END
     return INVALID_JOB_ID;
   }
-  LOG_INF(API_PRINT_PREFIX
-          "[%u] scheduler_post_job_tree.Validate: Found %u jobs\n",
-          handle->instance_board_id, jobs_needed);
 
   // -- 1. Allocate job slots
   // Trivially check that we have enough slots with a completly empty board
@@ -236,22 +240,22 @@ int64_t scheduler_post_job_tree(const JobBoardHandle* handle,
     TRACY_ZONE_END
     return INVALID_JOB_ID;
   }
+try_again:
   // Now check if we can grab enough slots
   uint32_t occupied_slots = atomic_load(&handle->jb_state->active_slots);
-  if (!atomic_compare_exchange_strong(&handle->jb_state->active_slots,
-                                      &occupied_slots,
-                                      occupied_slots + jobs_needed)) {
-    // TODO maybe just try again instead?
+  uint32_t new_occupied_slots = occupied_slots + jobs_needed;
+  if (new_occupied_slots > shm_get_job_num(handle)) {
     LOG_ERR(API_PRINT_PREFIX
-            "[%u] scheduler_post_job_tree error: state change during critical "
-            "seciton. Try again\n",
+            "[%u] scheduler_post_job_tree error: not enough slots available. "
+            "Try again\n",
             handle->instance_board_id);
     TRACY_ZONE_END
     return INVALID_JOB_ID;
   }
-  LOG_INF(API_PRINT_PREFIX
-          "[%u] scheduler_post_job_tree.Alloc: Grabbed %u jobs\n",
-          handle->instance_board_id, jobs_needed);
+  if (!atomic_compare_exchange_strong(&handle->jb_state->active_slots,
+                                      &occupied_slots, new_occupied_slots)) {
+    goto try_again;
+  }
 
   // -- 2. Post the jobs
   job_id_t root_job_id;
@@ -288,10 +292,11 @@ int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id_arg) {
   assert(handle->tasks != NULL);
   if (task_id_arg <= INVALID_JOB_ID) {
     LOG_ERR(API_PRINT_PREFIX
-            "[%u] scheduler_job_wait error: Invalid task_id_arg.\n",
+            "[%u] scheduler_job_wait error: Invalid task_id_arg\n",
             handle ? handle->instance_board_id : 0);
     return -EINVAL;
   }
+  assert(_integrity_check(handle));
 
   TRACY_ZONE_START
 
@@ -301,12 +306,18 @@ int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id_arg) {
   size_t slot_index = 0;
   for (; slot_index < shm_get_job_num(handle); slot_index++) {
     if (handle->tasks[slot_index].meta.task_id == task_id) {
-      break;
+      goto job_found;
     }
   }
+  LOG_ERR(API_PRINT_PREFIX "[%u] job %u is not on the board\n",
+          handle->instance_board_id, task_id);
+  TRACY_ZONE_END
+  return LIB_ERROR;
+
+job_found:
 
   LOG_INF(API_PRINT_PREFIX
-          "[%u] waiting for job %u on slot %zu to be finished.\n",
+          "[%u] waiting for job %u on slot %zu to be finished\n",
           handle->instance_board_id, task_id, slot_index);
 
   // Polling loop until task finished
@@ -362,8 +373,62 @@ int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id_arg) {
   // return -1;
 }
 
+int scheduler_job_free(const JobBoardHandle* handle, int64_t task_id_arg) {
+  assert(handle != NULL);
+  assert(handle->jb_state != NULL);
+  assert(handle->tasks != NULL);
+  if (task_id_arg <= INVALID_JOB_ID) {
+    LOG_ERR(API_PRINT_PREFIX
+            "[%u] scheduler_job_free error: Invalid task_id_arg\n",
+            handle ? handle->instance_board_id : 0);
+    return -EINVAL;
+  }
+  assert(_integrity_check(handle));
+
+  TRACY_ZONE_START
+
+  job_id_t task_id = (job_id_t)task_id_arg;
+
+  size_t slot_index = 0;
+  for (; slot_index < shm_get_job_num(handle); slot_index++) {
+    if (handle->tasks[slot_index].meta.task_id == task_id) {
+      LOG_INF(API_PRINT_PREFIX "[%u] freeing job %u on slot %zu\n",
+              handle->instance_board_id, task_id, slot_index);
+      job_status_t current_status =
+          atomic_load(&handle->tasks[slot_index].state.status);
+      switch (current_status) {
+        case TASK_STATUS_FINISHED:
+        case TASK_STATUS_CANCELD:
+          // TODO Free params data?
+          // Set status to INVALID -> marking the job to be used again
+          if (!atomic_compare_exchange_strong(
+                  &handle->tasks[slot_index].state.status, &current_status,
+                  TASK_STATUS_INVALID)) {
+            LOG_ERR(API_PRINT_PREFIX
+                    "[%u] job %u can not be freed when in %zu state \n",
+                    handle->instance_board_id, task_id, current_status);
+            goto failed;
+          }
+          TRACY_ZONE_END
+          return LIB_SUCCESS;
+        default:
+          LOG_ERR(API_PRINT_PREFIX
+                  "[%u] job %u can not be freed when in %zu state \n",
+                  handle->instance_board_id, task_id, current_status);
+          goto failed;
+      }
+    }
+  }
+  LOG_ERR(API_PRINT_PREFIX "[%u] job %u is not on the board\n",
+          handle->instance_board_id, task_id);
+failed:
+  TRACY_ZONE_END
+  return LIB_ERROR;
+}
+
 void scheduler_close(JobBoardHandle* handle, bool unlink_on_close) {
   assert(handle != NULL);
+  assert(_integrity_check(handle));
 
   LOG_INF(API_PRINT_PREFIX "[%s:%u] closing board\n", handle->alloc_params.path,
           handle->instance_board_id);

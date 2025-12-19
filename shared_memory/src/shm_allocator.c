@@ -74,7 +74,7 @@ void write_valid_start_block(shared_mem_allocator_handle* handle,
   s->used_bytes = 0;       // We start with an empty shared segment
   s->created = time(NULL);
   atomic_store(&s->_lifetime_allocations, 0);
-  atomic_store(&s->_shm_id_counter, 0);
+  atomic_store(&s->_shm_id_counter, 1);
 
   // v2
   // TODO this must be correctly aligned to TX_SIZE
@@ -291,55 +291,38 @@ shm_obj_t shm_malloc(const shared_mem_allocator_handle* handle,
         case 0:
           // All free
           new_bitvec_v = create_alloc_mask(bit_idx, required_frames);
-          LOG_INF(
-              "[%u] "
-              "Map: Prev " PRINTF_BINARY_PATTERN_INT64 " (req_frames: %u)\n",
-              handle->instance_id, PRINTF_BYTE_TO_BINARY_INT64(new_bitvec_v),
-              required_frames);
-          if (atomic_compare_exchange_strong(v, &current_bitvec_v,
-                                             new_bitvec_v)) {
-            assert(required_frames == POPCOUNT(*v) &&
-                   "popcount should be equal to required_frames");
-            goto alloced_mem;
-          }
-          continue;
         default:
           // Check if the bitvec has enough space
           uint16_t used_pages = POPCOUNT(current_bitvec_v);
           if (used_pages + required_frames > 64) {
             continue;
           }
-
           // Check if the available space in consecutive
           new_bitvec_v = current_bitvec_v;
-          LOG_INF(
-              "[%u] "
-              "Map: Prev " PRINTF_BINARY_PATTERN_INT64 " (req_frames: %u)\n",
-              handle->instance_id, PRINTF_BYTE_TO_BINARY_INT64(new_bitvec_v),
-              required_frames);
           bit_idx = find_consecutive_space_then_apply_mask(&new_bitvec_v,
                                                            required_frames);
           if (bit_idx == -1UL) {
             // Available space is not consecutive
             continue;
           }
-          LOG_INF(
-              "[%u] "
-              "Map: Now  " PRINTF_BINARY_PATTERN_INT64 " (idx: %zu)\n",
-              handle->instance_id, PRINTF_BYTE_TO_BINARY_INT64(new_bitvec_v),
-              bit_idx);
-
-          if (atomic_compare_exchange_strong(v, &current_bitvec_v,
-                                             new_bitvec_v)) {
-            // NOT sure if this is race safe
-            assert(used_pages + required_frames == POPCOUNT(*v) &&
-                   "popcount should have increased by required_frames");
-            goto alloced_mem;
-          }
-          // atmoic compare-exchange failed, retry on new bitvec value
       }
+      if (atomic_compare_exchange_strong(v, &current_bitvec_v, new_bitvec_v)) {
+        LOG_INF(
+            "[%u] (req_frames: %u , idx: %zu) \n"
+            "BitVec:  " PRINTF_BINARY_PATTERN_INT64
+            "Prev\n"
+            "BitVec:  " PRINTF_BINARY_PATTERN_INT64 " Now\n",
+            handle->instance_id, required_frames, bit_idx,
+            PRINTF_BYTE_TO_BINARY_INT64(current_bitvec_v),
+            PRINTF_BYTE_TO_BINARY_INT64(new_bitvec_v));
+        goto alloced_mem;
+      }
+      // Failed to allocate so we need to try again
     }
   }
+  // Failed to find space!
+  TRACY_ZONE_END
+  return INVALID_SHM_OBJ;
 
 alloced_mem:
 

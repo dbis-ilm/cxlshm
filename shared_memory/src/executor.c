@@ -29,24 +29,40 @@ bool executor_init(JobBoardHandle* jbh) {
   bool is_new =
       shm_create_or_open(&jbh->alloc_handle, &jbh->alloc_params, false);
   // TODO err handling?
-
-  if (job_board_init(jbh, false) != 0) {
+  int res = job_board_init(jbh, false);
+  if (res != 0) {
     LOG_ERR(API_PRINT_PREFIX
             "[?%u]"
-            "job_board_init failed",
-            jbh->instance_board_id);
+            "job_board_init failed with %i\n",
+            jbh->instance_board_id, res);
     exit(1);
   }
+
+  // Copy sane values for very simple integrity checks
+  jbh->org_job_slots = shm_get_job_num(jbh);
+  jbh->org_version = jbh->jb_state->version;
 
   TRACY_ZONE_END
 
   return is_new;
 }
 
+void executor_close(JobBoardHandle* handle) {
+  assert(handle != NULL);
+
+  LOG_INF(API_PRINT_PREFIX "[%s:%u] closing board connection\n",
+          handle->alloc_params.path, handle->instance_board_id);
+
+  shm_close(handle, 0);
+}
+
+// --- Board based API
+
 Job* executor_job_wait(const JobBoardHandle* handle) {
   assert(handle != NULL);
   assert(handle->jb_state != NULL);
   assert(handle->tasks != NULL);
+  assert(_integrity_check(handle));
 
   TRACY_ZONE_START
 
@@ -142,7 +158,7 @@ Job* executor_job_wait(const JobBoardHandle* handle) {
 int executor_wd_reset(const JobBoardHandle* handle, Job* task) {
   assert(handle != NULL);
   assert(task != NULL);
-  (void)handle;
+  assert(_integrity_check(handle));
 
   TRACY_ZONE_START
 
@@ -158,6 +174,7 @@ int executor_finish_job(const JobBoardHandle* handle, Job* task,
                         uint32_t result_code, void* result_payload) {
   assert(handle != NULL);
   assert(task != NULL);
+  assert(_integrity_check(handle));
 
   TRACY_ZONE_START
 
@@ -196,6 +213,7 @@ int executor_finish_job(const JobBoardHandle* handle, Job* task,
   }
 
   TRACY_ZONE_END
+  assert(_integrity_check(handle));
   return retval;
 }
 

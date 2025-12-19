@@ -8,6 +8,8 @@ extern "C" {
 #include "internal/utils.h"
 #include "smm/allocator.h"
 
+// --- Management
+
 /**
  * @brief Initializes the executor's connection to a job board.
  *
@@ -18,6 +20,18 @@ extern "C" {
  * @return
  */
 bool executor_init(JobBoardHandle* handle);
+
+/**
+ * @brief Cleans up executor resources.
+ *
+ * Unmaps the shared memory, frees the handle, and removes the executor's PID
+ * from the board's jb_state.
+ *
+ * @param handle A pointer to the JobBoardHandle struct.
+ */
+void executor_close(JobBoardHandle* handle);
+
+// --- Board based API 
 
 /**
  * @brief Waits until a job is posted and claims it.

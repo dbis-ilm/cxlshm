@@ -56,6 +56,8 @@ int scheduler_job_state(const JobBoardHandle* handle, int64_t task_id);
  */
 int scheduler_job_wait(const JobBoardHandle* handle, int64_t task_id);
 
+int scheduler_job_free(const JobBoardHandle* handle, int64_t task_id);
+
 /**
  * @brief Cleans up scheduler resources and optionally unlinks the shared
  * memory.

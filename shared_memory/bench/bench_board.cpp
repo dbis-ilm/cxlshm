@@ -13,6 +13,7 @@ https://max0x7ba.github.io/atomic_queue/
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+
 #include <chrono>
 
 #include "executor_api.h"
@@ -24,7 +25,8 @@ https://max0x7ba.github.io/atomic_queue/
 char task_payload[] = "Hello from Scheduler!";
 
 size_t param_jobs;
-size_t param_thread_count;
+size_t param_exec_thread_count;
+size_t param_sched_thread_count;
 
 size_t posted_jobs_counter = 0;
 atomic_bool scheduler_ready = false;
@@ -40,43 +42,49 @@ static void* scheduler_func(void* args) {
   uint8_t local_thread_id = atomic_fetch_add(&thread_id, 1);
 
   JobBoardHandle sched_handle = {.alloc_params = params};
-  scheduler_init(&sched_handle, 1);
+  bool is_creator = thread_id == 1;
+  scheduler_init(&sched_handle, is_creator);
 
   atomic_exchange(&scheduler_ready, true);
 
   size_t job_counter = 0;
   shm_obj_t shared_mem_obj = INVALID_SHM_OBJ;
   while (job_counter <= param_jobs) {
+    // Create the job
     shared_mem_obj =
         shm_malloc(&sched_handle.alloc_handle, strlen(task_payload) + 1);
-
     void* d =
         shm_obj_ptr_data(sched_handle.alloc_handle.base_addr, shared_mem_obj);
     memcpy(d, &task_payload, strlen(task_payload) + 1);
-
     PostableJobTree pjt = {
-        .job_id = 0,
         .input = shared_mem_obj,
-        .dependant_jobs_count = 0,
-        .dependant_jobs = NULL,
     };
     uint64_t task_id = scheduler_post_job_tree(&sched_handle, &pjt);
 
     if (scheduler_job_wait(&sched_handle, task_id) != 0) {
       printf(
           "[%u] "
-          "scheduler_job_wait != 0)\n",
+          "scheduler_job_wait != 0\n",
           local_thread_id);
       exit(1);
     }
 
+    // Free resources
+    if (scheduler_job_free(&sched_handle, task_id) != 0) {
+      printf(
+          "[%u] "
+          "scheduler_job_free != 0\n",
+          local_thread_id);
+      exit(1);
+    }
     shm_free(&sched_handle.alloc_handle, shared_mem_obj);
 
+    // Increment counter
     job_counter += 1;
-    posted_jobs_counter+=1;
+    posted_jobs_counter += 1;
   }
 
-  scheduler_close(&sched_handle, true);
+  scheduler_close(&sched_handle, is_creator);
 
   return NULL;
 }
@@ -85,7 +93,7 @@ static void* exec_func(void* args) {
   (void)args;
 
   // Scheduler needs a bit of time for setup
-  while(!atomic_load(&scheduler_ready)){
+  while (!atomic_load(&scheduler_ready)) {
     struct timespec ts = {.tv_sec = 0, .tv_nsec = 10000000};  // 10ms
     nanosleep(&ts, NULL);
   }
@@ -127,26 +135,30 @@ static void* exec_func(void* args) {
 
 bool monitor_stop = false;
 static void* monitor(void* args) {
-  
   auto start = std::chrono::high_resolution_clock::now();
-  
+
   uint64_t last = 0;
 
-  printf("Params: Jobs=%zu, Threads=%zu\n", param_jobs,param_thread_count);
+  printf("Params: Jobs=%zu  Sched.=%zu   Ex.=%zu\n", param_jobs,
+         param_sched_thread_count, param_exec_thread_count);
 
-  while(!monitor_stop){
+  while (!monitor_stop) {
     struct timespec ts = {.tv_sec = 0, .tv_nsec = 10000000};  // 10ms
     nanosleep(&ts, NULL);
 
     size_t current = posted_jobs_counter;
 
     auto end = std::chrono::high_resolution_clock::now();
-    auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(end-start).count();
-    uint64_t time_per_event = current == 0 ? 0 : (double)(current*1000000000) / (double)elapsed;
+    auto elapsed =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(end - start)
+            .count();
+    uint64_t time_per_event =
+        current == 0 ? 0 : (double)(current * 1000000000) / (double)elapsed;
     auto time_spent = (double)((double)elapsed / 1000000000);
 
     printf("\033[2K\r");
-    printf("Runtime: %f s | ~%lld jobs/sec. | %lu jobs processed", time_spent, time_per_event,  current);
+    printf("Runtime: %f s | ~%lld jobs/sec. | %lu jobs processed", time_spent,
+           time_per_event, current);
     fflush(stdout);
 
     last = current;
@@ -156,19 +168,20 @@ static void* monitor(void* args) {
 }
 
 int main() {
-  
   printf("Running board benchmark...\n\n");
 
   // SETUP data collection
   // -> metrics like time until job accept
   //                  time until job status return
 
-  param_thread_count = 2;
   param_jobs = JOBS;
+  param_sched_thread_count = 4;
+  param_exec_thread_count = 1;
+
+  pthread_t child_ids[param_exec_thread_count + param_sched_thread_count];
 
   // Setup a size that we map
   shm_unlink(BENCH_BOARD_NAME);
-  sleep(1);
 
   // remove("bench_board_res.csv");
   //  log_file = fopen("bench_board_res.csv", "a");
@@ -177,30 +190,37 @@ int main() {
   // START TIME
 
   // Start the threads
-  pthread_t child_ids[param_thread_count];
-  for (size_t i = 0; i < param_thread_count; i++) {
-    int res = pthread_create(&child_ids[i], NULL,
-                             i == 0 ? scheduler_func : exec_func, NULL);
+  for (size_t i = 0; i < param_sched_thread_count; i++) {
+    sleep(1);
+    int res = pthread_create(&child_ids[i], NULL, scheduler_func, NULL);
     if (res != 0) {
-      fprintf(stderr,"pthread_create failed");
+      fprintf(stderr, "pthread_create failed");
       exit(1);
     }
   }
-  
+  for (size_t i = param_sched_thread_count;
+       i < param_exec_thread_count + param_sched_thread_count; i++) {
+    int res = pthread_create(&child_ids[i], NULL, exec_func, NULL);
+    if (res != 0) {
+      fprintf(stderr, "pthread_create failed");
+      exit(1);
+    }
+  }
+
   // Start the monitor thread
   pthread_t mon_id;
-  int res = pthread_create(&mon_id, NULL,
-                             monitor, NULL);
+  int res = pthread_create(&mon_id, NULL, monitor, NULL);
   if (res != 0) {
-    fprintf(stderr,"pthread_create failed for monitor");
+    fprintf(stderr, "pthread_create failed for monitor");
     exit(1);
   }
 
   // Wait for them to be finished
-  for (size_t i = 0; i < param_thread_count; i++) {
+  for (size_t i = 0; i < param_exec_thread_count + param_sched_thread_count;
+       i++) {
     int res = pthread_join(child_ids[i], NULL);
     if (res != 0) {
-      fprintf(stderr,"pthread_join failed");
+      fprintf(stderr, "pthread_join failed");
       exit(1);
     }
   }
@@ -208,7 +228,7 @@ int main() {
   monitor_stop = true;
   res = pthread_join(mon_id, NULL);
   if (res != 0) {
-    fprintf(stderr,"pthread_join failed for monitor");
+    fprintf(stderr, "pthread_join failed for monitor");
     exit(1);
   }
 

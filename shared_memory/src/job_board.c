@@ -6,9 +6,12 @@
 #include "internal/debug_helper.h"
 #include "smm/allocator.h"
 
-uint64_t job_board_init(JobBoardHandle* handle, bool should_create) {
+int job_board_init(JobBoardHandle* handle, bool should_create) {
   TRACY_ZONE_START
 
+  // TODO this is not guarded against concurrent init!!!
+
+  // -- JobBoad
   shm_obj_t jbm_obj = handle->alloc_handle.base_addr->user_data1;
   if (jbm_obj == INVALID_SHM_OBJ || should_create) {
     // Allocate space on the board to place our data structures

@@ -78,3 +78,8 @@ PostableJobTree create_empty_job_tree() {
   PostableJobTree p = {};
   return p;
 }
+
+bool _integrity_check(const JobBoardHandle* jbh) {
+  return jbh->org_version == jbh->jb_state->version &&
+         jbh->org_job_slots == jbh->jb_state->job_slots;
+}

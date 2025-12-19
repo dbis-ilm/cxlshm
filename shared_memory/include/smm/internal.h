@@ -101,7 +101,8 @@ typedef struct {
   shm_obj_t user_data5;
 
 } AllocatorState;
-static_assert(sizeof(AllocatorState) <= FRAME_SIZE, "Must be at most FRAME_SIZE");
+static_assert(sizeof(AllocatorState) <= FRAME_SIZE,
+              "Must be at most FRAME_SIZE");
 
 // Functions to create a pointer from an offset and vice versa
 static inline void* shm_generic_offset_to_ptr(const AllocatorState* base,
@@ -110,12 +111,15 @@ static inline void* shm_generic_offset_to_ptr(const AllocatorState* base,
 }
 static inline shm_generic_offset_t shm_ptr_to_generic_offset(
     const AllocatorState* base, void* ptr) {
+  assert(ptr != NULL);
+  assert((uint64_t)ptr >= (uint64_t)base);
   return (shm_generic_offset_t)((uint64_t)ptr - (uint64_t)base);
 }
 
 // --- Internal only ---
 static inline allocated_block_metadata* shm_obj_ptr_meta(
     const AllocatorState* base, shm_obj_t obj) {
+  assert(obj != INVALID_SHM_OBJ);
   return (allocated_block_metadata*)((char*)base + obj);
 }
 // Public
