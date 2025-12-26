@@ -96,28 +96,6 @@ endif()
 set_target_properties(${PROJECT_NAME} PROPERTIES LINKER_LANGUAGE CXX)
 
 
-# --- Tests ---
-
-
-if(ENABLE_TESTING)
-    enable_testing()
-    message(STATUS "Building tests...")
-
-    file(GLOB_RECURSE BENCH_SRCS CONFIGURE_DEPENDS "${TEST_DIR}/*.c")
-
-    foreach(BENCH_SRC ${BENCH_SRCS})
-        message(${BENCH_SRC})
-
-        get_filename_component(TEST_NAME ${BENCH_SRC} NAME_WE)
-
-        add_executable(${TEST_NAME} ${BENCH_SRC})
-        target_compile_options(${TEST_NAME} PRIVATE $<$<CONFIG:Debug>:-g>)
-        target_link_libraries(${TEST_NAME} ${PROJECT_NAME})
-        add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
-    endforeach()
-endif()
-
-
 # --- Benches ---
 
 
@@ -138,5 +116,30 @@ if(ENABLE_BENCH)
 
         # This is not the correct func...
         add_test(NAME ${BENCH_NAME} COMMAND ${BENCH_NAME})
+    endforeach()
+endif()
+
+
+# --- Tests ---
+
+
+if(ENABLE_TESTING)
+
+    set(NDEBUG OFF)
+
+    enable_testing()
+    message(STATUS "Building tests...")
+
+    file(GLOB_RECURSE TEST_SRCS CONFIGURE_DEPENDS "${TEST_DIR}/*.c")
+
+    foreach(TEST_SRC ${TEST_SRCS})
+        message(${TEST_SRC})
+
+        get_filename_component(TEST_NAME ${TEST_SRC} NAME_WE)
+
+        add_executable(${TEST_NAME} ${TEST_SRC})
+        target_compile_options(${TEST_NAME} PRIVATE $<$<CONFIG:Debug>:-g>)
+        target_link_libraries(${TEST_NAME} ${PROJECT_NAME})
+        add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
     endforeach()
 endif()
