@@ -24,11 +24,15 @@ https://max0x7ba.github.io/atomic_queue/
 
 char task_payload[] = "Hello from Scheduler!";
 
-size_t param_jobs;
-size_t param_exec_thread_count;
-size_t param_sched_thread_count;
+// Parameters
+size_t param_jobs; // How many jobs should be processed
+size_t param_exec_thread_count; // How many executors should be spawned
+size_t param_sched_thread_count; // How many scheduler should be spawned
+size_t param_sched_batch_size;
 
+//-- internals
 size_t posted_jobs_counter = 0;
+size_t finished_jobs_counter = 0;
 atomic_bool scheduler_ready = false;
 
 FILE* log_file;
@@ -46,42 +50,56 @@ static void* scheduler_func(void* args) {
   scheduler_init(&sched_handle, is_creator);
 
   atomic_exchange(&scheduler_ready, true);
+  
+  size_t job_obj_buffer_size = param_sched_batch_size;
+  shm_obj_t shared_mem_objs[job_obj_buffer_size];
+  while (finished_jobs_counter < param_jobs) {
 
-  size_t job_counter = 0;
-  shm_obj_t shared_mem_obj = INVALID_SHM_OBJ;
-  while (job_counter <= param_jobs) {
+    uint64_t tasks[job_obj_buffer_size];
+
     // Create the job
-    shared_mem_obj =
-        shm_malloc(&sched_handle.alloc_handle, strlen(task_payload) + 1);
-    void* d =
-        shm_obj_ptr_data(sched_handle.alloc_handle.base_addr, shared_mem_obj);
-    memcpy(d, &task_payload, strlen(task_payload) + 1);
-    PostableJobTree pjt = {
-        .input = shared_mem_obj,
-    };
-    uint64_t task_id = scheduler_post_job_tree(&sched_handle, &pjt);
-
-    if (scheduler_job_wait(&sched_handle, task_id) != 0) {
-      printf(
-          "[%u] "
-          "scheduler_job_wait != 0\n",
-          local_thread_id);
-      exit(1);
+    for(size_t i = 0; i < job_obj_buffer_size; i++){
+      shared_mem_objs[i] =
+          shm_malloc(&sched_handle.alloc_handle, strlen(task_payload) + 1);
+      void* d =
+          shm_obj_ptr_data(sched_handle.alloc_handle.base_addr, shared_mem_objs[i]);
+      memcpy(d, &task_payload, strlen(task_payload) + 1);
+      PostableJobTree pjt = {
+          .input = shared_mem_objs[i],
+      };
+      tasks[i] = INVALID_JOB_ID;
+      while(tasks[i] == INVALID_JOB_ID){
+        tasks[i] = scheduler_post_job_tree(&sched_handle, &pjt);
+        if(tasks[i] == INVALID_JOB_ID){
+          sleep(1); // TODO use something else!?
+        }
+      }
+      posted_jobs_counter += 1;
     }
 
-    // Free resources
-    if (scheduler_job_free(&sched_handle, task_id) != 0) {
-      printf(
-          "[%u] "
-          "scheduler_job_free != 0\n",
-          local_thread_id);
-      exit(1);
-    }
-    shm_free(&sched_handle.alloc_handle, shared_mem_obj);
+    for(size_t i = 0; i < job_obj_buffer_size; i++){ 
+      // Wait for it
+      if (scheduler_job_wait(&sched_handle, tasks[i]) != 0) {
+        printf(
+            "[%u] "
+            "scheduler_job_wait != 0\n",
+            local_thread_id);
+        exit(1);
+      }
 
-    // Increment counter
-    job_counter += 1;
-    posted_jobs_counter += 1;
+      // Free resources
+      if (scheduler_job_free(&sched_handle, tasks[i]) != 0) {
+        printf(
+            "[%u] "
+            "scheduler_job_free != 0\n",
+            local_thread_id);
+        exit(1);
+      }
+      shm_free(&sched_handle.alloc_handle, shared_mem_objs[i]);
+
+      // Increment counter
+      finished_jobs_counter += 1;
+    }
   }
 
   scheduler_close(&sched_handle, is_creator);
@@ -104,8 +122,8 @@ static void* exec_func(void* args) {
   executor_init(&exec_handle);
 
   Job* claimed_task;
-  size_t job_counter = 0;
-  while (job_counter <= param_jobs) {
+  size_t finished_jobs_counter = 0;
+  while (finished_jobs_counter < param_jobs) {
     // Get a job
     claimed_task = executor_job_wait(&exec_handle);
     if (claimed_task == NULL) {
@@ -127,7 +145,7 @@ static void* exec_func(void* args) {
       exit(1);
     }
 
-    job_counter += 1;
+    finished_jobs_counter += 1;
   }
 
   return NULL;
@@ -146,7 +164,8 @@ static void* monitor(void* args) {
     struct timespec ts = {.tv_sec = 0, .tv_nsec = 10000000};  // 10ms
     nanosleep(&ts, NULL);
 
-    size_t current = posted_jobs_counter;
+    size_t current_posted = posted_jobs_counter;
+    size_t current = finished_jobs_counter;
 
     auto end = std::chrono::high_resolution_clock::now();
     auto elapsed =
@@ -157,8 +176,8 @@ static void* monitor(void* args) {
     auto time_spent = (double)((double)elapsed / 1000000000);
 
     printf("\033[2K\r");
-    printf("Runtime: %f s | ~%lld jobs/sec. | %lu jobs processed", time_spent,
-           time_per_event, current);
+    printf("Runtime: %f s | ~%lld finished jobs/sec. | finished %lu / %lu posted", time_spent,
+           time_per_event, current, current_posted);
     fflush(stdout);
 
     last = current;
@@ -170,22 +189,15 @@ static void* monitor(void* args) {
 int main() {
   printf("Running board benchmark...\n\n");
 
-  // SETUP data collection
-  // -> metrics like time until job accept
-  //                  time until job status return
-
   param_jobs = JOBS;
-  param_sched_thread_count = 4;
+  param_sched_thread_count = 1;
   param_exec_thread_count = 1;
+  param_sched_batch_size = 50;
 
   pthread_t child_ids[param_exec_thread_count + param_sched_thread_count];
 
   // Setup a size that we map
   shm_unlink(BENCH_BOARD_NAME);
-
-  // remove("bench_board_res.csv");
-  //  log_file = fopen("bench_board_res.csv", "a");
-  //  fprintf(log_file, "thread_id, shm_malloc(ns), bytes \n");
 
   // START TIME
 
