@@ -13,6 +13,7 @@ https://max0x7ba.github.io/atomic_queue/
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #include <chrono>
 
@@ -22,13 +23,23 @@ https://max0x7ba.github.io/atomic_queue/
 #define BENCH_BOARD_NAME "/shm_bench_board"
 #define JOBS 1000000
 
+// IDEA switch case that uses cmd params: --name v
+// then automatically assigns v to the varaible if --name is present
+// and registers the help for the -h or empty cmd
+void register_param(const char* name, size_t* v_ptr) {}
+#define DECLARE_BENCH_PARAM(name, default_value, help) \
+  size_t name = default_value;
+
 char task_payload[] = "Hello from Scheduler!";
 
 // Parameters
-size_t param_jobs; // How many jobs should be processed
-size_t param_exec_thread_count; // How many executors should be spawned
-size_t param_sched_thread_count; // How many scheduler should be spawned
-size_t param_sched_batch_size;
+DECLARE_BENCH_PARAM(param_jobs, JOBS, "How many jobs should be processed");
+size_t param_exec_thread_count =
+    1;  // How many executor threads should be spawned
+size_t param_sched_thread_count =
+    1;  // How many scheduler threads should be spawned
+size_t param_sched_batch_size =
+    50;  // How many consecutive jobs are treated as a batch
 
 //-- internals
 size_t posted_jobs_counter = 0;
@@ -50,34 +61,38 @@ static void* scheduler_func(void* args) {
   scheduler_init(&sched_handle, is_creator);
 
   atomic_exchange(&scheduler_ready, true);
-  
+
   size_t job_obj_buffer_size = param_sched_batch_size;
   shm_obj_t shared_mem_objs[job_obj_buffer_size];
+
   while (finished_jobs_counter < param_jobs) {
-
+    size_t posted_task_batch_size = 0;
     uint64_t tasks[job_obj_buffer_size];
+    
+    // Create the job/s
+    for (size_t i = 0; i < job_obj_buffer_size && posted_jobs_counter < param_jobs; i++) {
+      // TODO compare_exchange den posted_jobs_counter
+      posted_jobs_counter += 1;
+      posted_task_batch_size += 1;
 
-    // Create the job
-    for(size_t i = 0; i < job_obj_buffer_size; i++){
       shared_mem_objs[i] =
           shm_malloc(&sched_handle.alloc_handle, strlen(task_payload) + 1);
-      void* d =
-          shm_obj_ptr_data(sched_handle.alloc_handle.base_addr, shared_mem_objs[i]);
+      void* d = shm_obj_ptr_data(sched_handle.alloc_handle.base_addr,
+                                 shared_mem_objs[i]);
       memcpy(d, &task_payload, strlen(task_payload) + 1);
       PostableJobTree pjt = {
           .input = shared_mem_objs[i],
       };
       tasks[i] = INVALID_JOB_ID;
-      while(tasks[i] == INVALID_JOB_ID){
+      while (tasks[i] == INVALID_JOB_ID) {
         tasks[i] = scheduler_post_job_tree(&sched_handle, &pjt);
-        if(tasks[i] == INVALID_JOB_ID){
-          sleep(1); // TODO use something else!?
+        if (tasks[i] == INVALID_JOB_ID) {
+          _sleep();  // TODO use something else!?
         }
       }
-      posted_jobs_counter += 1;
     }
 
-    for(size_t i = 0; i < job_obj_buffer_size; i++){ 
+    for (size_t i = 0; i < posted_task_batch_size; i++) {
       // Wait for it
       if (scheduler_job_wait(&sched_handle, tasks[i]) != 0) {
         printf(
@@ -122,11 +137,15 @@ static void* exec_func(void* args) {
   executor_init(&exec_handle);
 
   Job* claimed_task;
-  size_t finished_jobs_counter = 0;
+  size_t local_jobs_finished = 0;
   while (finished_jobs_counter < param_jobs) {
     // Get a job
     claimed_task = executor_job_wait(&exec_handle);
     if (claimed_task == NULL) {
+      if (param_exec_thread_count != 1) {
+        // should be fine?
+        return NULL;
+      }
       printf(
           "[%u] "
           "claimed_task == NULL\n",
@@ -145,7 +164,7 @@ static void* exec_func(void* args) {
       exit(1);
     }
 
-    finished_jobs_counter += 1;
+    local_jobs_finished += 1;
   }
 
   return NULL;
@@ -157,8 +176,9 @@ static void* monitor(void* args) {
 
   uint64_t last = 0;
 
-  printf("Params: Jobs=%zu  Sched.=%zu   Ex.=%zu\n", param_jobs,
-         param_sched_thread_count, param_exec_thread_count);
+  printf("Params: Jobs=%zu  Sched.=%zu   Ex.=%zu  Batch=%zu\n", param_jobs,
+         param_sched_thread_count, param_exec_thread_count,
+         param_sched_batch_size);
 
   while (!monitor_stop) {
     struct timespec ts = {.tv_sec = 0, .tv_nsec = 10000000};  // 10ms
@@ -176,8 +196,9 @@ static void* monitor(void* args) {
     auto time_spent = (double)((double)elapsed / 1000000000);
 
     printf("\033[2K\r");
-    printf("Runtime: %f s | ~%lld finished jobs/sec. | finished %lu / %lu posted", time_spent,
-           time_per_event, current, current_posted);
+    printf(
+        "Runtime: %f s | ~%lld finished jobs/sec. | finished %lu / %lu posted",
+        time_spent, time_per_event, current, current_posted);
     fflush(stdout);
 
     last = current;
@@ -189,17 +210,11 @@ static void* monitor(void* args) {
 int main() {
   printf("Running board benchmark...\n\n");
 
-  param_jobs = JOBS;
-  param_sched_thread_count = 1;
-  param_exec_thread_count = 1;
-  param_sched_batch_size = 50;
+  // TODO parse args?
 
   pthread_t child_ids[param_exec_thread_count + param_sched_thread_count];
 
-  // Setup a size that we map
   shm_unlink(BENCH_BOARD_NAME);
-
-  // START TIME
 
   // Start the threads
   for (size_t i = 0; i < param_sched_thread_count; i++) {
