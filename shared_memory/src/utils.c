@@ -122,24 +122,10 @@ void print_jobBoardHandle(const JobBoardHandle* handle) {
 
   LOG_INF(API_PRINT_PREFIX
           "[%s:%u] handle { alloc_state=%p .jb_state = %p, .tasks = %p:%u, "
-          "is_owner = %i }\n",
+          "is_owner = %i .rb = %p }\n",
           handle->alloc_params.path, handle->instance_board_id,
           handle->alloc_handle.base_addr, handle->jb_state, handle->tasks,
-          handle->jb_state->job_slots, handle->is_owner);
-#else
-  (void)handle;
-#endif
-}
-
-void print_MPPHandle(const MPPHandle* handle) {
-#ifdef ENABLE_LOGS
-  assert(handle != NULL);
-
-  LOG_INF(API_PRINT_PREFIX
-          "[%s:%u] handle { alloc_state=%p , "
-          "is_owner = %i }\n",
-          handle->alloc_params.path, handle->handle_id,
-          handle->alloc_handle.base_addr, handle->is_owner);
+          handle->jb_state->job_slots, handle->is_owner, handle->rb_state);
 #else
   (void)handle;
 #endif

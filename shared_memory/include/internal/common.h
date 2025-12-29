@@ -8,11 +8,7 @@ extern "C" {
 #include <assert.h>
 #include <stdatomic.h>
 #include <stdbool.h>
-#include <stddef.h>  // For size_t
-#include <stdint.h>  // For uint64_t, uint32_t
-#include <stdint.h>
 #include <sys/mman.h>
-#include <unistd.h>  // For pid_t
 
 #include "logging.h"
 #include "profiler.h"
@@ -33,20 +29,13 @@ extern "C" {
 
 #define MAX_JOB_NUM UINT32_MAX
 
-#define INVALID_JOB_ID 0
-
 // CXL 2.0 max hosts for a shared memory pool
 #define MAX_CONCURRENT_HOSTS 16
 
 // Watchdog
 #define WDT_DEF_SECONDS_INCREMENT 10
 
-// --- Custom Types
-typedef uint32_t job_id_t;
-typedef uint32_t job_status_t;
-typedef uint8_t job_deps_t;
-typedef uint16_t err_t;
-typedef int8_t result_t;
+#include "types.h"
 
 // --- Job Statuses ---
 typedef enum {
@@ -65,17 +54,12 @@ typedef enum {
 
 // Inspired by https://docs.gtk.org/glib/struct.Error.html
 
-#define LIB_SUCCESS 0
-#define LIB_ERROR -1
-
 typedef struct {
   err_t err_code;
   char* msg;
 } LibErr;
 
 LibErr* new_err(err_t code, char* message, ...);
-
-#define INVALID_JOB_ID 0
 
 // -----------------------
 // --- Board Structure ---
@@ -102,7 +86,7 @@ typedef struct {
   _Atomic(uint32_t)
       next_instance_id;  // Counter for assigning unique executor IDs
 
-  bool alive; // Indicates wether this board is in an actve state
+  bool alive;  // Indicates wether this board is in an actve state
 
   char _pad[103];
 
@@ -110,6 +94,9 @@ typedef struct {
 } JobBoardState __attribute__((aligned(CACHE_LINE_SIZE)));
 static_assert(sizeof(JobBoardState) == 2 * CACHE_LINE_SIZE,
               "sizeof(JobBoardState) should be two cache lines");
+
+// TODO the size requirement makes no sense?
+// -> this could be any size?
 
 // --- 2. Internal Job Data Structures ---
 
@@ -213,8 +200,13 @@ typedef struct {
   Job* tasks;    // Pointer to the array of tasks in shared memory
   int is_owner;  // Flag to indicate if this process created the segment
   bool is_valid;
+
+  // --- RB
+  struct RingBearer* rb_state;
+  size_t ring_idx;  // This handles owned ring or 0
+
   // -- Integrity
-  uint16_t org_version;    
+  uint16_t org_version;
   uint16_t org_job_slots;
 } JobBoardHandle;
 
@@ -222,18 +214,30 @@ typedef struct {
 // --- Queue Structures ---
 // ------------------------
 
-typedef struct SubmissionQueue {
-  // TODO
-} SubmissionQueue;
-typedef struct CompletionQueue {
-  // TODO
-} CompletionQueue;
+#include "ring.h"
 
-typedef struct QueuePair {
-  bool in_use;
-  shm_obj_t sub;
-  shm_obj_t comp;
-} QueuePair;
+typedef struct DoubleRing {
+  ShmObjRing sub;
+  ShmObjRing comp;
+} DoubleRing;
+
+typedef struct RingPair {
+  _Atomic(bool) in_use;
+  uint32_t owner_id;  // Executor id
+  uint64_t flags;
+
+  DoubleRing doubleRing;
+
+  _Atomic(bool) valid;
+  char _pad[26];
+} RingPair __attribute__((aligned(CACHE_LINE_SIZE)));
+// static_assert(sizeof(RingPair) == CACHE_LINE_SIZE , "sizeof(RingPair) must be
+// one PCIe TX size");
+
+// This must not match exactly
+// though... could be more than
+// 1 exec per host!
+#define QUEUE_PAIRS MAX_CONCURRENT_HOSTS
 
 // The ring bearer struct holds meta data information about active queue pairs
 // and other related data
@@ -246,39 +250,13 @@ typedef struct RingBearer {
   // Counter for assigning unique job IDs
   _Atomic(uint32_t) next_job_id;
 
-  //
-  QueuePair queue_pairs[MAX_CONCURRENT_HOSTS];
+  RingPair _pairs[QUEUE_PAIRS];
 
   // END MAGIC
   uint32_t _end_magic;
 } RingBearer;
 static_assert(sizeof(RingBearer) <= FRAME_SIZE,
               "RingBearer must be at most FRAME_SIZE");
-
-// This struct holds pointer to the state structure on the shared memory.
-// User the is_valid flag to check if it is considered valid for use.
-typedef struct {
-  // --- Allocator specific members
-  // TODO should this be a pointer?
-  shared_mem_allocator_init_params alloc_params;
-  // Pointer into shared memory -> location of state data of the allocator
-  shared_mem_allocator_handle alloc_handle;
-
-  // this could also be mac-addr(6b)+counter?
-  // But then continuous op would be kinda hard ? mhm
-  uint32_t handle_id;
-
-  // Flag to indicate if this process created the segment
-  int is_owner;
-  // Flag to indicate wether this structure was properly initilaized
-  bool is_valid;
-
-  // --- Specific members
-  // Pointer into shared_memory -> location of state of the base meta data
-  // structure
-  RingBearer* base;  // Pointer to the jb_state in shared memory
-
-} MPPHandle;
 
 // The DispatchableJob
 typedef struct DispatchaBatch {
@@ -288,11 +266,16 @@ typedef struct DispatchaBatch {
   // Other
 } DispatchaBatch;
 
+typedef struct {
+  shm_obj_t job;
+  size_t pair_idx;
+} DispatchResult;
+
 // ---------------------------------
 // --- Helper  ---
 // ---------------------------------
 
-int _mprotect(void* p, size_t s, int f);
+void _mprotect(void* p, size_t s, int f);
 
 void _sleep();
 

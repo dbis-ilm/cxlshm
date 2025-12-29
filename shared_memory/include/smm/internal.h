@@ -33,6 +33,9 @@ shminfo:
 
 #define VALID_MAGIC 0xABAB00FF
 
+#define LEAD_MAGIC 0x4269
+#define END_MAGIC 0x1EEF
+
 // On an M1 MBP we use smallest page_size == 16384 as we can only mmap segments
 // of that size and multiples of that size On linux we use whatever page size is
 // used, by default 4096 On CXL we use 64, or whatever multiple of it And due to
@@ -46,20 +49,20 @@ shminfo:
 
 #define INVALID_SHM_OBJ 0
 
-// This strucuture is used to allow sharing of objects between hosts
-// because pointers are only valid within a process.
-//
-// The offset is valid within the shared memory.
-typedef uint64_t shm_obj_t;
+#include "internal/types.h"
 
 typedef struct {
+  uint16_t _lead_magic;
+
   uint64_t _id;
   // Amount of bytes taken by this shared mem object
   uint64_t size_bytes;
   // Ref counter?
   _Atomic(uint16_t) _refs;
   // Host Bit Map?
-  char _pad[44];
+  
+  uint16_t _end_maigc;
+  char _pad[36];
 } allocated_block_metadata;
 static_assert(sizeof(allocated_block_metadata) == PCI_TX_SIZE,
               "Block meta data must be PCI TX State");
@@ -119,11 +122,16 @@ static inline shm_generic_offset_t shm_ptr_to_generic_offset(
 // --- Internal only ---
 static inline allocated_block_metadata* shm_obj_ptr_meta(
     const AllocatorState* base, shm_obj_t obj) {
-  assert(obj != INVALID_SHM_OBJ);
+  assert(base != NULL && "cant use NULL as base");
+  assert(obj != INVALID_SHM_OBJ && "INVALID_SHM_OBJ is an invalid param");
   return (allocated_block_metadata*)((char*)base + obj);
 }
 // Public
-void* shm_obj_ptr_data(const AllocatorState* base, shm_obj_t obj);
+static inline void* shm_obj_ptr_data(const AllocatorState* base, shm_obj_t obj){
+  assert(base != NULL && "cant use NULL as base");
+  assert(obj != INVALID_SHM_OBJ && "INVALID_SHM_OBJ is an invalid param");
+  return (char*)base + obj + sizeof(allocated_block_metadata);
+}
 
 // Holds the parameters used to initalize the shared memory allocator
 typedef struct {

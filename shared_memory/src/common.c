@@ -44,16 +44,20 @@ void print_trace(int skip) {
   free(strings);
 }
 
-int _mprotect(void* p, size_t s, int f) {
+void _mprotect(void* p, size_t s, int f) {
   // print_trace(2);
   // LOG_INF("MPROT" "(%p, %lu, %u)\n", p,s,f);
 #ifdef ENABLE_MPROTECT
-  return mprotect(p, s, f);
+  int res = mprotect(p, s, f);
+  if (res == -1) {
+    perror("mprotect failed with");
+    assert(false && "mprotect for AllocState failed");
+    exit(1);
+  }
 #else
   (void)p;
   (void)s;
   (void)f;
-  return 0;
 #endif
 }
 

@@ -8,7 +8,7 @@ extern "C" {
 // Use these to force sleeps between shared memory accesses in some functions
 // Should be treated mutually exclusive
 // -> _sleep()
-#define SLOWMODE_10ms
+#define SLOWMODE_10ms //TODO disable?
 // #define SLOWMODE_1s
 
 #include "common.h"
@@ -18,7 +18,6 @@ void print_board_state(const JobBoardHandle* handle);
 void print_board_state_max_jobs(const JobBoardHandle* handle,
                                 uint16_t num_jobs);
 void print_jobBoardHandle(const JobBoardHandle* handle);
-void print_MPPHandle(const MPPHandle* handle);
 
 #ifdef __cplusplus
 }

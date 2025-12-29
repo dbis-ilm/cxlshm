@@ -14,94 +14,81 @@
 #include "dispatcher_api.h"
 #include "internal/common.h"
 
-void dispatcher_init(MPPHandle* handle, int should_create) {
+DispatchResult dispatch_job(const JobBoardHandle* handle,
+                            PostableJobTree* job) {
   assert(handle != NULL);
-  handle->is_valid = false;
+  assert(handle->jb_state != NULL);
+  assert(handle->tasks != NULL);
+  assert(job != NULL);
+  assert(_integrity_check(handle));
 
-  bool is_new = shm_create_or_open(&handle->alloc_handle, &handle->alloc_params,
-                                   should_create);
-  if (!handle->is_valid) {
-    LOG_ERR(API_PRINT_PREFIX "shm_create_or_open failed for '%s'.\n",
-            handle->alloc_params.path);
+  TRACY_ZONE_START
+
+  DispatchResult ret = {.job = INVALID_SHM_OBJ, .pair_idx = 0};
+
+  // Create the job structure as a shared object in the shared memory
+  shm_obj_t j_obj = shm_malloc(&handle->alloc_handle.base_addr, sizeof(Job));
+  if (j_obj == INVALID_SHM_OBJ) {
+    LOG_ERR(API_PRINT_PREFIX "[%u] shm_malloc error\n",
+            handle->instance_board_id);
+
+    TRACY_ZONE_END
+    return ret;
   }
+  Job* j = shm_obj_ptr_data(handle->alloc_handle.base_addr, j_obj);
 
-  // Create meta block that contains information about the creation
-  //
-  // Should contain an array of shared mem objects that point to sub/comp queue
-  // pairs
-  //
-  // Create submission / completion queue pair
-  //
-  shm_obj_t jbm_obj;
-  if (is_new) {
-    // Allocate space on the board to place our data structures
-    jbm_obj = shm_malloc(&handle->alloc_handle, 16384);
-  } else {
-    // Meta data structure is the first thing that gets created on the shared
-    // mem so we just calc the correct offset
-    jbm_obj = handle->alloc_handle.base_addr->start_mem;
-    if (shm_map_read(&handle->alloc_handle, jbm_obj) == NULL) {
-      fprintf(stderr, "shm_map_read failed to map jobBoardState");
-      exit(1);
+  // Set new scheduler data
+  j->meta.task_id = atomic_fetch_add(&handle->jb_state->next_task_id, 1);
+  j->meta._params = job->input;
+  j->state.result_code = 0;
+
+  // put into the queue of best fitting exec
+  while (1) {
+    // Spin until an executor is available
+    for (size_t i = 0; i < QUEUE_PAIRS; i++) {
+      // TODO should be atomic_load?
+      if (handle->rb_state->_pairs[i].in_use) {
+        // Some conversions to make things easiert
+        RingPair* rp = &handle->rb_state->_pairs[i];
+        if (!atomic_load(&rp->valid)) {
+          continue;
+        }
+
+        LOG_INF(API_PRINT_PREFIX "[%u] posting job obj %llu on RingPair %zu\n",
+                handle->instance_board_id, j_obj, i);
+
+        if (ring_put(&rp->doubleRing.sub, j_obj) != LIB_SUCCESS) {
+          _sleep();
+          continue;
+        }
+
+        // Set correct return values
+        ret.job = j_obj;
+        ret.pair_idx = i;
+
+        TRACY_ZONE_END
+        return ret;
+      }
     }
   }
+}
 
-  RingBearer* rb = shm_obj_ptr_data(handle->alloc_handle.base_addr, jbm_obj);
-  // If magic values are broken we need to recreate everything
-  if (!(rb->_start_magic == JBM_VALID_MAGIC &&
-        rb->_end_magic == JBM_VALID_MAGIC_2)) {
-    if (!is_new) {
-      fprintf(stderr, "invalid magic but not newly created?");
-      exit(1);
+shm_obj_t dispatch_await(const JobBoardHandle* handle, DispatchResult res) {
+  assert(handle != NULL);
+  assert(res.job != INVALID_SHM_OBJ);
+  assert(handle->rb_state->_pairs[res.pair_idx].valid);
+  assert(_integrity_check(handle));
+
+  LOG_INF(API_PRINT_PREFIX "[%u] dispatch_await %u on RingPair %zu\n",
+          handle->instance_board_id, res.job, res.pair_idx);
+
+  while (1) {
+    shm_obj_t o =
+        ring_pop(&handle->rb_state->_pairs[res.pair_idx].doubleRing.comp);
+    if (o != INVALID_SHM_OBJ) {
+      // TODO for now we dont care if its actually the correct returned job id
+      return o;
     }
-
-    LOG_INF(API_PRINT_PREFIX "invalid magic found. Recreating...\n", "");
-
-    rb->_start_magic = JBM_VALID_MAGIC;
-
-    memset(&rb->queue_pairs, 0, MAX_CONCURRENT_HOSTS * sizeof(QueuePair));
-
-    rb->_end_magic = JBM_VALID_MAGIC;
+    _sleep();
   }
-
-  handle->handle_id = atomic_fetch_add(&rb->next_handle_id, 1);
-  handle->is_owner = is_new;
-  handle->is_valid = true;
-
-#ifdef ENABLE_LOGS
-  print_MPPHandle(handle);
-#endif
-}
-
-job_id_t dispatcher_submit_jobs(const MPPHandle* handle, DispatchaBatch* jobs) {
-  assert(handle != NULL);
-  assert(jobs != NULL);
-
-  // Iterate the array of jobs and post them to the submission queue
-
-  return INVALID_JOB_ID;
-}
-
-int dispatcher_job_state(const MPPHandle* handle, job_id_t job_id) {
-  assert(handle != NULL);
-  assert(job_id != INVALID_JOB_ID);
-
-  // Check state of given job_id
-
-  return TASK_STATUS_INVALID;
-}
-
-int dispatcher_job_wait(const MPPHandle* handle, int64_t job_id) {
-  assert(handle != NULL);
-  assert(job_id != INVALID_JOB_ID);
-
-  // wait until the job with the given id is found in the submission queue
-
-  return TASK_STATUS_INVALID;
-}
-
-void dispatcher_close(MPPHandle* handle, int unlink_on_close) {
-  assert(handle != NULL);
-  (void)unlink_on_close;
-  // close connection to the board
 }

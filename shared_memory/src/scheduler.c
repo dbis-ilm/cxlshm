@@ -405,7 +405,7 @@ int scheduler_job_free(const JobBoardHandle* handle, int64_t task_id_arg) {
                   &handle->tasks[slot_index].state.status, &current_status,
                   TASK_STATUS_INVALID)) {
             LOG_ERR(API_PRINT_PREFIX
-                    "[%u] job %u can not be freed when in %zu state \n",
+                    "[%u] job %u can not be freed when in %u state \n",
                     handle->instance_board_id, task_id, current_status);
             goto failed;
           }
@@ -413,7 +413,7 @@ int scheduler_job_free(const JobBoardHandle* handle, int64_t task_id_arg) {
           return LIB_SUCCESS;
         default:
           LOG_ERR(API_PRINT_PREFIX
-                  "[%u] job %u can not be freed when in %zu state \n",
+                  "[%u] job %u can not be freed when in %u state \n",
                   handle->instance_board_id, task_id, current_status);
           goto failed;
       }

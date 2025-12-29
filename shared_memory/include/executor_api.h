@@ -71,15 +71,13 @@ int executor_wd_reset(const JobBoardHandle* handle, Job* task);
 int executor_finish_job(const JobBoardHandle* handle, Job* task,
                         uint32_t result_code, void* result_ptr);
 
-/**
- * @brief Cleans up executor resources.
- *
- * Unmaps the shared memory, frees the handle, and removes the executor's PID
- * from the board's jb_state.
- *
- * @param handle A pointer to the JobBoardHandle struct.
- */
-void executor_close(JobBoardHandle* handle);
+
+// --- Ring based API
+
+shm_obj_t executor_queue_await_job(const JobBoardHandle* handle, Job** new_job);
+int executor_queue_finish_job(const JobBoardHandle* handle, shm_obj_t job,
+                        uint32_t result_code, void* result_ptr);
+
 
 #ifdef __cplusplus
 }

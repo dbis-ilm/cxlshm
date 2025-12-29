@@ -17,6 +17,35 @@
 
 #define API_PRINT_PREFIX "[EXEC] "
 
+int grab_queue_pair(JobBoardHandle* handle) {
+  assert(handle != NULL);
+
+  bool exp = false;
+  for (size_t i = 0; i < QUEUE_PAIRS; i++) {
+    if (!atomic_load(&handle->rb_state->_pairs[i].in_use)) {
+      if (atomic_compare_exchange_strong(&handle->rb_state->_pairs[i].in_use,
+                                         &exp, true)) {
+        handle->rb_state->_pairs[i].owner_id = handle->instance_board_id;
+
+        handle->ring_idx = i;
+        handle->rb_state->_pairs[i].flags = 0;
+
+        atomic_store(&handle->rb_state->_pairs[i].valid, true);
+
+        LOG_INF(API_PRINT_PREFIX "[%u] grabbed RingPair: %zu\n",
+                handle->instance_board_id, handle->ring_idx);
+
+        return LIB_SUCCESS;
+      }
+    }
+  }
+  LOG_ERR(API_PRINT_PREFIX
+          "[%u]"
+          "grab_queue_pair failed to find pair\n",
+          handle->instance_board_id);
+  return LIB_ERROR;
+}
+
 // --- Executor API Implementation ---
 
 bool executor_init(JobBoardHandle* jbh) {
@@ -34,6 +63,16 @@ bool executor_init(JobBoardHandle* jbh) {
     LOG_ERR(API_PRINT_PREFIX
             "[?%u]"
             "job_board_init failed with %i\n",
+            jbh->instance_board_id, res);
+    exit(1);
+  }
+
+  // Grab queuepair
+  res = grab_queue_pair(jbh);
+  if (res != 0) {
+    LOG_ERR(API_PRINT_PREFIX
+            "[?%u]"
+            "grab_queue_pair failed with %i\n",
             jbh->instance_board_id, res);
     exit(1);
   }
@@ -159,6 +198,7 @@ int executor_wd_reset(const JobBoardHandle* handle, Job* task) {
   assert(handle != NULL);
   assert(task != NULL);
   assert(_integrity_check(handle));
+  (void)handle;
 
   TRACY_ZONE_START
 
@@ -217,11 +257,125 @@ int executor_finish_job(const JobBoardHandle* handle, Job* task,
   return retval;
 }
 
-void executor_close(JobBoardHandle* handle) {
+// --- Ring based API
+
+// Idea v2
+/*
+
+The one ring
+-> hat genau 16 slots für structs mit
+  valid?
+  exec_id?
+  shm obj -> DoubleRing
+  exec flags
+  usage state? ??
+
+Per Dispatcher API kann man dann nen Ring suchen zu dem ein Job am besten passt
+sofern es mehrere gibt Sobald nen job submitted ist bekommt man nen nen exec
+lokalen job token
+
+Per Worker API
+
+Man erstellt irgendwo im shared mem nen double Ring.
+Ring Submission -> jeder entry ist eine jobdescription mit maximal 64byte
+Es gibt nen 64byte header der aktuellen index im Ring anzeigt
+-> der handle merkt sich wo man gerade steht
+-> -> Dispatcher API muss prüfen ob man nen neuen Entry schreiben darf!
+
+Der worker geht also in den Ring Submission und nimmt sich den nächsten job
+-> return damit
+
+Job wird erledigt
+
+Worker steckt die ID in den completion Ring
+-> was passiert wenn da kein Platz ist?
+
+Dispatcher wartet auf X completions
+-> wenn gefunden dann alten job mit der ID löschen und dann Eintrag in
+completion löschen
+*/
+
+shm_obj_t executor_queue_await_job(const JobBoardHandle* handle,
+                                   Job** new_job) {
   assert(handle != NULL);
 
-  LOG_INF(API_PRINT_PREFIX "[%s:%u] closing board connection\n",
-          handle->alloc_params.path, handle->instance_board_id);
+  TRACY_ZONE_START
 
-  shm_close(handle, 0);
+  RingPair* rp = &handle->rb_state->_pairs[handle->ring_idx];
+  if (!atomic_load(&rp->valid)) {
+    // TODO log?
+    return INVALID_JOB_ID;
+  }
+
+  shm_obj_t j_obj = ring_pop(&rp->doubleRing.sub);
+  if (j_obj != INVALID_JOB_ID) {
+    // Map the job itself
+    if (shm_map_read(&handle->alloc_handle, j_obj) == NULL) {
+      LOG_ERR(API_PRINT_PREFIX
+              "[%u]"
+              "executor_queue_await_job job shm_map_read failed\n",
+              handle->instance_board_id);
+      TRACY_ZONE_END
+      return INVALID_JOB_ID;
+    }
+
+    //
+    *new_job = shm_obj_ptr_data(handle->alloc_handle.base_addr, j_obj);
+    // TODO does this need to be atomic?
+    // should not need it as it can only be in a single queue and only be
+    // popped once...
+    (*new_job)->state.status = TASK_STATUS_IN_PROGRESS;
+
+    // Map the job input if it exists
+    shm_obj_t job_input = (*new_job)->meta._params;
+    if (job_input != INVALID_SHM_OBJ) {
+      if (shm_map_read(&handle->alloc_handle, job_input) == NULL) {
+        LOG_ERR(API_PRINT_PREFIX
+                "[%u]"
+                "executor_queue_await_job job_input shm_map_read failed\n",
+                handle->instance_board_id);
+        TRACY_ZONE_END
+        return INVALID_JOB_ID;
+      }
+    }
+
+    TRACY_ZONE_END
+    return j_obj;
+  }
+
+  TRACY_ZONE_END
+  return INVALID_JOB_ID;
+}
+
+int executor_queue_finish_job(const JobBoardHandle* handle, shm_obj_t job_obj,
+                              uint32_t result_code, void* result_ptr) {
+  assert(handle != NULL);
+  assert(job_obj != INVALID_JOB_ID);
+
+  TRACY_ZONE_START
+
+  Job* j = shm_obj_ptr_data(handle->alloc_handle.base_addr, job_obj);
+  int res = executor_finish_job(handle, j, result_code, result_ptr);
+  if (res != LIB_SUCCESS) {
+    return res;
+  }
+
+  // Get our ring
+  RingPair* rp = &handle->rb_state->_pairs[handle->ring_idx];
+  if (!atomic_load(&rp->valid)) {
+    TRACY_ZONE_END
+    // TODO log?
+    return LIB_ERROR;
+  }
+
+  // put into completion ring
+  while (1) {
+    if (ring_put(&rp->doubleRing.comp, job_obj) == LIB_SUCCESS) {
+      shm_free(&handle->alloc_handle, job_obj);
+
+      TRACY_ZONE_END
+      return LIB_SUCCESS;
+    }
+    _sleep();
+  }
 }

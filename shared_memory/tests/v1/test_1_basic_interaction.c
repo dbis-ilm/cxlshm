@@ -67,7 +67,7 @@ static void* executor_proc(void* args) {
   return 0;
 }
 
-void scheduler_proc(pthread_t child_id) {
+void dispatcher_proc(pthread_t child_id) {
   printf("[Scheduler] Starting...\n");
 
   JobBoardHandle sched_handle = {.alloc_params = alloc_params};
@@ -136,7 +136,7 @@ int main() {
     exit(1);
   }
 
-  scheduler_proc(child_id);
+  dispatcher_proc(child_id);
 
   printf("--- Basic Scheduler-Executor Interaction Test: Finished ☑️ ---\n");
   return 0;

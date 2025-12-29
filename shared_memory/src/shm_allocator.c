@@ -97,14 +97,8 @@ void write_valid_start_block(shared_mem_allocator_handle* handle,
       sizeof(bit_vec_page) * required_consecutive_bitvec_pages;
   bit_vec_page* start_bitvec_ptr =
       (bit_vec_page*)shm_generic_offset_to_ptr(s, s->start_bitvec);
-  if (_mprotect(start_bitvec_ptr, bit_vec_byte_len, PROT_READ | PROT_WRITE) ==
-      -1) {
-    fprintf(stderr,
-            "[%u] "
-            "mprotect : %s\n",
-            handle->instance_id, strerror(errno));
-    exit(1);
-  }
+  _mprotect(start_bitvec_ptr, bit_vec_byte_len, PROT_READ | PROT_WRITE);
+
   memset(start_bitvec_ptr, 0, bit_vec_byte_len);
 
   // Now we know where the shared segment starts
@@ -201,10 +195,7 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
   close(fd);
 
   // Make sure that all memory for the shared alloc state is accessable
-  if (_mprotect(h->base_addr, FRAME_SIZE, PROT_READ | PROT_WRITE) == -1) {
-    fprintf(stderr, "mprotect for AllocState failed\n");
-    exit(1);
-  }
+  _mprotect(h->base_addr, FRAME_SIZE, PROT_READ | PROT_WRITE);
 
   LOG_INF(SHM_ALLOC_PRINT_PREFIX
           "[%u] "
@@ -218,14 +209,8 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
   } else {
     void* bitvec_ptr =
         shm_generic_offset_to_ptr(h->base_addr, h->base_addr->start_bitvec);
-    if (_mprotect(bitvec_ptr, h->base_addr->bitvec_pages * FRAME_SIZE,
-                  PROT_READ | PROT_WRITE) == -1) {
-      fprintf(stderr,
-              "[%u] "
-              "mprotect for bitvec pages failed\n",
-              h->instance_id);
-      exit(1);
-    }
+    _mprotect(bitvec_ptr, h->base_addr->bitvec_pages * FRAME_SIZE,
+              PROT_READ | PROT_WRITE);
 
     // TODO check for page size config and print warning when they dont match!
   }
@@ -339,29 +324,26 @@ alloced_mem:
   shm_obj_t ret = shm_ptr_to_generic_offset(handle->base_addr, shm_obj_meta);
 
   void* shm_obj_ptr = shm_generic_offset_to_ptr(handle->base_addr, ret);
-  if (_mprotect(shm_obj_ptr, allocated_bytes, PROT_READ | PROT_WRITE) == -1) {
-    fprintf(stderr,
-            "[%u] "
-            "mprotect failed grabbing shared mem object\n",
-            handle->instance_id);
-    TRACY_ZONE_END
-    return INVALID_SHM_OBJ;
-  }
+  _mprotect(shm_obj_ptr, allocated_bytes, PROT_READ | PROT_WRITE);
+
   // Init shared mem object meta data
   memset(shm_obj_ptr, 0, sizeof(allocated_block_metadata));
   shm_obj_meta->size_bytes = allocated_bytes;
-  atomic_store(&shm_obj_meta->_refs, 1);
+  shm_obj_meta->_refs = 1;
+  shm_obj_meta->_lead_magic = LEAD_MAGIC;
+  shm_obj_meta->_end_maigc = END_MAGIC;
+
   shm_obj_meta->_id = atomic_fetch_add(&handle->base_addr->_shm_id_counter, 1);
   atomic_fetch_add(&handle->base_addr->_lifetime_allocations, 1);
 
-  LOG_INF(
-      SHM_ALLOC_PRINT_PREFIX
-      "[%u] "
-      "malloc(%llu, base=%p): [obj_id:%llu] bv_p=%zu bv_byte=%zu bv_bit=%zu "
-      "allocated_bytes=%llu frames=%u -> shm_obj_t=%llu \n",
-      handle->instance_id, requested_bytes, handle->base_addr,
-      shm_obj_meta->_id, page_idx, byte_idx, bit_idx, allocated_bytes,
-      required_frames, ret);
+  LOG_INF(SHM_ALLOC_PRINT_PREFIX
+          "[%u] "
+          "malloc(%llu, base=%p): [shm_obj: %llu {%llu @ %p}] <- bv_p=%zu "
+          "bv_byte=%zu bv_bit=%zu "
+          "allocated_bytes=%llu frames=%u\n",
+          handle->instance_id, requested_bytes, handle->base_addr,
+          shm_obj_meta->_id, ret, shm_obj_ptr, page_idx, byte_idx, bit_idx,
+          allocated_bytes, required_frames);
 
   TRACY_ZONE_END
   TRACY_ALLOC(shm_obj_ptr, allocated_bytes);
@@ -378,31 +360,21 @@ void* shm_map_read(const shared_mem_allocator_handle* handle, shm_obj_t obj) {
   allocated_block_metadata* meta = shm_obj_ptr_meta(handle->base_addr, obj);
 
   // Allow us to look at the metadata which is fixed size
-  if (_mprotect(meta, FRAME_SIZE, PROT_READ | PROT_WRITE) == -1) {
-    fprintf(stderr,
-            "[%u] "
-            "mprotect on shared object metadata failed\n",
-            handle->instance_id);
-    TRACY_ZONE_END
-    return NULL;
-  }
+  _mprotect(meta, FRAME_SIZE, PROT_READ | PROT_WRITE);
   LOG_INF(SHM_ALLOC_PRINT_PREFIX
           "[%u] "
           "map_read(%llu): [obj_id:%llu] base=%p meta=%p size=%llu\n",
           handle->instance_id, obj, meta->_id, handle->base_addr, meta,
           meta->size_bytes);
 
+  assert(meta->_lead_magic == LEAD_MAGIC &&
+         "Invalid metadata start_magic value");
+  assert(meta->_end_maigc == END_MAGIC && "Invalid metadata end_magic value");
+
   // In case the object is bigger than what we already used in the previous
   // mprotect call we need to call it again with the correct size
   if (meta->size_bytes > FRAME_SIZE) {
-    if (_mprotect(meta, meta->size_bytes, PROT_READ | PROT_WRITE) == -1) {
-      fprintf(stderr,
-              "[%u] "
-              "mprotect on shared object failed\n",
-              handle->instance_id);
-      TRACY_ZONE_END
-      return NULL;
-    }
+    _mprotect(meta, meta->size_bytes, PROT_READ | PROT_WRITE);
   }
 
   atomic_fetch_add(&meta->_refs, 1);
@@ -491,21 +463,8 @@ try_free:
     TRACY_FREE(meta);
   }
 
-  if (_mprotect(meta, meta->size_bytes, PROT_NONE) == -1) {
-    fprintf(stderr,
-            "[%u] "
-            "mprotect failed to set PROT_NONE\n",
-            handle->instance_id);
-    TRACY_ZONE_END
-    return -1;
-  }
+  _mprotect(meta, meta->size_bytes, PROT_NONE);
 
   TRACY_ZONE_END
   return 0;
-}
-
-void* shm_obj_ptr_data(const AllocatorState* base, shm_obj_t obj) {
-  assert(base != NULL);
-  assert(obj != INVALID_SHM_OBJ);
-  return (char*)base + obj + sizeof(allocated_block_metadata);
 }

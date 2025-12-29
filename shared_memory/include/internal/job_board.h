@@ -7,9 +7,7 @@ extern "C" {
 
 #include "internal/common.h"
 
-uint64_t job_board_init(JobBoardHandle* handle, bool should_create);
-
-uint64_t job_queues_init(MPPHandle* handle, bool should_create);
+int job_board_init(JobBoardHandle* handle, bool should_create);
 
 void job_board_close(JobBoardHandle* handle);
 
