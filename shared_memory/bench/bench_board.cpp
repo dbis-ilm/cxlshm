@@ -18,28 +18,22 @@ https://max0x7ba.github.io/atomic_queue/
 #include <chrono>
 
 #include "executor_api.h"
+#include "internal/bench_utils.h"
 #include "scheduler_api.h"
 
 #define BENCH_BOARD_NAME "/shm_bench_board"
 #define JOBS 1000000
 
-// IDEA switch case that uses cmd params: --name v
-// then automatically assigns v to the varaible if --name is present
-// and registers the help for the -h or empty cmd
-void register_param(const char* name, size_t* v_ptr) {}
-#define DECLARE_BENCH_PARAM(name, default_value, help) \
-  size_t name = default_value;
-
 char task_payload[] = "Hello from Scheduler!";
 
 // Parameters
 DECLARE_BENCH_PARAM(param_jobs, JOBS, "How many jobs should be processed");
-size_t param_exec_thread_count =
-    1;  // How many executor threads should be spawned
-size_t param_sched_thread_count =
-    1;  // How many scheduler threads should be spawned
-size_t param_sched_batch_size =
-    50;  // How many consecutive jobs are treated as a batch
+DECLARE_BENCH_PARAM(param_exec_thread_count, 1,
+                    "How many executor threads should be spawned");
+DECLARE_BENCH_PARAM(param_sched_thread_count, 1,
+                    "How many scheduler threads should be spawned");
+DECLARE_BENCH_PARAM(param_sched_batch_size, 50,
+                    "How many consecutive jobs are treated as a batch");
 
 //-- internals
 size_t posted_jobs_counter = 0;
@@ -68,9 +62,10 @@ static void* scheduler_func(void* args) {
   while (finished_jobs_counter < param_jobs) {
     size_t posted_task_batch_size = 0;
     uint64_t tasks[job_obj_buffer_size];
-    
+
     // Create the job/s
-    for (size_t i = 0; i < job_obj_buffer_size && posted_jobs_counter < param_jobs; i++) {
+    for (size_t i = 0;
+         i < job_obj_buffer_size && posted_jobs_counter < param_jobs; i++) {
       // TODO compare_exchange den posted_jobs_counter
       posted_jobs_counter += 1;
       posted_task_batch_size += 1;

@@ -19,6 +19,7 @@ https://max0x7ba.github.io/atomic_queue/
 
 #include "dispatcher_api.h"
 #include "executor_api.h"
+#include "internal/bench_utils.h"
 #include "scheduler_api.h"
 
 #define BENCH_BOARD_NAME "/shm_bench_queue"
@@ -27,11 +28,13 @@ https://max0x7ba.github.io/atomic_queue/
 char task_payload[] = "Hello from Scheduler!";
 
 // Parameters
-size_t param_jobs = JOBS;             // How many jobs should be processed
-size_t param_exec_thread_count = 1;   // How many executors should be spawned
-size_t param_sched_thread_count = 1;  // How many scheduler should be spawned
-size_t param_sched_batch_size =
-    4;  // How many jobs are submitted before they are waited for again
+DECLARE_BENCH_PARAM(param_jobs, JOBS, "How many jobs should be processed");
+DECLARE_BENCH_PARAM(param_exec_thread_count, 1,
+                    "How many executor threads should be spawned");
+DECLARE_BENCH_PARAM(param_sched_thread_count, 1,
+                    "How many scheduler threads should be spawned");
+DECLARE_BENCH_PARAM(param_sched_batch_size, 4,
+                    "How many consecutive jobs are treated as a batch");
 bool param_use_monitor = true;
 
 //-- internals
@@ -65,7 +68,7 @@ static void* scheduler_func(void* args) {
     // Create the job/s
     for (size_t i = 0;
          i < job_obj_buffer_size && posted_jobs_counter < param_jobs; i++) {
-      // TODO compare_exchange den posted_jobs_counter
+      // TODO compare_exchange den posted_jobs_counter?
       posted_jobs_counter += 1;
       posted_task_batch_size += 1;
 
