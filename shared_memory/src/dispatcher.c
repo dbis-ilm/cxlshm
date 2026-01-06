@@ -27,7 +27,7 @@ DispatchResult dispatch_job(const JobBoardHandle* handle,
   DispatchResult ret = {.job = INVALID_SHM_OBJ, .pair_idx = 0};
 
   // Create the job structure as a shared object in the shared memory
-  shm_obj_t j_obj = shm_malloc(&handle->alloc_handle.base_addr, sizeof(Job));
+  shm_obj_t j_obj = shm_malloc(&handle->alloc_handle, sizeof(Job));
   if (j_obj == INVALID_SHM_OBJ) {
     LOG_ERR(API_PRINT_PREFIX "[%u] shm_malloc error\n",
             handle->instance_board_id);
@@ -79,7 +79,7 @@ shm_obj_t dispatch_await(const JobBoardHandle* handle, DispatchResult res) {
   assert(handle->rb_state->_pairs[res.pair_idx].valid);
   assert(_integrity_check(handle));
 
-  LOG_INF(API_PRINT_PREFIX "[%u] dispatch_await %u on RingPair %zu\n",
+  LOG_INF(API_PRINT_PREFIX "[%u] dispatch_await %llu on RingPair %zu\n",
           handle->instance_board_id, res.job, res.pair_idx);
 
   while (1) {
