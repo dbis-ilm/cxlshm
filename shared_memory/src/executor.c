@@ -295,6 +295,7 @@ Dispatcher wartet auf X completions
 completion löschen
 */
 
+// TODO warum reuturn value und new_job?
 shm_obj_t executor_queue_await_job(const JobBoardHandle* handle,
                                    Job** new_job) {
   assert(handle != NULL);
@@ -303,44 +304,50 @@ shm_obj_t executor_queue_await_job(const JobBoardHandle* handle,
 
   RingPair* rp = &handle->rb_state->_pairs[handle->ring_idx];
   if (!atomic_load(&rp->valid)) {
-    // TODO log?
+    LOG_ERR(API_PRINT_PREFIX
+            "[%u]"
+            "would use invalid RingPair",
+            handle->instance_board_id);
     return INVALID_JOB_ID;
   }
-
-  shm_obj_t j_obj = ring_pop(&rp->doubleRing.sub);
-  if (j_obj != INVALID_JOB_ID) {
-    // Map the job itself
-    if (shm_map_read(&handle->alloc_handle, j_obj) == NULL) {
-      LOG_ERR(API_PRINT_PREFIX
-              "[%u]"
-              "executor_queue_await_job job shm_map_read failed\n",
-              handle->instance_board_id);
-      TRACY_ZONE_END
-      return INVALID_JOB_ID;
-    }
-
-    //
-    *new_job = shm_obj_ptr_data(handle->alloc_handle.base_addr, j_obj);
-    // TODO does this need to be atomic?
-    // should not need it as it can only be in a single queue and only be
-    // popped once...
-    (*new_job)->state.status = TASK_STATUS_IN_PROGRESS;
-
-    // Map the job input if it exists
-    shm_obj_t job_input = (*new_job)->meta._params;
-    if (job_input != INVALID_SHM_OBJ) {
-      if (shm_map_read(&handle->alloc_handle, job_input) == NULL) {
+  while (1) {
+    shm_obj_t j_obj = ring_pop(&rp->doubleRing.sub);
+    if (j_obj != INVALID_JOB_ID) {
+      // Map the job itself
+      if (shm_map_read(&handle->alloc_handle, j_obj) == NULL) {
         LOG_ERR(API_PRINT_PREFIX
                 "[%u]"
-                "executor_queue_await_job job_input shm_map_read failed\n",
+                "executor_queue_await_job job shm_map_read failed\n",
                 handle->instance_board_id);
         TRACY_ZONE_END
         return INVALID_JOB_ID;
       }
+
+      //
+      *new_job = shm_obj_ptr_data(handle->alloc_handle.base_addr, j_obj);
+      // TODO does this need to be atomic?
+      // should not need it as it can only be in a single queue and only be
+      // popped once...
+      (*new_job)->state.status = TASK_STATUS_IN_PROGRESS;
+
+      // Map the job input if it exists
+      shm_obj_t job_input = (*new_job)->meta._params;
+      if (job_input != INVALID_SHM_OBJ) {
+        if (shm_map_read(&handle->alloc_handle, job_input) == NULL) {
+          LOG_ERR(API_PRINT_PREFIX
+                  "[%u]"
+                  "executor_queue_await_job job_input shm_map_read failed\n",
+                  handle->instance_board_id);
+          TRACY_ZONE_END
+          return INVALID_JOB_ID;
+        }
+      }
+
+      TRACY_ZONE_END
+      return j_obj;
     }
 
-    TRACY_ZONE_END
-    return j_obj;
+    _sleep();
   }
 
   TRACY_ZONE_END

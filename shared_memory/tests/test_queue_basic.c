@@ -5,8 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>  // For waitpid
-#include <sys/wait.h>
-#include <unistd.h>  // For fork, getpid, sleep
+#include <unistd.h>    // For fork, getpid, sleep
 
 #include "dispatcher_api.h"
 #include "executor_api.h"
