@@ -60,7 +60,7 @@ typedef struct {
   // Ref counter?
   _Atomic(uint16_t) _refs;
   // Host Bit Map?
-  
+
   uint16_t _end_maigc;
   char _pad[36];
 } allocated_block_metadata;
@@ -127,7 +127,8 @@ static inline allocated_block_metadata* shm_obj_ptr_meta(
   return (allocated_block_metadata*)((char*)base + obj);
 }
 // Public
-static inline void* shm_obj_ptr_data(const AllocatorState* base, shm_obj_t obj){
+static inline void* shm_obj_ptr_data(const AllocatorState* base,
+                                     shm_obj_t obj) {
   assert(base != NULL && "cant use NULL as base");
   assert(obj != INVALID_SHM_OBJ && "INVALID_SHM_OBJ is an invalid param");
   return (char*)base + obj + sizeof(allocated_block_metadata);
@@ -139,6 +140,8 @@ typedef struct {
   const char* path;
   // Size in bytes of the shared memory segment
   uint32_t size_bytes;
+  // Force recreate of state block
+  bool create;
 } shared_mem_allocator_init_params;
 
 // Struct used by clients to identify a shared memory allocator instance

@@ -17,6 +17,8 @@
 
 #define SHM_ALLOC_PRINT_PREFIX "[SMM] "
 
+#define DAX_PREFIX "/dev/dax"
+
 // ----------
 // Helper
 
@@ -132,6 +134,10 @@ void shm_print_state(shared_mem_allocator_handle* handle) {
 #endif
 }
 
+bool memTragetIsDaxDevice(const shared_mem_allocator_init_params* params) {
+  return strncmp(params->path, DAX_PREFIX, sizeof(DAX_PREFIX)) == 0;
+}
+
 // ----------
 // Implementaitons
 int shm_alloctor_init(shared_mem_allocator_handle* h,
@@ -141,8 +147,7 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
   assert(params->size_bytes != 0);
   assert(params->size_bytes >= FRAME_SIZE * 10);
 
-  // Use a semaphore on the given shared mem name to ensure that concurrent init
-  // does not happen aquire_lock(params);
+  // What about concurrent inits?
 
   int flags = O_RDWR;
   mode_t mode = S_IRUSR | S_IWUSR;
@@ -151,29 +156,40 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
 
   // https://stackoverflow.com/questions/74243583/memory-map-file-with-growing-size
 
+  int fd;
   // -- Open the shared memory file
-  int fd = shm_open(params->path, flags, mode);
-  if (fd == -1) {
-    if (errno == ENOENT) {
-      fd = shm_open(params->path, O_CREAT | O_EXCL | flags, mode);
-      if (fd == -1) {
-        perror("shm_open failed to create");
-        exit(1);
-      }
-      if (ftruncate(fd, initial_mapped_size) == -1) {
-        perror("ftruncate failed");
-        if (shm_unlink(params->path) == -1) {
-          if (errno != ENOENT) {
-            perror("shm_unlink failed");
-          }
-        }
-        close(fd);
-        exit(1);
-      }
-      was_created_new = 1;
-    } else {
-      perror("shm_open failed to open existing");
+  // Detect type of shared memory
+  bool daxMode = memTragetIsDaxDevice(params);
+  if (daxMode) {
+    fd = open(params->path, flags);
+    if (fd == -1) {
+      perror("open failed");
       exit(1);
+    }
+  } else {
+    fd = shm_open(params->path, flags, mode);
+    if (fd == -1) {
+      if (errno == ENOENT) {
+        fd = shm_open(params->path, O_CREAT | O_EXCL | flags, mode);
+        if (fd == -1) {
+          perror("shm_open failed to create");
+          exit(1);
+        }
+        if (ftruncate(fd, initial_mapped_size) == -1) {
+          perror("ftruncate failed");
+          if (shm_unlink(params->path) == -1) {
+            if (errno != ENOENT) {
+              perror("shm_unlink failed");
+            }
+          }
+          close(fd);
+          exit(1);
+        }
+        was_created_new = 1;
+      } else {
+        perror("shm_open failed to open existing");
+        exit(1);
+      }
     }
   }
 
@@ -199,8 +215,14 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
 
   LOG_INF(SHM_ALLOC_PRINT_PREFIX
           "[%u] "
-          "init(bytes=%u,path='%s') -> %p\n",
-          h->instance_id, params->size_bytes, params->path, h->base_addr);
+          "init(bytes=%u,path='%s',create=%u,daxMode=%u) -> %p\n",
+          h->instance_id, params->size_bytes, params->path, params->create,
+          daxMode, h->base_addr);
+
+  // TODO if should create then kill state block?
+  if (daxMode && params->create) {
+    h->base_addr->magic = 0x0;
+  }
 
   // -- Check if there is already a valid State structure
   if (!has_valid_start_magic(h)) {
@@ -216,8 +238,6 @@ int shm_alloctor_init(shared_mem_allocator_handle* h,
   }
 
   shm_print_state(h);
-
-  // release_lock();
 
   return was_created_new;
 }
