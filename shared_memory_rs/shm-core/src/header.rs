@@ -18,18 +18,14 @@ impl ShmOffset {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct ShmObj {
-    pub offset: ShmOffset,
-    pub size_bytes: u64,
+    pub v: ShmOffset,
 }
 
 impl ShmObj {
-    pub const EMPTY: ShmObj = ShmObj {
-        offset: ShmOffset::NULL,
-        size_bytes: 0,
-    };
+    pub const EMPTY: ShmObj = ShmObj { v: ShmOffset::NULL };
 
     pub fn is_set(self) -> bool {
-        !self.offset.is_null()
+        !self.v.is_null()
     }
 }
 

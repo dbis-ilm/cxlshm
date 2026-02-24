@@ -25,11 +25,11 @@ const FIELDS: &[(usize, usize, &str)] = &[
     (56, 8, "start_mem"),
     (64, 8, "lifetime_allocations"),
     (72, 8, "shm_id_counter"),
-    (80, 16, "user_data[0]"),
-    (96, 16, "user_data[1]"),
-    (112, 16, "user_data[2]"),
-    (128, 16, "user_data[3]"),
-    (144, 16, "user_data[4]"),
+    (80, 8, "user_data[0]"),
+    (96, 8, "user_data[1]"),
+    (112, 8, "user_data[2]"),
+    (128, 8, "user_data[3]"),
+    (144, 8, "user_data[4]"),
 ];
 
 // Total header size = end of last field = 144 + 16 = 160 bytes.
