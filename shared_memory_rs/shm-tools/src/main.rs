@@ -1,4 +1,4 @@
-use cxl_shm_core::{lfence, ShmOffset, ShmRegion};
+use shm_core::{lfence, ShmOffset, ShmRegion};
 use std::env;
 
 fn main() {
