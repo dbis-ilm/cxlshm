@@ -178,12 +178,12 @@ impl Drop for ShmRegion {
 // here for now so the mapping module is self-contained.
 
 /// CLWB — write-back cache line without invalidating.
-/// Use on release path: write field → clwb → sfence.
+/// Use on release path: write field → clflush → sfence.
 #[inline]
-pub unsafe fn clwb(addr: *const u8) {
+pub unsafe fn clflush(addr: *const u8) {
     #[cfg(target_arch = "x86_64")]
     std::arch::asm!(
-        "clwb [{addr}]",
+        "clflush [{addr}]",
         addr = in(reg) addr,
         options(nostack, preserves_flags)
     );
@@ -196,7 +196,7 @@ pub unsafe fn flush_range(addr: *mut u8, len: usize) {
     let mut p = addr as usize & !(CACHE_LINE - 1);
     let end = addr as usize + len;
     while p < end {
-        clwb(p as *const u8);
+        clflush(p as *const u8);
         p += CACHE_LINE;
     }
 }

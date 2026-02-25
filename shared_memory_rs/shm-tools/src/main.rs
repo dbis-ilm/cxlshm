@@ -98,7 +98,7 @@ fn cmd_inspect(dev: &str, size: usize) {
         "size   : {size} bytes ({:.2} GiB)",
         size as f64 / (1u64 << 30) as f64
     );
-    println!("header : {HEADER_SIZE} bytes (local memcpy)");
+    println!("header : {HEADER_SIZE} bytes");
     println!();
     println!(
         "{:<24} {:>6}  {:>4}  {:<48}  {}",

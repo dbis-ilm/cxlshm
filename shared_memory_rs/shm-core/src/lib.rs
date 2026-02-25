@@ -4,4 +4,4 @@ pub mod mapping;
 
 pub use error::{Result, ShmError};
 pub use header::{AllocatorHeader, ShmObj, ShmOffset, ALLOCATOR_MAGIC};
-pub use mapping::{clwb, flush_range, lfence, sfence, ShmRegion};
+pub use mapping::{clflush, flush_range, lfence, sfence, ShmRegion};
