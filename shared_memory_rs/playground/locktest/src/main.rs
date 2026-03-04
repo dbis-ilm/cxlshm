@@ -1,7 +1,7 @@
 use shm_cxl::{
     mutex::{DekkersLock, Mutex},
     primitives::{Cacheline, cxl_read_b1, cxl_write_b1},
-    utils::{open_cxl_dev, two_host_sync},
+    utils::{now_nsec, open_cxl_dev, two_host_sync},
 };
 use std::time::SystemTime;
 use std::{thread, time};
@@ -24,13 +24,8 @@ fn main() {
     let mut steps = vec![0; n / 2];
 
     let mem = unsafe { (base as *mut Cacheline).offset(64) };
-    cxl_write_b1(mem, id as u64);
-    while cxl_read_b1(mem) == 1 {}
 
-    let ts = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let ts = now_nsec();
 
     for i in 0..n / 2 {
         l.lock();
@@ -40,12 +35,7 @@ fn main() {
 
         l.unlock();
     }
-    let te = (SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
-        - ts)
-        / 100;
+    let te = (now_nsec() - ts) / 100;
     println!("Finished in {te}ns/step");
 
     thread::sleep(time::Duration::from_millis(10));

@@ -102,11 +102,11 @@ pub fn two_host_sync(p: CXLRegion) -> usize {
     if who_am_i == 1 {
         cxl_write_b1(mem_cl1, 1);
     } else {
-        cxl_write_b1(mem_cl2, 0);
+        cxl_write_b1(mem_cl2, 1);
     }
 
     // Wait until "other" is also 1
-    while !(cxl_read_b1(mem_cl1) & cxl_read_b1(mem_cl2) == 1) {}
+    while cxl_read_b1(mem_cl1) & cxl_read_b1(mem_cl2) != 1 {}
 
     print!("Sync complete\n");
 
