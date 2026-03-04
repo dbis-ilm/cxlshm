@@ -23,13 +23,14 @@ pub struct CXLCacheline {
 #[inline]
 pub fn cxl_read_b1(addr: *const CXLCacheline) -> u64 {
     #[cfg(target_arch = "x86_64")]
-    std::arch::asm!(
-        "clflushopt [{addr}]",
-        addr = in(reg) addr,
-        options(nostack, preserves_flags)
-    );
-    #[cfg(target_arch = "x86_64")]
-    std::arch::asm!("lfence", options(nostack, preserves_flags));
+    unsafe {
+        std::arch::asm!(
+            "clflushopt [{addr}]",
+            addr = in(reg) addr,
+            options(nostack, preserves_flags)
+        );
+        std::arch::asm!("lfence", options(nostack, preserves_flags));
+    }
     return unsafe { (*(addr as *const CXLCacheline)).v0 };
 }
 
@@ -37,13 +38,13 @@ pub fn cxl_read_b1(addr: *const CXLCacheline) -> u64 {
 pub fn cxl_write_b1(addr: *mut CXLCacheline, d: u64) {
     unsafe {
         (*addr).v0 = d;
+        #[cfg(target_arch = "x86_64")]
+        std::arch::asm!(
+            "clflushopt [{addr}]",
+            addr = in(reg) addr,
+            options(nostack, preserves_flags)
+        );
+        #[cfg(target_arch = "x86_64")]
+        std::arch::asm!("mfence", options(nostack, preserves_flags));
     }
-    #[cfg(target_arch = "x86_64")]
-    std::arch::asm!(
-        "clflushopt [{addr}]",
-        addr = in(reg) addr,
-        options(nostack, preserves_flags)
-    );
-    #[cfg(target_arch = "x86_64")]
-    std::arch::asm!("mfence", options(nostack, preserves_flags));
 }

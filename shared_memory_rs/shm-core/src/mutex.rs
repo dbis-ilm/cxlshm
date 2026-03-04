@@ -4,9 +4,11 @@ use crate::primitives::{CXLCacheline, cxl_read_b1, cxl_write_b1};
 /// lock/unclock a blocking.
 ///
 pub trait CXLMutex {
-    /// By default all CXL shared memory locks will use consective cacheline starting from the given base_ptr
+    /// By default all CXL shared memory locks will use consective cacheline starting from the given base_ptr.
     fn init(base_ptr: *mut CXLCacheline, id: usize) -> impl CXLMutex;
+    /// Blocking call to get the lock.
     fn lock(&self);
+    /// Unlock the lock.
     fn unlock(&self);
 }
 
@@ -63,7 +65,42 @@ impl CXLMutex for DekkersLock {
 
 ///
 pub struct PetersonLock {
-    a_wants_to_enter: CXLCacheline,
-    b_wants_to_enter: CXLCacheline,
-    turn: CXLCacheline,
+    ///
+    id: usize,
+    ///
+    flags: [*mut CXLCacheline; MAX_ID],
+    turn: *mut CXLCacheline,
+}
+impl CXLMutex for PetersonLock {
+    fn init(base_ptr: *mut CXLCacheline, id: usize) -> impl CXLMutex {
+        if id >= MAX_ID {
+            panic!("id cant exceed MAX_ID");
+        }
+
+        let l = PetersonLock {
+            id: id,
+            turn: base_ptr,
+            flags: [unsafe { base_ptr.offset(1) }, unsafe { base_ptr.offset(2) }],
+        };
+
+        cxl_write_b1(l.flags[l.id], 0);
+
+        cxl_write_b1(l.turn, 0);
+
+        return l;
+    }
+    fn lock(&self) {
+        let other_id: u64 = self.id as u64 ^ 1;
+
+        cxl_write_b1(self.flags[self.id], 1);
+
+        cxl_write_b1(self.turn, other_id);
+
+        while cxl_read_b1(self.flags[other_id as usize]) == 1 && cxl_read_b1(self.turn) == other_id
+        {
+        }
+    }
+    fn unlock(&self) {
+        cxl_write_b1(self.flags[self.id], 0);
+    }
 }
