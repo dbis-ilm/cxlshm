@@ -21,6 +21,7 @@ pub trait Mutex {
 const MAX_ID: usize = 2;
 
 /// Implementaiton of a classic Dekker mutex Algorithm.
+#[derive(Debug)]
 pub struct DekkersLock {
     /// local ID
     id: usize,
@@ -66,8 +67,11 @@ impl Mutex for DekkersLock {
         cxl_write_b1(self.turn, self.id as u64 ^ 1);
     }
 }
+unsafe impl Send for DekkersLock {}
+unsafe impl Sync for DekkersLock {}
 
 /// Implementaiton of a Peterson mutex Algorithm.
+#[derive(Debug)]
 pub struct PetersonLock {
     /// local ID
     id: usize,
@@ -108,3 +112,5 @@ impl Mutex for PetersonLock {
         cxl_write_b1(self.flags[self.id], 0);
     }
 }
+unsafe impl Send for PetersonLock {}
+unsafe impl Sync for PetersonLock {}

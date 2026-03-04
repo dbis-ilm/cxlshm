@@ -1,9 +1,8 @@
-use std::fs::OpenOptions;
-use std::os::unix::io::IntoRawFd;
 use std::path::Path;
 
 use crate::error::{Result, ShmError};
 use crate::header::{ALLOCATOR_MAGIC, AllocatorHeader};
+use crate::utils::open_cxl_dev;
 
 /// Owns a mmap'd DAX region.
 /// The AllocatorHeader lives at byte offset 0 — always.
@@ -23,42 +22,11 @@ unsafe impl Send for ShmRegion {}
 unsafe impl Sync for ShmRegion {}
 
 impl ShmRegion {
-    /// Open and mmap a DAX device (or any file-backed shared memory).
-    ///
-    /// `len` must be a multiple of the huge page size (2 MiB for DAX).
-    /// Pass `None` to use the device size — requires a seekable fd.
     pub fn open(path: impl AsRef<Path>, len: usize) -> Result<Self> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path.as_ref())?;
-
-        if len < AllocatorHeader::MIN_SIZE {
-            return Err(ShmError::GenericError(format!(
-                "{len} < {:}",
-                AllocatorHeader::MIN_SIZE
-            )));
-        }
-
-        let ptr = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
-                file.into_raw_fd(),
-                0,
-            )
-        };
-
-        if ptr == libc::MAP_FAILED {
-            let err = std::io::Error::last_os_error();
-            return Err(ShmError::GenericError(err.to_string()));
-        }
-
+        let p = open_cxl_dev(path, len).unwrap();
         Ok(Self {
-            ptr: ptr as *mut u8,
-            len,
+            ptr: p.region_start_addr(),
+            len: p.region_size(),
         })
     }
 
@@ -154,14 +122,18 @@ impl ShmRegion {
 
     /// Attach to an already-initialized region. Verifies magic.
     pub fn attach(path: impl AsRef<Path>, len: usize) -> Result<Self> {
-        let region = Self::open(path, len)?;
+        let region = open_cxl_dev(path, len).unwrap();
+        let s = Self {
+            ptr: region.region_start_addr(),
+            len: region.region_size(),
+        };
         // Issue a load fence before reading magic — another host may
         // have just written it.
         unsafe { lfence() };
-        if !region.header().is_initialized() {
+        if !s.header().is_initialized() {
             return Err(ShmError::GenericError("NotInitialized".to_owned()));
         }
-        Ok(region)
+        Ok(s)
     }
 }
 

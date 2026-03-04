@@ -14,6 +14,7 @@ pub fn open_cxl_dev(
     path: impl AsRef<Path>,
     len: usize,
 ) -> Result<CXLRegion, Box<dyn std::error::Error>> {
+    // IDEA we could also give the option to use shm_open on macos?
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -46,10 +47,14 @@ pub fn open_cxl_dev(
     })
 }
 
+#[derive(Debug)]
 pub struct CXLRegion {
     base_addr: *mut Cacheline,
     len: usize,
 }
+/// Pointers within CXLRegions are created via calls to mmap so it should be safe to send them across threads.
+unsafe impl Send for CXLRegion {}
+unsafe impl Sync for CXLRegion {}
 
 impl CXLRegion {
     ///
@@ -64,7 +69,7 @@ impl CXLRegion {
 }
 
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
-pub fn two_host_sync(p: CXLRegion) -> usize {
+pub fn two_host_sync(p: &CXLRegion) -> usize {
     let mut who_am_i: usize = 0; // global for ease of use
     let mut s = now_nsec(); // used as random starting point
     s += who_am_i as u128 * 1000;

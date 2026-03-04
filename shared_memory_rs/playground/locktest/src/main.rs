@@ -3,7 +3,6 @@ use shm_cxl::{
     primitives::{Cacheline, cxl_read_b1, cxl_write_b1},
     utils::{now_nsec, open_cxl_dev, two_host_sync},
 };
-use std::time::SystemTime;
 use std::{thread, time};
 
 fn main() {
@@ -16,7 +15,7 @@ fn main() {
 
     let base = region.region_start_addr();
 
-    let id = two_host_sync(region);
+    let id = two_host_sync(&region);
 
     let mut l = DekkersLock::init(base as *mut Cacheline, id).unwrap();
 
