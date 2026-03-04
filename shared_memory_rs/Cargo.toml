@@ -1,3 +1,3 @@
 [workspace]
-members = ["shm-core", "shm-tools", "playground"]
+members = ["shm-cxl", "shm-tools", "playground/locktest", "playground/datafusion/query-driven-index"]
 resolver = "2"

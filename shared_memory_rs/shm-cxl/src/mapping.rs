@@ -3,7 +3,7 @@ use std::os::unix::io::IntoRawFd;
 use std::path::Path;
 
 use crate::error::{Result, ShmError};
-use crate::header::{AllocatorHeader, ALLOCATOR_MAGIC};
+use crate::header::{ALLOCATOR_MAGIC, AllocatorHeader};
 
 /// Owns a mmap'd DAX region.
 /// The AllocatorHeader lives at byte offset 0 — always.
@@ -34,10 +34,10 @@ impl ShmRegion {
             .open(path.as_ref())?;
 
         if len < AllocatorHeader::MIN_SIZE {
-            return Err(ShmError::DeviceTooSmall {
-                need: AllocatorHeader::MIN_SIZE,
-                got: len,
-            });
+            return Err(ShmError::GenericError(format!(
+                "{len} < {:}",
+                AllocatorHeader::MIN_SIZE
+            )));
         }
 
         let ptr = unsafe {
@@ -53,7 +53,7 @@ impl ShmRegion {
 
         if ptr == libc::MAP_FAILED {
             let err = std::io::Error::last_os_error();
-            return Err(ShmError::MmapFailed(err.to_string()));
+            return Err(ShmError::GenericError(err.to_string()));
         }
 
         Ok(Self {
@@ -101,7 +101,7 @@ impl ShmRegion {
     pub fn init(&mut self, max_bytes: u64) -> Result<()> {
         // Check magic without fence — if it's already there, bail.
         if self.header().is_initialized() {
-            return Err(ShmError::AlreadyInitialized);
+            return Err(ShmError::GenericError("AlreadyInitialized".to_owned()));
         }
 
         let now = unsafe { libc::time(std::ptr::null_mut()) };
@@ -159,7 +159,7 @@ impl ShmRegion {
         // have just written it.
         unsafe { lfence() };
         if !region.header().is_initialized() {
-            return Err(ShmError::NotInitialized);
+            return Err(ShmError::GenericError("NotInitialized".to_owned()));
         }
         Ok(region)
     }

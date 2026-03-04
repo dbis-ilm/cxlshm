@@ -1,37 +1,41 @@
-use crate::primitives::{CXLCacheline, cxl_read_b1, cxl_write_b1};
+use crate::error::ShmError;
+use crate::primitives::{Cacheline, cxl_read_b1, cxl_write_b1};
 
-///CXLMutex is a mutex that guarantees mutual exclusion when used on CXL shared memory.
+/// Mutex is a lock that guarantees mutual exclusion when used on CXL shared memory.
 /// lock/unclock a blocking.
 ///
-pub trait CXLMutex {
+pub trait Mutex {
     /// By default all CXL shared memory locks will use consective cacheline starting from the given base_ptr.
-    fn init(base_ptr: *mut CXLCacheline, id: usize) -> impl CXLMutex;
+    fn init(base_ptr: *mut Cacheline, id: usize) -> Result<Self, Box<dyn std::error::Error>>
+    where
+        Self: Sized;
     /// Blocking call to get the lock.
-    fn lock(&self);
+    fn lock(&mut self);
     /// Unlock the lock.
-    fn unlock(&self);
+    fn unlock(&mut self);
 }
 
 /// Implementations
 
-static MAX_ID: usize = 2;
+/// At the moment we only support two participants for a CXL shared memory lock.
+const MAX_ID: usize = 2;
 
-///
+/// Implementaiton of a classic Dekker mutex Algorithm.
 pub struct DekkersLock {
-    ///
+    /// local ID
     id: usize,
-    ///
-    wants_to_enter: [*mut CXLCacheline; MAX_ID],
-    turn: *mut CXLCacheline,
+    /// CXL resident memory
+    wants_to_enter: [*mut Cacheline; MAX_ID],
+    turn: *mut Cacheline,
 }
-impl CXLMutex for DekkersLock {
-    fn init(base_ptr: *mut CXLCacheline, id: usize) -> impl CXLMutex {
+impl Mutex for DekkersLock {
+    fn init(base_ptr: *mut Cacheline, id: usize) -> Result<Self, Box<dyn std::error::Error>> {
         if id >= MAX_ID {
-            panic!("id cant exceed MAX_ID");
+            return Err(ShmError::GenericError("id cant exceed MAX_ID".to_owned()).into());
         }
 
         let l = DekkersLock {
-            id: id,
+            id,
             turn: base_ptr,
             wants_to_enter: [unsafe { base_ptr.offset(1) }, unsafe { base_ptr.offset(2) }],
         };
@@ -40,9 +44,9 @@ impl CXLMutex for DekkersLock {
 
         cxl_write_b1(l.turn, 0);
 
-        return l;
+        Ok(l)
     }
-    fn lock(&self) {
+    fn lock(&mut self) {
         let other_id: u64 = self.id as u64 ^ 1;
 
         cxl_write_b1(self.wants_to_enter[self.id], 1);
@@ -57,28 +61,28 @@ impl CXLMutex for DekkersLock {
             }
         }
     }
-    fn unlock(&self) {
+    fn unlock(&mut self) {
         cxl_write_b1(self.wants_to_enter[self.id], 0);
         cxl_write_b1(self.turn, self.id as u64 ^ 1);
     }
 }
 
-///
+/// Implementaiton of a Peterson mutex Algorithm.
 pub struct PetersonLock {
-    ///
+    /// local ID
     id: usize,
-    ///
-    flags: [*mut CXLCacheline; MAX_ID],
-    turn: *mut CXLCacheline,
+    /// CXL resident memory
+    flags: [*mut Cacheline; MAX_ID],
+    turn: *mut Cacheline,
 }
-impl CXLMutex for PetersonLock {
-    fn init(base_ptr: *mut CXLCacheline, id: usize) -> impl CXLMutex {
+impl Mutex for PetersonLock {
+    fn init(base_ptr: *mut Cacheline, id: usize) -> Result<Self, Box<dyn std::error::Error>> {
         if id >= MAX_ID {
-            panic!("id cant exceed MAX_ID");
+            return Err(ShmError::GenericError("id cant exceed MAX_ID".to_owned()).into());
         }
 
         let l = PetersonLock {
-            id: id,
+            id,
             turn: base_ptr,
             flags: [unsafe { base_ptr.offset(1) }, unsafe { base_ptr.offset(2) }],
         };
@@ -87,9 +91,9 @@ impl CXLMutex for PetersonLock {
 
         cxl_write_b1(l.turn, 0);
 
-        return l;
+        Ok(l)
     }
-    fn lock(&self) {
+    fn lock(&mut self) {
         let other_id: u64 = self.id as u64 ^ 1;
 
         cxl_write_b1(self.flags[self.id], 1);
@@ -100,7 +104,7 @@ impl CXLMutex for PetersonLock {
         {
         }
     }
-    fn unlock(&self) {
+    fn unlock(&mut self) {
         cxl_write_b1(self.flags[self.id], 0);
     }
 }

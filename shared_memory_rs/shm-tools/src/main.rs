@@ -1,4 +1,4 @@
-use shm_core::{flush_range, sfence, ShmRegion};
+use shm_cxl::{ShmRegion, flush_range, sfence};
 use std::env;
 use std::process;
 

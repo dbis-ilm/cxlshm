@@ -1,8 +1,7 @@
 [package]
-name = "shm_core"
+name = "shm_cxl"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 libc = "0.2.182"
-thiserror = "2.0.18"
