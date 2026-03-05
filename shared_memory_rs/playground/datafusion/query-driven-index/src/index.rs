@@ -3,7 +3,9 @@ use std::path::Path;
 
 use shm_cxl::{
     mutex::{Mutex, PetersonLock},
-    primitives::{Cacheline, cxl_write_b1},
+    primitives::{
+        Cacheline, cxl_read_cacheline, cxl_read_u64_0, cxl_write_cacheline, cxl_write_u64_0,
+    },
     utils::{CXLRegion, open_cxl_dev, two_host_sync},
 };
 
@@ -14,31 +16,36 @@ use shm_cxl::{
 ///
 #[derive(Debug)]
 pub struct Index {
-    cxl: Option<CXLSharedMemoryDataStruct>,
-    pub entries: HashMap<String, Vec<usize>>,
+    cxl: CXLSharedMemoryDataStruct,
+    pub entries: HashMap<u64, u64>,
 }
 
 impl Index {
     pub fn init(path: impl AsRef<Path>, len: usize) -> Self {
         // Try to connec to a shared index
         match open_cxl_dev(path, len) {
-            Err(_) => Self {
-                cxl: None,
-                entries: HashMap::new(),
-            },
+            Err(e) => panic!("open_cxl_dev failed with {e}"),
             Ok(r) => {
                 let id = two_host_sync(&r);
 
                 Index {
-                    cxl: Some(CXLSharedMemoryDataStruct::init(&r, id)),
+                    cxl: CXLSharedMemoryDataStruct::init(&r, id),
                     entries: HashMap::new(),
                 }
             }
         }
     }
 
-    pub fn lookup(&self, value: &str) -> Option<&Vec<usize>> {
-        self.entries.get(value)
+    pub fn lookup(&mut self, value: u64) -> Option<Vec<u64>> {
+        match cxl_flat_hash_map_get(&mut self.cxl, value) {
+            None => None,
+            Some(v) => Some(vec![v]),
+        }
+        //self.entries.get(value)
+    }
+
+    pub fn insert(&mut self, k: u64, v: u64) {
+        cxl_flat_hash_map_insert(&mut self.cxl, k, v);
     }
 }
 
@@ -74,6 +81,7 @@ impl CXLSharedMemoryDataStruct {
         ret
     }
 
+    //
     pub fn lock(&mut self) {
         self.lock.lock();
     }
@@ -119,37 +127,59 @@ pub fn cxl_flat_hash_map_init(ptr: &mut CXLSharedMemoryDataStruct, capacity: usi
     //
     ptr.lock();
 
-    cxl_write_b1(ptr.map, capacity as u64);
+    cxl_write_u64_0(ptr.map, capacity as u64);
     for i in 0..capacity {
-        cxl_write_b1(unsafe { ptr.map.offset(i as isize + 1) }, EMPTY);
+        cxl_write_u64_0(unsafe { ptr.map.offset(i as isize + 1) }, EMPTY);
     }
 
     ptr.unlock();
 }
 
 /// Insert or update. Returns false if table is full.
-pub unsafe fn insert(d: &mut CXLSharedMemoryDataStruct, key: u64, value: u64) -> bool {
+pub fn cxl_flat_hash_map_insert(ptr: &mut CXLSharedMemoryDataStruct, key: u64, value: u64) -> bool {
     assert!(key != EMPTY && key != TOMBSTONE, "key is reserved");
-    let cap = cxl_flat_hash_map_get_capactiy(d);
-    let mut idx = hash(key) & (cap - 1);
+    let cap = cxl_flat_hash_map_get_capactiy(ptr);
+    let idx = hash(key) & (cap - 1);
 
-    // TODO
+    let slot = cxl_flat_hash_map_get_slot_ptr(ptr);
 
-    false // full
+    let entry = Cacheline {
+        d: [key, value, 0, 0, 0, 0, 0, 0],
+    };
+
+    let slot_addr = unsafe { slot.offset(idx as isize) };
+
+    ptr.lock();
+    let v = cxl_read_u64_0(slot_addr);
+    let ret = if v == 0 {
+        cxl_write_cacheline(slot_addr, entry);
+        true
+    } else {
+        // we ignore colisions for now!
+        // TODO handle this situation
+        false
+    };
+    ptr.unlock();
+    ret
 }
 
 /// Returns the value if found.
-pub unsafe fn get(d: &mut CXLSharedMemoryDataStruct, key: u64) -> Option<u64> {
-    let cap = cxl_flat_hash_map_get_capactiy(d);
-    let mut idx = hash(key) & (cap - 1);
+pub fn cxl_flat_hash_map_get(ptr: &mut CXLSharedMemoryDataStruct, key: u64) -> Option<u64> {
+    let cap = cxl_flat_hash_map_get_capactiy(ptr);
+    let idx = hash(key) & (cap - 1);
 
-    // TODO
+    let slot = cxl_flat_hash_map_get_slot_ptr(ptr);
+    let slot_addr = unsafe { slot.offset(idx as isize) };
 
-    None
+    ptr.lock();
+    let v = cxl_read_cacheline(slot_addr);
+    let ret = if v.d[0] != key { None } else { Some(v.d[1]) };
+    ptr.unlock();
+    ret
 }
 
 /// Removes a key. Uses tombstone so probing chains stay intact.
-pub unsafe fn remove(d: &CXLSharedMemoryDataStruct, key: u64) -> bool {
+pub fn remove(d: &CXLSharedMemoryDataStruct, key: u64) -> bool {
     let cap = cxl_flat_hash_map_get_capactiy(d);
     let mut idx = hash(key) & (cap - 1);
 

@@ -2,7 +2,7 @@ use std::any::Any;
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
-use datafusion::arrow::array::{Array, Int32Array, StringArray};
+use datafusion::arrow::array::{Array, Int32Array};
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::catalog::{MemTable, Session};
@@ -16,11 +16,11 @@ use query_driven_index::index::Index;
 
 // ── TableProvider ────────────────────────────────────────────────────────────
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct IndexedTable {
     schema: SchemaRef,
-    /// The actual data (rows). In your CXL case this lives in shared memory.
-    data: Vec<RecordBatch>,
+    ///
+    data: Arc<Vec<RecordBatch>>,
     /// Built lazily on first qualifying query.
     index: Arc<RwLock<Option<Index>>>,
     /// Which column is indexed (if any).
@@ -31,7 +31,7 @@ impl IndexedTable {
     fn new(schema: SchemaRef, data: Vec<RecordBatch>, indexed_column: &str) -> Self {
         Self {
             schema,
-            data,
+            data: Arc::new(data),
             index: Arc::new(RwLock::new(None)),
             indexed_column: indexed_column.to_string(),
         }
@@ -46,23 +46,25 @@ impl IndexedTable {
             let col = batch
                 .column(col_i)
                 .as_any()
-                .downcast_ref::<StringArray>()
+                .downcast_ref::<Int32Array>()
                 .unwrap();
 
             for row_i in 0..col.len() {
-                idx.entries
-                    .entry(col.value(row_i).to_string())
-                    .or_default()
-                    .push(row_i);
+                //idx.entries
+                //    .entry(col.value(row_i).to_string())
+                //    .or_default()
+                //    .push(row_i);
+                idx.insert(col.value(row_i) as u64, row_i as u64);
             }
         }
 
-        *self.index.write().unwrap() = Some(idx);
+        let mut g = self.index.write().unwrap();
+        (*g) = Some(idx);
         eprintln!("[index] built on column '{}'", self.indexed_column);
     }
 
     ///
-    fn extract_index_lookup<'a>(&self, filters: &'a [Expr]) -> Option<&'a str> {
+    fn extract_index_lookup<'a>(&self, filters: &'a [Expr]) -> Option<&'a i32> {
         for expr in filters {
             if let Expr::BinaryExpr(bin) = expr {
                 use datafusion::logical_expr::Operator;
@@ -72,8 +74,8 @@ impl IndexedTable {
                         (bin.left.as_ref(), bin.right.as_ref())
                     {
                         if col.name == self.indexed_column {
-                            if let datafusion::scalar::ScalarValue::Utf8(Some(v)) = scalar {
-                                return Some(v.as_str());
+                            if let datafusion::scalar::ScalarValue::Int32(Some(v)) = scalar {
+                                return Some(v);
                             }
                         }
                     }
@@ -129,31 +131,27 @@ impl TableProvider for IndexedTable {
 
         //
         let batches = if let Some(value) = self.extract_index_lookup(filters) {
-            let guard = self.index.read().unwrap();
-            let idx = guard.as_ref().unwrap();
+            let mut g = self.index.write().unwrap();
+            let idx = g.as_mut().unwrap();
 
             eprintln!("[index] lookup '{}' = '{}'", self.indexed_column, value);
 
-            match idx.lookup(value) {
+            match idx.lookup(*value as u64) {
                 None => vec![],
                 Some(row_indices) => {
                     // Reconstruct matching rows into a RecordBatch.
                     // Simplified: assumes single batch and StringArray + Int32Array layout.
                     let src = &self.data[0];
-                    let name_col = src
-                        .column(0)
-                        .as_any()
-                        .downcast_ref::<StringArray>()
-                        .unwrap();
+                    let name_col = src.column(0).as_any().downcast_ref::<Int32Array>().unwrap();
                     let age_col = src.column(1).as_any().downcast_ref::<Int32Array>().unwrap();
 
-                    let names: StringArray = row_indices
+                    let names: Int32Array = row_indices
                         .iter()
-                        .map(|&i| Some(name_col.value(i)))
+                        .map(|&i| Some(name_col.value(i as usize)))
                         .collect();
                     let ages: Int32Array = row_indices
                         .iter()
-                        .map(|&i| Some(age_col.value(i)))
+                        .map(|&i| Some(age_col.value(i as usize)))
                         .collect();
 
                     vec![vec![RecordBatch::try_new(
@@ -164,7 +162,7 @@ impl TableProvider for IndexedTable {
             }
         } else {
             eprintln!("[index] no index match");
-            vec![self.data.clone()]
+            vec![(*self.data).clone()]
         };
 
         let mem_table = MemTable::try_new(self.schema.clone(), batches)?;
@@ -179,14 +177,14 @@ impl TableProvider for IndexedTable {
 #[tokio::main]
 async fn main() -> Result<()> {
     let schema = Arc::new(Schema::new(vec![
-        Field::new("name", DataType::Utf8, false),
+        Field::new("name", DataType::Int32, false),
         Field::new("age", DataType::Int32, false),
     ]));
 
     let batch = RecordBatch::try_new(
         schema.clone(),
         vec![
-            Arc::new(StringArray::from(vec!["alice", "bob", "alice", "carol"])),
+            Arc::new(Int32Array::from(vec![1, 2, 3, 4])),
             Arc::new(Int32Array::from(vec![30, 25, 35, 28])),
         ],
     )?;
@@ -198,12 +196,12 @@ async fn main() -> Result<()> {
 
     // First query: triggers index build + index lookup.
     println!("=== query 1: indexed lookup ===");
-    let df = ctx.sql("SELECT * FROM people WHERE name = 'alice'").await?;
+    let df = ctx.sql("SELECT * FROM people WHERE name = 1").await?;
     df.show().await?;
 
     // Second query: index already built, direct lookup.
     println!("=== query 2: different value ===");
-    let df = ctx.sql("SELECT * FROM people WHERE name = 'bob'").await?;
+    let df = ctx.sql("SELECT * FROM people WHERE name = 2").await?;
     df.show().await?;
 
     // Third query: no filter on indexed column → full scan.
