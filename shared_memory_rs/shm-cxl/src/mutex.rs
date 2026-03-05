@@ -1,5 +1,5 @@
 use crate::error::ShmError;
-use crate::primitives::{Cacheline, cxl_read_b1, cxl_write_b1};
+use crate::primitives::{Cacheline, cxl_read_u64_0, cxl_write_u64_0};
 
 /// Mutex is a lock that guarantees mutual exclusion when used on CXL shared memory.
 /// lock/unclock a blocking.
@@ -41,30 +41,30 @@ impl Mutex for DekkersLock {
             wants_to_enter: [unsafe { base_ptr.offset(1) }, unsafe { base_ptr.offset(2) }],
         };
 
-        cxl_write_b1(l.wants_to_enter[l.id], 0);
+        cxl_write_u64_0(l.wants_to_enter[l.id], 0);
 
-        cxl_write_b1(l.turn, 0);
+        cxl_write_u64_0(l.turn, 0);
 
         Ok(l)
     }
     fn lock(&mut self) {
         let other_id: u64 = self.id as u64 ^ 1;
 
-        cxl_write_b1(self.wants_to_enter[self.id], 1);
+        cxl_write_u64_0(self.wants_to_enter[self.id], 1);
 
-        while cxl_read_b1(self.wants_to_enter[other_id as usize]) != 0 {
-            if cxl_read_b1(self.turn) == other_id {
-                cxl_write_b1(self.wants_to_enter[self.id], 0);
+        while cxl_read_u64_0(self.wants_to_enter[other_id as usize]) != 0 {
+            if cxl_read_u64_0(self.turn) == other_id {
+                cxl_write_u64_0(self.wants_to_enter[self.id], 0);
 
-                while cxl_read_b1(self.turn) == other_id {}
+                while cxl_read_u64_0(self.turn) == other_id {}
 
-                cxl_write_b1(self.wants_to_enter[self.id], 1);
+                cxl_write_u64_0(self.wants_to_enter[self.id], 1);
             }
         }
     }
     fn unlock(&mut self) {
-        cxl_write_b1(self.wants_to_enter[self.id], 0);
-        cxl_write_b1(self.turn, self.id as u64 ^ 1);
+        cxl_write_u64_0(self.wants_to_enter[self.id], 0);
+        cxl_write_u64_0(self.turn, self.id as u64 ^ 1);
     }
 }
 unsafe impl Send for DekkersLock {}
@@ -91,25 +91,25 @@ impl Mutex for PetersonLock {
             flags: [unsafe { base_ptr.offset(1) }, unsafe { base_ptr.offset(2) }],
         };
 
-        cxl_write_b1(l.flags[l.id], 0);
+        cxl_write_u64_0(l.flags[l.id], 0);
 
-        cxl_write_b1(l.turn, 0);
+        cxl_write_u64_0(l.turn, 0);
 
         Ok(l)
     }
     fn lock(&mut self) {
         let other_id: u64 = self.id as u64 ^ 1;
 
-        cxl_write_b1(self.flags[self.id], 1);
+        cxl_write_u64_0(self.flags[self.id], 1);
 
-        cxl_write_b1(self.turn, other_id);
+        cxl_write_u64_0(self.turn, other_id);
 
-        while cxl_read_b1(self.flags[other_id as usize]) == 1 && cxl_read_b1(self.turn) == other_id
-        {
-        }
+        while cxl_read_u64_0(self.flags[other_id as usize]) == 1
+            && cxl_read_u64_0(self.turn) == other_id
+        {}
     }
     fn unlock(&mut self) {
-        cxl_write_b1(self.flags[self.id], 0);
+        cxl_write_u64_0(self.flags[self.id], 0);
     }
 }
 unsafe impl Send for PetersonLock {}

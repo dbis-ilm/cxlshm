@@ -1,6 +1,6 @@
 use shm_cxl::{
     mutex::{DekkersLock, Mutex},
-    primitives::{Cacheline, cxl_read_b1, cxl_write_b1},
+    primitives::{Cacheline, cxl_read_u64_0, cxl_write_u64_0},
     utils::{now_nsec, open_cxl_dev, two_host_sync},
 };
 use std::{thread, time};
@@ -29,8 +29,8 @@ fn main() {
     for i in 0..n / 2 {
         l.lock();
 
-        steps[i] = cxl_read_b1(mem);
-        cxl_write_b1(mem, steps[i] + 1);
+        steps[i] = cxl_read_u64_0(mem);
+        cxl_write_u64_0(mem, steps[i] + 1);
 
         l.unlock();
     }
@@ -38,7 +38,7 @@ fn main() {
     println!("Finished in {te}ns/step");
 
     thread::sleep(time::Duration::from_millis(10));
-    let final_step = cxl_read_b1(mem);
+    let final_step = cxl_read_u64_0(mem);
 
     if final_step != n as u64 {
         println!("Error {final_step} != {n}");
