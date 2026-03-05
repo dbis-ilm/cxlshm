@@ -151,7 +151,7 @@ pub fn cxl_flat_hash_map_insert(ptr: &mut CXLSharedMemoryDataStruct, key: u64, v
 
     ptr.lock();
     let v = cxl_read_u64_0(slot_addr);
-    let ret = if v == 0 {
+    let ret = if v == EMPTY {
         cxl_write_cacheline(slot_addr, entry);
         true
     } else {

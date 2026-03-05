@@ -60,7 +60,7 @@ impl IndexedTable {
 
         let mut g = self.index.write().unwrap();
         (*g) = Some(idx);
-        eprintln!("[index] built on column '{}'", self.indexed_column);
+        println!("[index] built on column '{}'", self.indexed_column);
     }
 
     ///
@@ -134,7 +134,7 @@ impl TableProvider for IndexedTable {
             let mut g = self.index.write().unwrap();
             let idx = g.as_mut().unwrap();
 
-            eprintln!("[index] lookup '{}' = '{}'", self.indexed_column, value);
+            println!("[index] lookup '{}' = '{}'", self.indexed_column, value);
 
             match idx.lookup(*value as u64) {
                 None => vec![],
@@ -161,7 +161,7 @@ impl TableProvider for IndexedTable {
                 }
             }
         } else {
-            eprintln!("[index] no index match");
+            println!("[index] no index match");
             vec![(*self.data).clone()]
         };
 

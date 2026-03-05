@@ -51,11 +51,11 @@ macro(set_option option help value)
     endif()
 endmacro()
 # ON -> emits logs directly from the library
-set_option(ENABLE_LOGS "Enable log emit from within the library" OFF)
+set_option(ENABLE_LOGS "Enable log emit from within the library" ON)
 # ON -> assert statements do nothing
-set_option(NDEBUG "Disable assert statements" ON)
+set_option(NDEBUG "Disable assert statements" OFF)
 # ON -> enables all mprotect calls
-set_option(ENABLE_MPROTECT "Enable mprotect syscalls" OFF)
+set_option(ENABLE_MPROTECT "Enable mprotect syscalls" ON)
 # ON -> enable tracy instrumentation
 set_option(TRACY_ENABLE "Enable Tracy integration" OFF)
 # - Release build should set

@@ -1,5 +1,5 @@
 use shm_cxl::{
-    mutex::{DekkersLock, Mutex},
+    mutex::{DekkersLock, Mutex, PetersonLock},
     primitives::{Cacheline, cxl_read_u64_0, cxl_write_u64_0},
     utils::{now_nsec, open_cxl_dev, two_host_sync},
 };
@@ -15,17 +15,19 @@ fn main() {
 
     let base = region.region_start_addr();
 
+    let mem = unsafe { (base as *mut Cacheline).offset(64) };
+    cxl_write_u64_0(mem, 0);
+
+    // Acts as a barrier until both participants have agreed on their IDs
     let id = two_host_sync(&region);
 
-    let mut l = DekkersLock::init(base as *mut Cacheline, id).unwrap();
+    let mut l = PetersonLock::init(base as *mut Cacheline, id).unwrap();
 
     let n: usize = 100;
     let mut steps = vec![0; n / 2];
 
-    let mem = unsafe { (base as *mut Cacheline).offset(64) };
-
+    // Bench
     let ts = now_nsec();
-
     for i in 0..n / 2 {
         l.lock();
 
@@ -35,6 +37,8 @@ fn main() {
         l.unlock();
     }
     let te = (now_nsec() - ts) / 100;
+    // End of Bench
+    //
     println!("Finished in {te}ns/step");
 
     thread::sleep(time::Duration::from_millis(10));

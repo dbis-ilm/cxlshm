@@ -10,17 +10,17 @@ int main() {
 
     sem = sem_open(SEMAPHORE_NAME, 0);
     if (sem == SEM_FAILED) {
-        perror("sem_open");
+        fprintf(stderr,"sem_open");
         exit(EXIT_FAILURE);
     }
 
     if (sem_post(sem) == -1) {
-        perror("sem_post");
+        fprintf(stderr,"sem_post");
         exit(EXIT_FAILURE);
     }
 
     if (sem_close(sem) == -1) {
-        perror("sem_close");
+        fprintf(stderr,"sem_close");
         exit(EXIT_FAILURE);
     }
 
