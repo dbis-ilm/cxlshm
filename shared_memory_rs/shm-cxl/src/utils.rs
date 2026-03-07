@@ -3,10 +3,10 @@ use std::os::fd::IntoRawFd;
 use std::path::Path;
 use std::time::SystemTime;
 
-use crate::AllocatorHeader;
-use crate::ShmError;
+use crate::header::AllocatorHeader;
 use crate::primitives::Cacheline;
-use crate::primitives::{cxl_read_u64_0, cxl_write_u64_0};
+use crate::primitives::cxl_read_cacheline;
+use crate::{ShmError, cxl_write};
 
 ///Open the given path and mmap it as MAP_SHARED.
 /// Size must be multiple of 2MB in most circumstances.
@@ -83,20 +83,18 @@ pub fn two_host_sync(p: &CXLRegion) -> usize {
     let mem_cl1 = unsafe { p.base_addr.offset(1) };
     let mem_cl2 = unsafe { p.base_addr.offset(2) };
 
-    cxl_write_u64_0(mem_cl1, 0);
-    cxl_write_u64_0(mem_cl2, 0);
-    cxl_write_u64_0(mem_cl0, s as u64);
+    cxl_write!((mem_cl1, 0), (mem_cl2, 0), (mem_cl0, s as u64));
 
-    let mut t = cxl_read_u64_0(mem_cl0);
+    let mut t = cxl_read_cacheline(mem_cl0).d[0];
     // Wait until "other" changes the value
     while t == s as u64 {
-        t = cxl_read_u64_0(mem_cl0);
+        t = cxl_read_cacheline(mem_cl0).d[0];
     }
 
     // Now we know who "we" are
     if t != 0 {
         // write 0 to release the "other"
-        cxl_write_u64_0(mem_cl0, 0);
+        cxl_write!((mem_cl0, 0));
         who_am_i = 0;
     } else {
         who_am_i = 1;
@@ -105,13 +103,13 @@ pub fn two_host_sync(p: &CXLRegion) -> usize {
 
     // Set "our" cacheline to 1
     if who_am_i == 1 {
-        cxl_write_u64_0(mem_cl1, 1);
+        cxl_write!((mem_cl1, 1));
     } else {
-        cxl_write_u64_0(mem_cl2, 1);
+        cxl_write!((mem_cl2, 1));
     }
 
     // Wait until "other" is also 1
-    while cxl_read_u64_0(mem_cl1) & cxl_read_u64_0(mem_cl2) != 1 {}
+    while cxl_read_cacheline(mem_cl1).d[0] & cxl_read_cacheline(mem_cl2).d[0] != 1 {}
 
     print!("Sync complete\n");
 

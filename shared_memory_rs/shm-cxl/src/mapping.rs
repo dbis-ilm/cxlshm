@@ -48,8 +48,8 @@ impl ShmRegion {
     /// should hold this. Everyone else goes through header().
     ///
     /// SAFETY: caller guarantees exclusive write access.
-    pub unsafe fn header_mut(&mut self) -> &mut AllocatorHeader {
-        &mut *(self.ptr as *mut AllocatorHeader)
+    pub fn header_mut(&mut self) -> &mut AllocatorHeader {
+        unsafe { &mut *(self.ptr as *mut AllocatorHeader) }
     }
 
     /// Raw pointer to a byte offset within the region.
@@ -102,20 +102,17 @@ impl ShmRegion {
 
         // Flush the whole header to memory before writing magic.
         // Without this, another host may see magic=valid but garbage fields.
-        unsafe {
-            flush_range(
-                h as *mut AllocatorHeader as *mut u8,
-                std::mem::size_of::<AllocatorHeader>(),
-            );
-        }
+        flush_range(
+            h as *mut AllocatorHeader as *mut u8,
+            std::mem::size_of::<AllocatorHeader>(),
+        );
 
         // Magic goes last — this is the "commit" that makes the region
         // visible to other hosts as initialized.
         h.magic = ALLOCATOR_MAGIC;
-        unsafe {
-            flush_range(&h.magic as *const u32 as *mut u8, 4);
-            sfence();
-        }
+
+        flush_range(&h.magic as *const u32 as *mut u8, 4);
+        sfence();
 
         Ok(())
     }
@@ -129,7 +126,7 @@ impl ShmRegion {
         };
         // Issue a load fence before reading magic — another host may
         // have just written it.
-        unsafe { lfence() };
+        lfence();
         if !s.header().is_initialized() {
             return Err(ShmError::GenericError("NotInitialized".to_owned()));
         }
@@ -152,7 +149,7 @@ impl Drop for ShmRegion {
 /// CLWB — write-back cache line without invalidating.
 /// Use on release path: write field → clflush → sfence.
 #[inline]
-pub unsafe fn clflush(addr: *const u8) {
+pub fn clflush(addr: *const u8) {
     #[cfg(target_arch = "x86_64")]
     std::arch::asm!(
         "clflush [{addr}]",
@@ -163,7 +160,7 @@ pub unsafe fn clflush(addr: *const u8) {
 
 /// Flush a range of bytes — one CLWB per cache line.
 #[inline]
-pub unsafe fn flush_range(addr: *mut u8, len: usize) {
+pub fn flush_range(addr: *mut u8, len: usize) {
     const CACHE_LINE: usize = 64;
     let mut p = addr as usize & !(CACHE_LINE - 1);
     let end = addr as usize + len;
@@ -175,14 +172,14 @@ pub unsafe fn flush_range(addr: *mut u8, len: usize) {
 
 /// SFENCE — all prior stores globally visible before any later store.
 #[inline]
-pub unsafe fn sfence() {
+pub fn sfence() {
     #[cfg(target_arch = "x86_64")]
     std::arch::asm!("sfence", options(nostack, preserves_flags));
 }
 
 /// LFENCE — all prior loads complete before any later load.
 #[inline]
-pub unsafe fn lfence() {
+pub fn lfence() {
     #[cfg(target_arch = "x86_64")]
     std::arch::asm!("lfence", options(nostack, preserves_flags));
 }

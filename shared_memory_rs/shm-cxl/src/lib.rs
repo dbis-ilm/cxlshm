@@ -6,5 +6,3 @@ pub mod primitives;
 pub mod utils;
 
 pub use error::{Result, ShmError};
-pub use header::{ALLOCATOR_MAGIC, AllocatorHeader, ShmObj, ShmOffset};
-pub use mapping::{ShmRegion, clflush, flush_range, lfence, sfence};

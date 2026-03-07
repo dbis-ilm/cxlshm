@@ -1,4 +1,4 @@
-use shm_cxl::{ShmRegion, flush_range, sfence};
+use shm_cxl::{mapping::ShmRegion, mapping::flush_range, mapping::sfence};
 use std::env;
 use std::process;
 
@@ -132,7 +132,7 @@ fn cmd_inspect(dev: &str, size: usize) {
 
 /// Zero the entire header block and flush.
 fn cmd_erase(dev: &str, size: usize) {
-    let mut region = open_region(dev, size);
+    let region = open_region(dev, size);
     let ptr = region
         .ptr_at(0, HEADER_SIZE)
         .unwrap_or_else(|| die("region too small for header"));
@@ -154,7 +154,7 @@ fn cmd_write(dev: &str, size: usize, offset: usize, value: u64) {
         ));
     }
 
-    let mut region = open_region(dev, size);
+    let region = open_region(dev, size);
 
     let cl_base = offset & !(CACHE_LINE - 1);
     let cl_end = cl_base + CACHE_LINE;

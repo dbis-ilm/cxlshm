@@ -1,3 +1,5 @@
+use crate::cxl_write;
+
 /// Primitives used to interact with CXL shared memory.
 ///
 ///
@@ -17,21 +19,6 @@ pub struct Cacheline {
 
 /// Naive u64 -> CXL reads/writes a full cacheline!
 #[inline]
-pub fn cxl_read_u64_0(addr: *const Cacheline) -> u64 {
-    unsafe {
-        #[cfg(target_arch = "x86_64")]
-        std::arch::asm!(
-            "clflushopt [{addr}]",
-            addr = in(reg) addr,
-            options(nostack, preserves_flags)
-        );
-        #[cfg(target_arch = "x86_64")]
-        std::arch::asm!("lfence", options(nostack, preserves_flags));
-        (*addr).d[0]
-    }
-}
-
-#[inline]
 pub fn cxl_read_cacheline(addr: *const Cacheline) -> Cacheline {
     unsafe {
         #[cfg(target_arch = "x86_64")]
@@ -46,41 +33,47 @@ pub fn cxl_read_cacheline(addr: *const Cacheline) -> Cacheline {
     }
 }
 
-#[inline]
-pub fn cxl_write_u64_0(addr: *mut Cacheline, d: u64) {
-    unsafe {
-        (*addr).d[0] = d;
-        #[cfg(target_arch = "x86_64")]
+/// Example usage:
+/// cxl_write!(
+///    (ptr_a, 1),                    // single write, default v0
+///    (ptr_b, v3, 42),               // single write, explicit field
+///    ptr_c => [(v0, 1), (v3, 42)]   // cacheline group, one flush
+/// );
+///
+/// Writing to memory backed by CXL shared memory and guaranteeing that data is
+/// propagated as soon as possible and local caches dont retain stale data
+/// is ensured when using this macro.
+///
+/// MOV + CLFLUSHOPT + MFENCE
+///
+/// This macro allows batching stores if possible.
+///
+///Further ideas:
+/// group by cacheline, only append flush when leaving a cacheline boundary
+#[macro_export]
+macro_rules! cxl_write {
+    // base case that issues the MFENCE after all MOV + CLFLUSH groups
+    ( $( $item:tt ),* ) => {
+        unsafe {
+            $( cxl_write!(@item $item); )*
+            std::arch::asm!("mfence", options(nostack, preserves_flags));
+        }
+    };
+
+    // cacheline group: ptr => [(index, value), ...]
+    (@item ($ptr:expr => [ $( ($i:expr, $val:expr) ),* ])) => {
+        $(
+            (*$ptr).d[$i] = $val as u64;
+        )*
         std::arch::asm!(
             "clflushopt [{addr}]",
-            addr = in(reg) addr,
+            addr = in(reg) $ptr,
             options(nostack, preserves_flags)
         );
-        #[cfg(target_arch = "x86_64")]
-        std::arch::asm!("mfence", options(nostack, preserves_flags));
-    }
-}
+    };
 
-// TODO can we make this not be a clone?
-#[inline]
-pub fn cxl_write_cacheline(addr: *mut Cacheline, v: Cacheline) {
-    unsafe {
-        (*addr).d[0] = v.d[0];
-        (*addr).d[1] = v.d[1];
-        (*addr).d[2] = v.d[2];
-        (*addr).d[3] = v.d[3];
-
-        (*addr).d[4] = v.d[4];
-        (*addr).d[5] = v.d[5];
-        (*addr).d[6] = v.d[6];
-        (*addr).d[7] = v.d[7];
-        #[cfg(target_arch = "x86_64")]
-        std::arch::asm!(
-            "clflushopt [{addr}]",
-            addr = in(reg) addr,
-            options(nostack, preserves_flags)
-        );
-        #[cfg(target_arch = "x86_64")]
-        std::arch::asm!("mfence", options(nostack, preserves_flags));
-    }
+    // convenience with default u64 index 0: (ptr, val)
+    (@item ($ptr:expr, $val:expr)) => {
+        cxl_write!(@item ($ptr => [(0, $val)]));
+    };
 }

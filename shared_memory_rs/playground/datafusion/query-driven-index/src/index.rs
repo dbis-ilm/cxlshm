@@ -2,10 +2,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use shm_cxl::{
+    cxl_write,
     mutex::{Mutex, PetersonLock},
-    primitives::{
-        Cacheline, cxl_read_cacheline, cxl_read_u64_0, cxl_write_cacheline, cxl_write_u64_0,
-    },
+    primitives::{Cacheline, cxl_read_cacheline},
     utils::{CXLRegion, open_cxl_dev, two_host_sync},
 };
 
@@ -127,9 +126,9 @@ pub fn cxl_flat_hash_map_init(ptr: &mut CXLSharedMemoryDataStruct, capacity: usi
     //
     ptr.lock();
 
-    cxl_write_u64_0(ptr.map, capacity as u64);
+    cxl_write!((ptr.map, capacity as u64));
     for i in 0..capacity {
-        cxl_write_u64_0(unsafe { ptr.map.offset(i as isize + 1) }, EMPTY);
+        cxl_write!((ptr.map.offset(i as isize + 1), EMPTY));
     }
 
     ptr.unlock();
@@ -143,16 +142,12 @@ pub fn cxl_flat_hash_map_insert(ptr: &mut CXLSharedMemoryDataStruct, key: u64, v
 
     let slot = cxl_flat_hash_map_get_slot_ptr(ptr);
 
-    let entry = Cacheline {
-        d: [key, value, 0, 0, 0, 0, 0, 0],
-    };
-
     let slot_addr = unsafe { slot.offset(idx as isize) };
 
     ptr.lock();
-    let v = cxl_read_u64_0(slot_addr);
+    let v = cxl_read_cacheline(slot_addr).d[0];
     let ret = if v == EMPTY {
-        cxl_write_cacheline(slot_addr, entry);
+        cxl_write!((slot_addr => [(0, key), (1, value)]));
         true
     } else {
         // we ignore colisions for now!
@@ -181,7 +176,7 @@ pub fn cxl_flat_hash_map_get(ptr: &mut CXLSharedMemoryDataStruct, key: u64) -> O
 /// Removes a key. Uses tombstone so probing chains stay intact.
 pub fn remove(d: &CXLSharedMemoryDataStruct, key: u64) -> bool {
     let cap = cxl_flat_hash_map_get_capactiy(d);
-    let mut idx = hash(key) & (cap - 1);
+    let _idx = hash(key) & (cap - 1);
 
     // TODO
 
