@@ -1,7 +1,4 @@
-use crate::cxl_write;
-
 /// Primitives used to interact with CXL shared memory.
-///
 ///
 
 /// Should be created from a pointer created from mmap.

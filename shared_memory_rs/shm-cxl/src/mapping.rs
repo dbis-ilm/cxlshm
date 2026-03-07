@@ -150,12 +150,14 @@ impl Drop for ShmRegion {
 /// Use on release path: write field → clflush → sfence.
 #[inline]
 pub fn clflush(addr: *const u8) {
-    #[cfg(target_arch = "x86_64")]
-    std::arch::asm!(
-        "clflush [{addr}]",
-        addr = in(reg) addr,
-        options(nostack, preserves_flags)
-    );
+    unsafe {
+        #[cfg(target_arch = "x86_64")]
+        std::arch::asm!(
+            "clflush [{addr}]",
+            addr = in(reg) addr,
+            options(nostack, preserves_flags)
+        );
+    }
 }
 
 /// Flush a range of bytes — one CLWB per cache line.
@@ -173,13 +175,17 @@ pub fn flush_range(addr: *mut u8, len: usize) {
 /// SFENCE — all prior stores globally visible before any later store.
 #[inline]
 pub fn sfence() {
-    #[cfg(target_arch = "x86_64")]
-    std::arch::asm!("sfence", options(nostack, preserves_flags));
+    unsafe {
+        #[cfg(target_arch = "x86_64")]
+        std::arch::asm!("sfence", options(nostack, preserves_flags));
+    }
 }
 
 /// LFENCE — all prior loads complete before any later load.
 #[inline]
 pub fn lfence() {
-    #[cfg(target_arch = "x86_64")]
-    std::arch::asm!("lfence", options(nostack, preserves_flags));
+    unsafe {
+        #[cfg(target_arch = "x86_64")]
+        std::arch::asm!("lfence", options(nostack, preserves_flags));
+    }
 }
