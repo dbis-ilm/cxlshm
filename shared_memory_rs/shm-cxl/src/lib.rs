@@ -1,8 +1,8 @@
 pub mod error;
 pub mod header;
+pub mod l0_api;
+pub mod l1_api;
 pub mod mapping;
-pub mod mutex;
-pub mod primitives;
 pub mod utils;
 
 pub use error::{Result, ShmError};

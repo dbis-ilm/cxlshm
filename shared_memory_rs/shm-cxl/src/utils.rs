@@ -1,12 +1,11 @@
+use crate::header::AllocatorHeader;
+use crate::l0_api::primitives::Cacheline;
+use crate::l0_api::primitives::cxl_read_cacheline;
+use crate::{ShmError, cxl_write};
 use std::fs::OpenOptions;
 use std::os::fd::IntoRawFd;
 use std::path::Path;
 use std::time::SystemTime;
-
-use crate::header::AllocatorHeader;
-use crate::primitives::Cacheline;
-use crate::primitives::cxl_read_cacheline;
-use crate::{ShmError, cxl_write};
 
 ///Open the given path and mmap it as MAP_SHARED.
 /// Size must be multiple of 2MB in most circumstances.
@@ -57,6 +56,10 @@ unsafe impl Send for CXLRegion {}
 unsafe impl Sync for CXLRegion {}
 
 impl CXLRegion {
+    pub fn new(base_addr: *mut Cacheline, len: usize) -> Self {
+        CXLRegion { base_addr, len }
+    }
+
     ///
     pub fn region_size(&self) -> usize {
         self.len

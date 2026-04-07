@@ -1,8 +1,7 @@
-use std::path::Path;
-
 use crate::error::{Result, ShmError};
 use crate::header::{ALLOCATOR_MAGIC, AllocatorHeader};
 use crate::utils::open_cxl_dev;
+use std::path::Path;
 
 /// Owns a mmap'd DAX region.
 /// The AllocatorHeader lives at byte offset 0 — always.
@@ -75,7 +74,7 @@ impl ShmRegion {
         let now = unsafe { libc::time(std::ptr::null_mut()) };
         let len = self.len as u64;
 
-        let h = unsafe { self.header_mut() };
+        let h = self.header_mut();
 
         // Zero first, then fill.
         unsafe {

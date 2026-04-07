@@ -1,6 +1,6 @@
 use crate::cxl_write;
 use crate::error::ShmError;
-use crate::primitives::{Cacheline, cxl_read_cacheline};
+use crate::l0_api::primitives::{Cacheline, cxl_read_cacheline};
 
 /// Mutex is a lock that guarantees mutual exclusion when used on CXL shared memory.
 /// lock/unclock a blocking.
@@ -72,6 +72,7 @@ unsafe impl Send for DekkersLock {}
 unsafe impl Sync for DekkersLock {}
 
 /// Implementaiton of a Peterson mutex Algorithm.
+/// TODO apparently not correct on non x86 ISA? -> https://github.com/hernanponcedeleon/Dat3M
 #[derive(Debug)]
 pub struct PetersonLock {
     /// local ID
