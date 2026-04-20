@@ -1,6 +1,7 @@
+use shm_cxl::l0_api::mutex::CXLMutex;
 use shm_cxl::{
     cxl_write,
-    l0_api::mutex::{Mutex, PetersonLock},
+    l0_api::mutex::PetersonLock,
     l0_api::primitives::{Cacheline, cxl_read_cacheline},
     utils::{now_nsec, open_cxl_dev, two_host_sync},
 };

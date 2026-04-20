@@ -1,3 +1,5 @@
+use llfree::TreesLock;
+
 use crate::cxl_write;
 use crate::error::ShmError;
 use crate::l0_api::primitives::{Cacheline, cxl_read_cacheline};
@@ -5,7 +7,7 @@ use crate::l0_api::primitives::{Cacheline, cxl_read_cacheline};
 /// Mutex is a lock that guarantees mutual exclusion when used on CXL shared memory.
 /// lock/unclock a blocking.
 ///
-pub trait Mutex {
+pub trait CXLMutex {
     /// By default all CXL shared memory locks will use consective cacheline starting from the given base_ptr.
     fn init(base_ptr: *mut Cacheline, id: usize) -> Result<Self, Box<dyn std::error::Error>>
     where
@@ -30,7 +32,8 @@ pub struct DekkersLock {
     wants_to_enter: [*mut Cacheline; MAX_ID],
     turn: *mut Cacheline,
 }
-impl Mutex for DekkersLock {
+
+impl CXLMutex for DekkersLock {
     fn init(base_ptr: *mut Cacheline, id: usize) -> Result<Self, Box<dyn std::error::Error>> {
         if id >= MAX_ID {
             return Err(ShmError::GenericError("id cant exceed MAX_ID".to_owned()).into());
@@ -81,7 +84,7 @@ pub struct PetersonLock {
     flags: [*mut Cacheline; MAX_ID],
     turn: *mut Cacheline,
 }
-impl Mutex for PetersonLock {
+impl CXLMutex for PetersonLock {
     fn init(base_ptr: *mut Cacheline, id: usize) -> Result<Self, Box<dyn std::error::Error>> {
         if id >= MAX_ID {
             return Err(ShmError::GenericError("id cant exceed MAX_ID".to_owned()).into());
@@ -112,3 +115,14 @@ impl Mutex for PetersonLock {
 }
 unsafe impl Send for PetersonLock {}
 unsafe impl Sync for PetersonLock {}
+
+impl TreesLock for PetersonLock {
+    fn lock(&self) {
+        //self.lock();
+        todo!()
+    }
+    fn unlock(&self) {
+        //self.unlock();
+        todo!()
+    }
+}

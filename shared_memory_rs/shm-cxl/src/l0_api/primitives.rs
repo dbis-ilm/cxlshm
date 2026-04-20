@@ -30,6 +30,7 @@ pub fn cxl_read_cacheline(addr: *const Cacheline) -> Cacheline {
     }
 }
 
+/// `ptr` must be a Cacheline!
 /// Example usage:
 /// `
 /// cxl_write!(
@@ -74,5 +75,10 @@ macro_rules! cxl_write {
     // convenience with default u64 index 0: (ptr, val)
     (@item ($ptr:expr, $val:expr)) => {
         cxl_write!(@item ($ptr => [(0, $val)]));
+    };
+
+    // write val at idx at addr ptr
+    (@item ($ptr:expr, $idx:expr, $val:expr)) => {
+        cxl_write!(@item ($ptr => [($idx, $val)]));
     };
 }

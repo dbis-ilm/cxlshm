@@ -3,7 +3,7 @@ use std::path::Path;
 
 use shm_cxl::{
     cxl_write,
-    l0_api::mutex::{Mutex, PetersonLock},
+    l0_api::mutex::{CXLMutex, PetersonLock},
     l0_api::primitives::{Cacheline, cxl_read_cacheline},
     utils::{CXLRegion, open_cxl_dev, two_host_sync},
 };
