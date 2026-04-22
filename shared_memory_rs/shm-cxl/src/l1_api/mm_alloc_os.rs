@@ -7,17 +7,17 @@ static A: System = System;
 
 
 #[derive(Clone, Copy)]
-pub struct OsAlloc {
+pub struct OSAlloc {
     a: System,
 }
 
-impl OsAlloc {
+impl OSAlloc {
     pub fn create() -> Self {
-        OsAlloc { a: System }
+        OSAlloc { a: System }
     }
 }
 
-unsafe impl Allocator for OsAlloc {
+unsafe impl Allocator for OSAlloc {
     fn allocate(
         &self,
         layout: std::alloc::Layout,

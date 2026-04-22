@@ -1,120 +1,12 @@
 use crate::l0_api::mutex::{CXLMutex, PetersonLock};
 use crate::l0_api::primitives::Cacheline;
-use crate::l1_api::api::PersistantDataStructs;
+use crate::l1_api::cxl::PersistantDataStructs;
 use allocator_api2::alloc::Allocator;
 use allocator_api2::alloc::Layout;
-use llfree::TreeStats;
 use llfree::{
-    Alloc, Error, FrameId, Init, MAX_ORDER, MetaData, MetaSize, Request, Result, Stats, Tier,
-    Tiering,
+    Alloc, Init, MetaData, Result, Tiering
 };
 use llfree::{LLFree, TreesLock};
-use log::error;
-use std::marker::PhantomData;
-use std::sync::Arc;
-
-// ------------------
-// CXL Shared Memory Allocator
-// ------------------
-
-/// Zone allocator, managing a range of memory at a given page frame offset.
-pub struct CXLSharedAlloc<'a, A: Alloc<'a>> {
-    pub alloc: A,
-    pub offset: usize,
-    _p: PhantomData<&'a ()>,
-}
-
-impl<'a, A: Alloc<'a>> Alloc<'a> for CXLSharedAlloc<'a, A> {
-    fn name() -> &'static str {
-        A::name()
-    }
-    fn new(
-        frames: usize,
-        init: Init,
-        tiering: &Tiering,
-        trees_lock: &'a dyn TreesLock,
-        meta: MetaData<'a>,
-    ) -> Result<Self> {
-        Ok(Self {
-            alloc: A::new(frames, init, tiering, trees_lock, meta)?,
-            offset: 0,
-            _p: PhantomData,
-        })
-    }
-
-    fn metadata_size(tiering: &Tiering, frames: usize) -> MetaSize {
-        A::metadata_size(tiering, frames)
-    }
-    unsafe fn metadata(&mut self) -> MetaData<'a> {
-        unsafe { self.alloc.metadata() }
-    }
-    fn get(&self, frame: Option<FrameId>, flags: Request) -> Result<(FrameId, Tier)> {
-        let frame = frame
-            .map(|f| {
-                f.0.checked_sub(self.offset)
-                    .map(FrameId)
-                    .ok_or(Error::Address)
-            })
-            .transpose()?;
-        let (frame_id, tier) = self.alloc.get(frame, flags)?;
-        Ok((FrameId(frame_id.0 + self.offset), tier))
-    }
-    fn put(&self, frame: FrameId, flags: Request) -> Result<()> {
-        let frame = FrameId(frame.0.checked_sub(self.offset).ok_or(Error::Address)?);
-        self.alloc.put(frame, flags)
-    }
-    fn frames(&self) -> usize {
-        self.alloc.frames()
-    }
-    fn tree_stats(&self) -> TreeStats {
-        self.alloc.tree_stats()
-    }
-    fn stats(&self) -> Stats {
-        self.alloc.stats()
-    }
-    fn stats_at(&self, frame: FrameId, order: usize) -> Stats {
-        let Some(frame) = frame.0.checked_sub(self.offset).map(FrameId) else {
-            return Stats::default();
-        };
-        self.alloc.stats_at(frame, order)
-    }
-    fn is_free(&self, frame: FrameId, order: usize) -> bool {
-        let Some(frame) = frame.0.checked_sub(self.offset).map(FrameId) else {
-            return false;
-        };
-        self.alloc.is_free(frame, order)
-    }
-    fn drain(&self) {
-        self.alloc.drain();
-    }
-}
-
-impl<'a, A: Alloc<'a>> CXLSharedAlloc<'a, A> {
-    pub fn create(
-        offset: usize,
-        frames: usize,
-        init: Init,
-        tiering: &Tiering,
-        trees_lock: &'a dyn TreesLock,
-        meta: MetaData<'a>,
-    ) -> Result<Self> {
-        if !offset.is_multiple_of(1 << MAX_ORDER) {
-            error!("zone alignment");
-            return Err(Error::Initialization);
-        }
-        Ok(Self {
-            alloc: A::new(frames, init, tiering, trees_lock, meta)?,
-            offset,
-            _p: PhantomData,
-        })
-    }
-}
-
-impl<'a, A: Alloc<'a>> std::fmt::Debug for CXLSharedAlloc<'a, A> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.alloc.fmt(f)
-    }
-}
 
 // ------------------
 // Process Local Allocator
@@ -122,12 +14,12 @@ impl<'a, A: Alloc<'a>> std::fmt::Debug for CXLSharedAlloc<'a, A> {
 
 /// Based on the NvmAlloc which is a Persistent memory allocator, that is able to recover its state from the memory it manages.
 /// Adapted to work on CXL shared memory.
-pub struct CXLLocalAlloc<'a> {
-    pub alloc: LLFree<'a>,
-    pub lock: Box<dyn TreesLock>,
+pub struct CXLAlloc<'a> {
+     alloc: LLFree<'a>,
+     lock: Box<dyn TreesLock>,
 }
 
-impl<'a> CXLLocalAlloc<'a> {
+impl<'a> CXLAlloc<'a> {
     /// `cxl_shm_base` is the base addresss within the CXL shared memory. Typically aquired via mmap when backed by DAX.
     /// `cxl_shm_size` size of the complete CXL shared memory segment that this allocator can use.
     /// `forceReset` indicates that if already persistent data was found we should reinit regardless. Typically not the desired behaviour.
@@ -219,13 +111,16 @@ impl<'a> CXLLocalAlloc<'a> {
     }
 }
 
-unsafe impl<'a> Allocator for CXLLocalAlloc<'a> {
+unsafe impl<'a> Allocator for CXLAlloc<'a> {
     fn allocate(
         &self,
         layout: Layout,
     ) -> std::result::Result<std::ptr::NonNull<[u8]>, allocator_api2::alloc::AllocError> {
         // Grab a memory allocation
         // Set correct meta data
+        //unimplemented!()
+        //let res = self.alloc.get(None, llfree::Request::new(0, Tier(0), None)).unwrap();
+        //res.0
         unimplemented!()
     }
 

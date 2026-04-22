@@ -1,8 +1,8 @@
 use crate::cxl_write;
-use crate::l0_api::mutex::{CXLMutex, PetersonLock};
 use crate::l0_api::primitives::Cacheline;
-use crate::l1_api::mm_alloc_cxl_llfree::{CXLLocalAlloc, CXLSharedAlloc};
-use crate::l1_api::mm_alloc_os::OsAlloc;
+use crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc;
+use crate::l1_api::mm_alloc_os;
+use crate::l1_api::ownership::PeerID;
 use allocator_api2::alloc::Allocator;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -20,28 +20,29 @@ pub struct MemoryObject {
     addr: NonNull<[u8]>,
     // Metadata
     owner: PeerID,
-    kind: MemProviderType,
+    flags: Flags,
     layout: Layout, // Size and aligment of this memory block
 }
 
 impl MemoryObject {
-    pub fn update(&self) {
+    pub fn update_meta(&self) {
         // Persist changes to metadata
         let meta = self.addr.as_ptr() as *mut Cacheline;
-        match self.kind {
+        match self.flags.to_mem_provieder_type() {
             MemProviderType::OS => {
                 // Nothing needs to be done
             }
             MemProviderType::CXL => {
                 // Maybe we should read once again?
                 // Maybe we should check he ownership?
-                cxl_write!(
-                    (meta, 8, self.owner.host),
-                    (meta, 16, self.owner.proc)
-                );
+                cxl_write!((meta, 8, self.owner.host), (meta, 16, self.owner.proc));
             }
             MemProviderType::ACCEL => {}
         }
+    }
+
+    pub fn owned_by_self(&self) -> bool {
+        self.owner.eq(&PeerID::whoami())
     }
 }
 
@@ -50,15 +51,24 @@ impl MemoryObject {
 ///
 /// TODO cxl and accel should be a list for each device?
 pub struct MemoryManager {
-    os_alloc: Box<dyn Allocator>,
-    cxl_alloc: Box<dyn Allocator>,   // TODO this could be a vec?
-    accel_alloc: Box<dyn Allocator>, // TODO this could be a vec?
+    pub os_alloc: Box<dyn Allocator>,
+    pub cxl_alloc: Box<dyn Allocator>, // TODO this could be a vec?
+    pub accel_alloc: Box<dyn Allocator>, // TODO this could be a vec?
 }
 
 pub enum MemProviderType {
     OS,
     CXL,
     ACCEL,
+}
+impl MemProviderType {
+    pub fn to_flag(&self) -> Flags {
+        match self {
+            MemProviderType::OS => Flags::LOCATION_OS,
+            MemProviderType::CXL => Flags::LOCATION_CXL,
+            MemProviderType::ACCEL => Flags::LOCATION_ACCEL,
+        }
+    }
 }
 
 /// Represents a memory provider which will be mmap'd into this process address space.
@@ -71,6 +81,14 @@ pub struct MemProvider {
 }
 
 impl MemProvider {
+    pub fn os(size: usize) -> Self {
+        MemProvider {
+            kind: MemProviderType::OS,
+            file_descriptor: 0,
+            size,
+            mmap_flags: 0,
+        }
+    }
     pub fn cxl(fd: RawFd, size: usize) -> Self {
         MemProvider {
             kind: MemProviderType::CXL,
@@ -91,6 +109,7 @@ impl MemProvider {
 
 bitflags! {
     /// These values are not stable so dont store them! They are intended to be used directly.
+    #[derive(Clone,Copy,Debug)]
     pub struct Flags: u32 {
         // From Where to make the allocation
         const LOCATION_OS = 1;
@@ -105,15 +124,15 @@ bitflags! {
     }
 }
 
-/// Used to represent ownership of non local memory allocations.
-pub struct PeerID {
-    host: usize,
-    proc: usize,
-}
-
-impl PeerID {
-    pub fn this() -> Self {
-        PeerID { host: 0, proc: 0 }
+impl Flags {
+    pub fn to_mem_provieder_type(&self) -> MemProviderType {
+        if self.contains(Flags::LOCATION_CXL) {
+            MemProviderType::CXL
+        } else if self.contains(Flags::LOCATION_ACCEL) {
+            MemProviderType::ACCEL
+        } else {
+            MemProviderType::OS
+        }
     }
 }
 
@@ -124,7 +143,7 @@ impl MemoryManager {
 
         // LOCAL mem handling
         // Is there actually anythig we need to do?
-        let os_alloc = OsAlloc::create();
+        let os_alloc = mm_alloc_os::OSAlloc::create();
         let box_os_alloc = Box::new(os_alloc);
         let mut box_cxl_alloc: Box<dyn Allocator> = Box::new(os_alloc);
         let box_accel_alloc = Box::new(os_alloc);
@@ -158,8 +177,7 @@ impl MemoryManager {
                 }
                 MemProviderType::CXL => {
                     box_cxl_alloc =
-                        CXLLocalAlloc::create(ptr as *mut u8, p.size, true, os_alloc, None)
-                            .unwrap();
+                        CXLAlloc::create(ptr as *mut u8, p.size, true, os_alloc, None).unwrap();
                 }
                 MemProviderType::ACCEL => {
                     // TODO
@@ -180,29 +198,32 @@ impl MemoryManager {
         })
     }
 
+    /// ----------------------
+    /// Basic building blocks
+    /// ----------------------
+
+    /// Allocate memory
     /// Ownership: The calling process gets implicit ownership of the allocation
-    pub fn mm_malloc(&self, layout: Layout, flags: Flags) -> MemoryObject {
-        let mut mem_kind = MemProviderType::OS;
+    pub fn mm_malloc(&self, layout: Layout, flags: Flags) -> Result<MemoryObject> {
         let res = if flags.contains(Flags::LOCATION_CXL) {
-            mem_kind = MemProviderType::CXL;
-            self.cxl_alloc.allocate(layout).unwrap()
+            self.cxl_alloc.allocate(layout).unwrap() // TODO now unwrap
         } else if flags.contains(Flags::LOCATION_ACCEL) {
-            mem_kind = MemProviderType::ACCEL;
-            self.accel_alloc.allocate(layout).unwrap()
+            self.accel_alloc.allocate(layout).unwrap() // TODO now unwrap
         } else {
-            self.os_alloc.allocate(layout).unwrap()
+            self.os_alloc.allocate(layout).unwrap() // TODO now unwrap
         };
 
-        MemoryObject {
+        Ok(MemoryObject {
             addr: res,
             layout,
-            owner: PeerID::this(),
-            kind: mem_kind,
-        }
+            owner: PeerID::whoami(),
+            flags,
+        })
     }
 
+    /// Retruns the `obj` back to the allocator that was used to allocate this MemoryObject.
     pub fn mm_free(&self, obj: &MemoryObject) {
-        match obj.kind {
+        match obj.flags.to_mem_provieder_type() {
             MemProviderType::OS => {
                 unsafe { self.os_alloc.deallocate(obj.addr.cast(), obj.layout) };
             }
@@ -216,14 +237,72 @@ impl MemoryManager {
     }
 
     /// Copies the given memory range to the indicated target
-    pub fn mm_copy(&self, _source_obj: &MemoryObject, _destination_obj: &MemoryObject) {
+    pub fn mm_copy(&self, source_obj: &MemoryObject, destination_obj: &MemoryObject) -> Result<()> {
+        if !source_obj.owned_by_self() {
+            return Err(anyhow!("source must be owned"));
+        }
+        if !destination_obj.owned_by_self() {
+            return Err(anyhow!("destination must be owned"));
+        }
         // Depending on the destnation object we gotta choose a fitting write method
-        unimplemented!()
+        if source_obj.layout.size() <= destination_obj.layout.size() {
+            Err(anyhow!("source must fit into destination"))
+        } else {
+            // TODO alignment check?
+            //unsafe { memcpy(source_obj.addr.as_ptr() as *mut c_void, destination_obj.addr.as_ptr() as *mut c_void, source_obj.layout.size()) };
+            Ok(())
+        }
     }
 
     /// Sets the ownership of an allocation
     pub fn mm_set_owner(&self, obj: &mut MemoryObject, owner: PeerID) {
         obj.owner = owner;
-        obj.update();
+        obj.update_meta();
+    }
+
+    /// ----------------------
+    /// Combined building blocks
+    /// ----------------------
+
+    /// Moves the `source` MemoryObject to the `destination` memory type.
+    /// This will first check if enough
+    /// This will call `mm_free` on the source object.
+    /// Returns a new MemoryObject that owns the memory at the destination.
+    pub fn mm_move(
+        &self,
+        source: &MemoryObject,
+        destination_type: MemProviderType,
+    ) -> Result<MemoryObject> {
+        // Allocate memory
+        let destination_obj = match self.mm_malloc(source.layout, MemProviderType::to_flag(&destination_type)) {
+            Ok(e) => e,
+            Err(err) => return Err(err),
+        };
+        // Copy to destination
+        match self.mm_copy(source, &destination_obj) {
+            Ok(_) => {},
+            Err(err) => return Err(err),
+        };
+
+        // Free source
+        self.mm_free(source);
+
+        Ok(destination_obj)
+    }
+
+    pub fn mm_clone(&self, source: &MemoryObject) -> Result<MemoryObject> {
+        // malloc
+        let destination_obj = match self.mm_malloc(source.layout, source.flags) {
+            Ok(e) => e,
+            Err(err) => return Err(err),
+        };
+
+        // copy
+        match self.mm_copy(source, &destination_obj) {
+            Ok(_) => {},
+            Err(err) => return Err(err),
+        };
+
+        Ok(destination_obj)
     }
 }

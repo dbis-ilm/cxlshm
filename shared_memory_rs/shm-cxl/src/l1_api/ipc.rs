@@ -1,5 +1,5 @@
 use crate::l1_api::memory_management::MemoryObject;
-use crate::l1_api::memory_management::PeerID;
+use crate::l1_api::ownership::PeerID;
 
 // TODO
 // This could be implemented using rusts async/await stuff?
