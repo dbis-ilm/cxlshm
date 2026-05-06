@@ -70,7 +70,7 @@ impl<'a> CXLAlloc<'a> {
         let lower = unsafe {
             std::slice::from_raw_parts_mut(
                 os_alloc
-                    .allocate(Layout::from_size_align(m.lower, 64).unwrap())
+                    .allocate(Layout::from_size_align(m.lower, 4096).unwrap())
                     .unwrap()
                     .as_ptr() as *mut u8,
                 m.lower,
@@ -79,7 +79,7 @@ impl<'a> CXLAlloc<'a> {
         let local = unsafe {
             std::slice::from_raw_parts_mut(
                 os_alloc
-                    .allocate(Layout::from_size_align(m.local, 64).unwrap())
+                    .allocate(Layout::from_size_align(m.local, 4096).unwrap())
                     .unwrap()
                     .as_ptr() as *mut u8,
                 m.lower,
@@ -127,5 +127,32 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
     unsafe fn deallocate(&self, ptr: std::ptr::NonNull<u8>, layout: Layout) {
         // Mark memory allocation as free?
         unimplemented!()
+    }
+}
+
+//##########################
+//  Tests
+//#########################
+
+#[cfg(test)]
+mod tests {
+    use log::info;
+    use allocator_api2::alloc::{Allocator,Layout};
+
+    #[test]
+    fn base() {
+        env_logger::init();
+
+        let (dev, size) = crate::utils::open_test_cxl_dev();
+        info!("crate::utils::open_test_cxl_dev");
+
+        let os_alloc = crate::l1_api::mm_alloc_os::OSAlloc::create();
+        let cxl_alloc = crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc::create(dev, size, true, os_alloc, None).unwrap();
+        info!("CXLAlloc::create");
+
+        let alloc_res = cxl_alloc.allocate(Layout::from_size_align(8, 1).unwrap()).unwrap();
+        println!("this worked");
+
+        //cxl_alloc.alloc.get(None, request(0, 0)).unwrap();
     }
 }

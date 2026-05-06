@@ -35,7 +35,7 @@ impl MemoryObject {
             MemProviderType::CXL => {
                 // Maybe we should read once again?
                 // Maybe we should check he ownership?
-                cxl_write!((meta, 8, self.owner.host), (meta, 16, self.owner.proc));
+                cxl_write!((meta, 1, self.owner.host), (meta, 2, self.owner.proc));
             }
             MemProviderType::ACCEL => {}
         }

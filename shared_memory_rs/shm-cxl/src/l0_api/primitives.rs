@@ -5,9 +5,18 @@
 ///
 /// Once a cacheline is loaded even when just the first byte was accessed the whole line should be present in the cache.
 /// So its safe to access any byte when any load has fetched only parts of the line.
-#[repr(align(64))]
+#[repr(C, align(64))]
 pub struct Cacheline {
     pub d: [u64; 8],
+}
+
+pub fn print_cl_hex(c: *mut Cacheline){
+    print!("{c:p}: ");
+    let v = unsafe {c.as_ref().unwrap()};
+    for i in 0..8 {
+        print!("{:#010x} ", v.d[i]);
+    }
+    println!("");
 }
 
 /// Primitives to read and write CXL shared memory.
@@ -56,6 +65,7 @@ macro_rules! cxl_write {
     ( $( $item:tt ),* ) => {
         unsafe {
             $( cxl_write!(@item $item); )*
+            #[cfg(target_arch = "x86_64")]
             std::arch::asm!("mfence", options(nostack, preserves_flags));
         }
     };
@@ -65,6 +75,7 @@ macro_rules! cxl_write {
         $(
             (*$ptr).d[$i] = $val as u64;
         )*
+        #[cfg(target_arch = "x86_64")]
         std::arch::asm!(
             "clflushopt [{addr}]",
             addr = in(reg) $ptr,

@@ -7,6 +7,19 @@ use std::os::fd::IntoRawFd;
 use std::path::Path;
 use std::time::SystemTime;
 
+pub fn open_test_cxl_dev() -> (*mut u8, usize) {
+    let dev = "/dev/dax0.0";
+    let size = 4 * 1024 * 1024;
+    let region = match open_cxl_dev(dev, size) {
+        Ok(v) => v,
+        Err(e) => panic!("ShmRegion::open failed with {e}"),
+    };
+
+    let base = region.region_start_addr();
+
+    (base, size)
+}
+
 ///Open the given path and mmap it as MAP_SHARED.
 /// Size must be multiple of 2MB in most circumstances.
 pub fn open_cxl_dev(

@@ -54,7 +54,7 @@ impl<'a> PersistantDataStructs<'a> {
         // TODO init locks
 
         let cl_alloc_tree = unsafe { cl_locks.add(3) };
-        let alloc_tree = unsafe { std::slice::from_raw_parts_mut(cl_alloc_tree as *mut u8, 1024) }; // TODO use actual tree size
+        let alloc_tree = unsafe { std::slice::from_raw_parts_mut(cl_alloc_tree as *mut u8, 4096) };
         // TODO init trees
 
         let cl_alloc_free_lists = unsafe { cl_alloc_tree.add(alloc_tree.len()) };
@@ -68,6 +68,8 @@ impl<'a> PersistantDataStructs<'a> {
 
         let free_space_start = (cl_ipc_base as usize + 1024).next_multiple_of(2 << 20) as *mut u8;
         //let align_offset = unsafe { cl_ipc_base.add(1024).add(cl_ipc_base.add(1024).align_offset(2 << 20)) };
+
+        // TODO add a sanity check here
 
         PersistantDataStructs {
             header,
@@ -88,7 +90,7 @@ impl<'a> PersistantDataStructs<'a> {
 
 /// Header to describe persistent allocation state stored within CXL shared memory.
 /// Using this struct will yield a copy which represents the state during intial read.
-#[repr(align(64))]
+#[repr(C, align(64))]
 #[derive(Debug)]
 struct Header {
     /// A magic number used to check if the persistent memory contains the allocator state
@@ -106,13 +108,13 @@ impl Header {
     const MAGIC: usize = 0x_dead_beef;
 
     pub fn is_valid(&self) -> bool {
+        println!("{:#x?}", self);
         self.magic == Header::MAGIC
     }
 
     /// addr must be the base addr where CXL shared memory is mapped into this process address space.
     /// `force_rest` clears all persistent data strucutres.
-    pub fn load(addr: *mut Cacheline, force_rest: bool) -> Header {
-        let addr_as_cl = addr as *mut Cacheline;
+    pub fn load(addr_as_cl: *mut Cacheline, force_rest: bool) -> Header {
 
         // TODO this needs to be way more sophisitcated!
         // When we read the line and determine it to be invalid we gotta make sure that its still that before we write?
@@ -122,7 +124,18 @@ impl Header {
         if force_rest {
             // Reset shared state to known inital state
             // TODO add SystemTime and init_param_size
-            cxl_write!( (addr_as_cl => [(0, 0xde),(1, 0xad),(2, 0xbe),(3, 0xef)]) );
+            cxl_write!(
+                (addr_as_cl => [
+                    (0, Header::MAGIC),
+                    (1, 1),
+                    (2, 2),
+                    (3, 3),
+                    (4, 4),
+                    (5, 5),
+                    (6, 6),
+                    (7, 7)
+                ])
+            );
         }
 
         // Cache bypassing read directly from CXL memory
@@ -130,8 +143,8 @@ impl Header {
         let res = unsafe { transmute::<Cacheline, Header>(cl) };
 
         match res.is_valid() {
+            false => panic!("CXL Header::load: Failed validity check"),
             true => res,
-            false => panic!("Failed validity check"), // TODO return as err instead?
         }
     }
 
