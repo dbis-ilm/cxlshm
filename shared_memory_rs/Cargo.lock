@@ -1956,6 +1956,7 @@ checksum = "92daf443525c4cce67b150400bc2316076100ce0b3686209eb8cf3c31612e6f0"
 [[package]]
 name = "llfree"
 version = "0.2.0"
+source = "git+https://codeberg.org/Laur1n/cxl-llfree-rs.git#3ea7fde03c0e9e9e730e1c704ddd09c38375a249"
 dependencies = [
  "bitfield-struct",
  "log",
