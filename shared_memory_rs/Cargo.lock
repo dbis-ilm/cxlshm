@@ -2518,15 +2518,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "shm_tools"
-version = "0.1.0"
-dependencies = [
- "libc",
- "shm_cxl",
- "thiserror",
-]
-
-[[package]]
 name = "simd-adler32"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
