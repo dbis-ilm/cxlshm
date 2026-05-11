@@ -2,36 +2,42 @@ use crate::header::AllocatorHeader;
 use crate::l0_api::primitives::Cacheline;
 use crate::l0_api::primitives::cxl_read_cacheline;
 use crate::{ShmError, cxl_write};
+use std::fs::File;
 use std::fs::OpenOptions;
 use std::os::fd::IntoRawFd;
 use std::path::Path;
 use std::time::SystemTime;
+use std::io;
 
-pub fn open_test_cxl_dev() -> (*mut u8, usize) {
-    let dev = "/dev/dax0.0";
-    let size = 4 * 1024 * 1024;
-    let region = match open_cxl_dev(dev, size) {
+pub const DEFAULT_DEVDAX_PATH: &str  = "/dev/dax0.0";
+pub const DEFAULT_DEVDAX_MEM_SIZE: usize = 1 << 30;
+
+pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
+    // open
+    let fd = open_cxl_daxdev(DEFAULT_DEVDAX_PATH).unwrap();
+
+    // mmap
+    let region = match mmap_cxl_dev(fd, DEFAULT_DEVDAX_MEM_SIZE) {
         Ok(v) => v,
         Err(e) => panic!("ShmRegion::open failed with {e}"),
     };
 
-    let base = region.region_start_addr();
+    region
+}
 
-    (base, size)
+pub fn open_cxl_daxdev(path: impl AsRef<Path>) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.as_ref())
 }
 
 ///Open the given path and mmap it as MAP_SHARED.
 /// Size must be multiple of 2MB in most circumstances.
-pub fn open_cxl_dev(
-    path: impl AsRef<Path>,
+pub fn mmap_cxl_dev(
+    fd: File,
     len: usize,
-) -> Result<CXLRegion, Box<dyn std::error::Error>> {
-    // IDEA we could also give the option to use shm_open on macos?
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path.as_ref())?;
-    //
+) -> Result<(*mut Cacheline, usize), Box<dyn std::error::Error>> {
     if len < AllocatorHeader::MIN_SIZE {
         return Err(
             ShmError::GenericError(format!("{len} < {:}", AllocatorHeader::MIN_SIZE)).into(),
@@ -44,7 +50,7 @@ pub fn open_cxl_dev(
             len,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_SHARED,
-            file.into_raw_fd(),
+            fd.into_raw_fd(),
             0,
         )
     };
@@ -53,39 +59,11 @@ pub fn open_cxl_dev(
         return Err(ShmError::GenericError(std::io::Error::last_os_error().to_string()).into());
     }
 
-    Ok(CXLRegion {
-        base_addr: ptr as *mut Cacheline,
-        len,
-    })
-}
-
-#[derive(Debug)]
-pub struct CXLRegion {
-    base_addr: *mut Cacheline,
-    len: usize,
-}
-/// Pointers within CXLRegions are created via calls to mmap so it should be safe to send them across threads.
-unsafe impl Send for CXLRegion {}
-unsafe impl Sync for CXLRegion {}
-
-impl CXLRegion {
-    pub fn new(base_addr: *mut Cacheline, len: usize) -> Self {
-        CXLRegion { base_addr, len }
-    }
-
-    ///
-    pub fn region_size(&self) -> usize {
-        self.len
-    }
-
-    ///
-    pub fn region_start_addr(&self) -> *mut u8 {
-        self.base_addr as *mut u8
-    }
+    Ok((ptr as *mut Cacheline, len))
 }
 
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
-pub fn two_host_sync(p: &CXLRegion) -> usize {
+pub fn two_host_sync(base_addr: *mut Cacheline) -> usize {
     let mut who_am_i: usize = 0; // global for ease of use
     let mut s = now_nsec(); // used as random starting point
     s += who_am_i as u128 * 1000;
@@ -95,9 +73,9 @@ pub fn two_host_sync(p: &CXLRegion) -> usize {
     print!("Waiting for sync... (Token {s})\n");
 
     // We need three cachelines
-    let mem_cl0 = p.base_addr;
-    let mem_cl1 = unsafe { p.base_addr.offset(1) };
-    let mem_cl2 = unsafe { p.base_addr.offset(2) };
+    let mem_cl0 = base_addr;
+    let mem_cl1 = unsafe { base_addr.offset(1) };
+    let mem_cl2 = unsafe { base_addr.offset(2) };
 
     cxl_write!((mem_cl1, 0), (mem_cl2, 0), (mem_cl0, s as u64));
 

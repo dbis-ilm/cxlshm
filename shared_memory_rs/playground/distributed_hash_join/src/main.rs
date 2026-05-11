@@ -1,8 +1,10 @@
-use std::env;
 use hashbrown::HashMap;
-use shm_cxl::l1_api::{ipc::ipc_send, memory_management::{MemProvider, MemoryManager}};
+use shm_cxl::l1_api::{
+    ipc::ipc_send,
+    memory_management::{MemProvider, MemoryManager},
+};
+use std::env;
 use std::panic;
-
 
 // Host A
 // shm Init
@@ -38,6 +40,31 @@ fn proc_b() {
         Err(err) => panic!("{:?}", err),
         Ok(e) => e,
     };
+    // read input table
+    // await IPC
+    // do probing
+    // put result into CXL
+    // send IPC to Host A
+}
+
+// Host C
+// shm init
+// FPGA init
+// read results from B
+// decompress strings using FPGA
+// put back into CXL and signal Host
+fn proc_c() {
+    // Setup
+    let res = match MemoryManager::mm_init(vec![MemProvider::os(1000)]) {
+        Err(err) => panic!("{:?}", err),
+        Ok(e) => e,
+    };
+
+    // init FPGA with dict for string decompression
+    // await IPC
+    // use CXL memory as source and decompress strings
+    // put back to CXL
+    // send IPC to Host A
 }
 
 fn main() {
@@ -47,8 +74,9 @@ fn main() {
         match param {
             "a" => proc_a(),
             "b" => proc_b(),
-            _ => panic!("Invalid param")
+            "c" => proc_c(),
+            _ => panic!("Invalid param"),
         }
     }
-    panic!("Requires either 'a' or 'b'.");
+    panic!("Requires either 'a', 'b' or 'c'.");
 }

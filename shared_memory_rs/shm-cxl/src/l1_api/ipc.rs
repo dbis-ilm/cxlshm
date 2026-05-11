@@ -9,5 +9,4 @@ use crate::l1_api::ownership::PeerID;
 pub fn ipc_send(target: PeerID, payload: Option<MemoryObject>) {}
 
 /// Wait until a ping message from any host is recieved
-pub fn ipc_await(target: PeerID)  {
-}
+pub fn ipc_await(target: PeerID) {}

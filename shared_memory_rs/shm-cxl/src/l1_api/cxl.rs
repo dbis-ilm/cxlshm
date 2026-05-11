@@ -84,8 +84,6 @@ impl<'a> PersistantDataStructs<'a> {
             free_space_start,
         }
     }
-
-
 }
 
 /// Header to describe persistent allocation state stored within CXL shared memory.
@@ -115,7 +113,6 @@ impl Header {
     /// addr must be the base addr where CXL shared memory is mapped into this process address space.
     /// `force_rest` clears all persistent data strucutres.
     pub fn load(addr_as_cl: *mut Cacheline, force_rest: bool) -> Header {
-
         // TODO this needs to be way more sophisitcated!
         // When we read the line and determine it to be invalid we gotta make sure that its still that before we write?
         // Or we write and put something random in there, then read again -> still the same random thing then we can be

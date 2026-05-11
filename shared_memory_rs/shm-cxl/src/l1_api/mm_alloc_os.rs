@@ -5,7 +5,6 @@ use allocator_api2::alloc::Allocator;
 #[global_allocator]
 static A: System = System;
 
-
 #[derive(Clone, Copy)]
 pub struct OSAlloc {
     a: System,
@@ -27,5 +26,49 @@ unsafe impl Allocator for OSAlloc {
 
     unsafe fn deallocate(&self, ptr: std::ptr::NonNull<u8>, layout: std::alloc::Layout) {
         unsafe { self.a.deallocate(ptr, layout) };
+    }
+}
+
+//##########################
+//  Tests
+//#########################
+
+#[cfg(test)]
+mod tests {
+    use crate::l1_api::memory_management::{Flags, MemProvider, MemoryManager};
+    use allocator_api2::alloc::{Allocator, Layout};
+    use log::{debug, info};
+
+    /// Tests the base functions of the OSAlloc.
+    #[test]
+    fn base() {
+        env_logger::init();
+
+        let os_alloc = crate::l1_api::mm_alloc_os::OSAlloc::create();
+        info!("> OSAlloc::create");
+
+        let alloc_res = os_alloc
+            .allocate(Layout::from_size_align(8, 1).unwrap())
+            .unwrap();
+        info!("> os_alloc.allocate");
+    }
+
+    /// Tests the API integration of the OSAlloc.
+    #[test]
+    fn api() {
+        env_logger::init();
+
+        let mem_prov = vec![MemProvider::os(1024)];
+        let mm = MemoryManager::mm_init(mem_prov).unwrap();
+        info!("> MemoryManager::mm_init");
+
+        let mem_obj = mm
+            .mm_malloc(Layout::from_size_align(8, 1).unwrap(), Flags::LOCATION_OS)
+            .unwrap();
+        info!("> os_alloc.mm_malloc");
+
+        debug!("{:?}", mem_obj);
+
+        assert!(mem_obj.owned_by_self());
     }
 }

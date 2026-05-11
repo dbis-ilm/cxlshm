@@ -3,27 +3,20 @@ use shm_cxl::{
     cxl_write,
     l0_api::mutex::PetersonLock,
     l0_api::primitives::{Cacheline, cxl_read_cacheline},
-    utils::{now_nsec, open_cxl_dev, two_host_sync},
+    utils::{open_test_cxl_dev, now_nsec, two_host_sync},
 };
 use std::{thread, time};
 
 fn main() {
-    let dev = "/dev/dax0.0";
-    let size = 4 * 1024 * 1024;
-    let region = match open_cxl_dev(dev, size) {
-        Ok(v) => v,
-        Err(e) => panic!("ShmRegion::open failed with {e}"),
-    };
+    let cxl_mem = open_test_cxl_dev();
 
-    let base = region.region_start_addr();
-
-    let mem = unsafe { (base as *mut Cacheline).offset(64) };
+    let mem = unsafe { (cxl_mem.0 as *mut Cacheline).offset(64) };
     cxl_write!((mem, 0));
 
     // Acts as a barrier until both participants have agreed on their IDs
-    let id = two_host_sync(&region);
+    let id = two_host_sync(mem);
 
-    let mut l = PetersonLock::init(base as *mut Cacheline, id).unwrap();
+    let mut l = PetersonLock::init(cxl_mem.0 as *mut Cacheline, id).unwrap();
 
     let n: usize = 100;
     let mut steps = vec![0; n / 2];

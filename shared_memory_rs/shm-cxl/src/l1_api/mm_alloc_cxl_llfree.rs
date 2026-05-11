@@ -3,9 +3,7 @@ use crate::l0_api::primitives::Cacheline;
 use crate::l1_api::cxl::PersistantDataStructs;
 use allocator_api2::alloc::Allocator;
 use allocator_api2::alloc::Layout;
-use llfree::{
-    Alloc, Init, MetaData, Result, Tiering
-};
+use llfree::{Alloc, Init, MetaData, Result, Tiering};
 use llfree::{LLFree, TreesLock};
 
 // ------------------
@@ -15,8 +13,8 @@ use llfree::{LLFree, TreesLock};
 /// Based on the NvmAlloc which is a Persistent memory allocator, that is able to recover its state from the memory it manages.
 /// Adapted to work on CXL shared memory.
 pub struct CXLAlloc<'a> {
-     alloc: LLFree<'a>,
-     lock: Box<dyn TreesLock>,
+    alloc: LLFree<'a>,
+    lock: Box<dyn TreesLock>,
 }
 
 impl<'a> CXLAlloc<'a> {
@@ -136,8 +134,12 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
 
 #[cfg(test)]
 mod tests {
-    use log::info;
-    use allocator_api2::alloc::{Allocator,Layout};
+    use std::os::fd::IntoRawFd;
+
+use crate::utils::{DEFAULT_DEVDAX_PATH,DEFAULT_DEVDAX_MEM_SIZE,open_cxl_daxdev};
+    use crate::l1_api::memory_management::{Flags, MemProvider, MemoryManager};
+    use allocator_api2::alloc::{Allocator, Layout};
+    use log::{debug, info};
 
     #[test]
     fn base() {
@@ -147,12 +149,37 @@ mod tests {
         info!("crate::utils::open_test_cxl_dev");
 
         let os_alloc = crate::l1_api::mm_alloc_os::OSAlloc::create();
-        let cxl_alloc = crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc::create(dev, size, true, os_alloc, None).unwrap();
+        let cxl_alloc =
+            crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc::create(dev as *mut u8, size, true, os_alloc, None)
+                .unwrap();
         info!("CXLAlloc::create");
 
-        let alloc_res = cxl_alloc.allocate(Layout::from_size_align(8, 1).unwrap()).unwrap();
-        println!("this worked");
+        let alloc_res = cxl_alloc
+            .allocate(Layout::from_size_align(8, 1).unwrap())
+            .unwrap();
+        info!("cxl_alloc.allocate");
 
         //cxl_alloc.alloc.get(None, request(0, 0)).unwrap();
+    }
+
+    /// Tests the API integration of the OSAlloc.
+    #[test]
+    fn api() {
+        env_logger::init();
+
+        let fd = open_cxl_daxdev(DEFAULT_DEVDAX_PATH).unwrap();
+
+        let mem_prov = vec![MemProvider::cxl(fd.into_raw_fd(), DEFAULT_DEVDAX_MEM_SIZE)];
+        let mm = MemoryManager::mm_init(mem_prov).unwrap();
+        info!("> MemoryManager::mm_init");
+
+        let mem_obj = mm
+            .mm_malloc(Layout::from_size_align(8, 1).unwrap(), Flags::LOCATION_OS)
+            .unwrap();
+        info!("> os_alloc.mm_malloc");
+
+        debug!("{:?}", mem_obj);
+
+        assert!(mem_obj.owned_by_self());
     }
 }

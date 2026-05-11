@@ -15,6 +15,7 @@ use std::ptr::NonNull;
 /// The Cacheline immediatly preceeding the returned address contains metadata about this object.
 ///
 /// In case this points to CXL memory the cacheline pointed to by addr contains a global view of the metadata
+#[derive(Debug)]
 pub struct MemoryObject {
     // Location from the perspective of the current process. Never store this raw pointer anywhere!
     addr: NonNull<[u8]>,
@@ -25,10 +26,16 @@ pub struct MemoryObject {
 }
 
 impl MemoryObject {
+    /// Checks wether `self` is not an operating system allocation
+    pub fn is_local(&self) -> bool {
+        return !self.flags.contains(Flags::LOCATION_OS);
+    }
+
+    /// Allows changing metadata of `self`
     pub fn update_meta(&self) {
         // Persist changes to metadata
         let meta = self.addr.as_ptr() as *mut Cacheline;
-        match self.flags.to_mem_provieder_type() {
+        match self.flags.to_mem_provider_type() {
             MemProviderType::OS => {
                 // Nothing needs to be done
             }
@@ -41,6 +48,19 @@ impl MemoryObject {
         }
     }
 
+    /// Required when accessing data of object
+    pub fn check_read_allowed(&self) -> bool {
+        // Base case -> if we own we can do anything
+        return self.owned_by_self();
+    }
+
+    /// Required when altering object in any way
+    pub fn check_write_allowed(&self) -> bool {
+        // Base case -> if we own we can do anything
+        return self.owned_by_self();
+    }
+
+    /// Checks if `self`has the same owner as the calling process from the perspective of this library
     pub fn owned_by_self(&self) -> bool {
         self.owner.eq(&PeerID::whoami())
     }
@@ -81,6 +101,7 @@ pub struct MemProvider {
 }
 
 impl MemProvider {
+    /// The default OS Allocator
     pub fn os(size: usize) -> Self {
         MemProvider {
             kind: MemProviderType::OS,
@@ -89,6 +110,7 @@ impl MemProvider {
             mmap_flags: 0,
         }
     }
+    /// A CXL shared memory allocator
     pub fn cxl(fd: RawFd, size: usize) -> Self {
         MemProvider {
             kind: MemProviderType::CXL,
@@ -97,6 +119,7 @@ impl MemProvider {
             mmap_flags: 0,
         }
     }
+    /// An allocator for a local Accelerator target
     pub fn accel(fd: RawFd, size: usize) -> Self {
         MemProvider {
             kind: MemProviderType::ACCEL,
@@ -125,7 +148,7 @@ bitflags! {
 }
 
 impl Flags {
-    pub fn to_mem_provieder_type(&self) -> MemProviderType {
+    pub fn to_mem_provider_type(&self) -> MemProviderType {
         if self.contains(Flags::LOCATION_CXL) {
             MemProviderType::CXL
         } else if self.contains(Flags::LOCATION_ACCEL) {
@@ -137,10 +160,8 @@ impl Flags {
 }
 
 impl MemoryManager {
-    /// Entrypoint of this library.
+    /// Main entrypoint of this library.
     pub fn mm_init(provider: Vec<MemProvider>) -> Result<Self> {
-        // TODO this should create a MemoryManager
-
         // LOCAL mem handling
         // Is there actually anythig we need to do?
         let os_alloc = mm_alloc_os::OSAlloc::create();
@@ -151,45 +172,45 @@ impl MemoryManager {
         let mut result = vec![];
 
         for p in provider {
-            if p.size < 2097152 {
-                return Err(anyhow!(format!("{} < {}", p.size, 2097152)));
-            }
-
-            let mapping_flags = libc::MAP_SHARED | p.mmap_flags;
-
-            let ptr = unsafe {
-                libc::mmap(
-                    std::ptr::null_mut(),
-                    p.size,
-                    libc::PROT_READ | libc::PROT_WRITE,
-                    mapping_flags,
-                    p.file_descriptor,
-                    0,
-                )
-            };
-            if ptr == libc::MAP_FAILED {
-                return Err(anyhow!(std::io::Error::last_os_error()));
-            }
-
             match p.kind {
-                MemProviderType::OS => {
-                    // TODO
-                }
                 MemProviderType::CXL => {
+                    // CXL devdax requires mappings of n * 2097152 with n > 0
+                    if p.size < 2097152 {
+                        return Err(anyhow!(format!("{} < {}", p.size, 2097152)));
+                    }
+                    // Ensure presence of MAP_SHARED
+                    let mapping_flags = libc::MAP_SHARED | p.mmap_flags;
+                    let ptr = unsafe {
+                        libc::mmap(
+                            std::ptr::null_mut(),
+                            p.size,
+                            libc::PROT_READ | libc::PROT_WRITE,
+                            mapping_flags,
+                            p.file_descriptor,
+                            0,
+                        )
+                    };
+                    if ptr == libc::MAP_FAILED {
+                        return Err(anyhow!(std::io::Error::last_os_error()));
+                    }
+
+                    // Now init the CXL shared memory allocator
                     box_cxl_alloc =
-                        CXLAlloc::create(ptr as *mut u8, p.size, true, os_alloc, None).unwrap();
+                        match CXLAlloc::create(ptr as *mut u8, p.size, true, os_alloc, None) {
+                            Ok(v) => v,
+                            Err(e) => return Err(anyhow!("{:?}", e)),
+                        };
+
+                    result.push(ptr as *mut u8);
                 }
                 MemProviderType::ACCEL => {
                     // TODO
                 }
+                MemProviderType::OS => {
+                    // Do we need this at all?
+                }
             }
-
-            result.push(ptr as *mut u8);
         }
-        // CXL shared mem handling
-        // DAX? -> mmap CXL
-        // let mut zone = mmap::Mapping::anon(0x1000_0000_0000, FRAMES, false, false).unwrap();
-        //CXLSharedAlloc(zone)
 
         Ok(Self {
             os_alloc: box_os_alloc,
@@ -222,8 +243,12 @@ impl MemoryManager {
     }
 
     /// Retruns the `obj` back to the allocator that was used to allocate this MemoryObject.
-    pub fn mm_free(&self, obj: &MemoryObject) {
-        match obj.flags.to_mem_provieder_type() {
+    pub fn mm_free(&self, obj: &MemoryObject) -> Result<()> {
+        if !obj.check_write_allowed() {
+            return Err(anyhow!("must be allowed to write target obj"));
+        }
+
+        match obj.flags.to_mem_provider_type() {
             MemProviderType::OS => {
                 unsafe { self.os_alloc.deallocate(obj.addr.cast(), obj.layout) };
             }
@@ -234,19 +259,31 @@ impl MemoryManager {
                 unsafe { self.accel_alloc.deallocate(obj.addr.cast(), obj.layout) };
             }
         }
+
+        Ok(())
     }
 
-    /// Copies the given memory range to the indicated target
+    /// Copies the given memory range to the indicated destination object
+    /// m = size of source
+    /// n = size of destionation
+    /// Requires m <=n. If n < M only n bytes we be changed.
+    ///
+    /// Ownership:
+    ///     Requires that we are allowed to read from source and write to destination
     pub fn mm_copy(&self, source_obj: &MemoryObject, destination_obj: &MemoryObject) -> Result<()> {
-        if !source_obj.owned_by_self() {
-            return Err(anyhow!("source must be owned"));
+        if !source_obj.check_read_allowed() {
+            return Err(anyhow!("must be allowed to read from source"));
         }
-        if !destination_obj.owned_by_self() {
-            return Err(anyhow!("destination must be owned"));
+        if !destination_obj.check_write_allowed() {
+            return Err(anyhow!("must be allowed to write to destination"));
         }
         // Depending on the destnation object we gotta choose a fitting write method
         if source_obj.layout.size() <= destination_obj.layout.size() {
-            Err(anyhow!("source must fit into destination"))
+            Err(anyhow!(
+                "{:?} > {:?} source must fit into destination",
+                source_obj.layout.size(),
+                destination_obj.layout.size()
+            ))
         } else {
             // TODO alignment check?
             //unsafe { memcpy(source_obj.addr.as_ptr() as *mut c_void, destination_obj.addr.as_ptr() as *mut c_void, source_obj.layout.size()) };
@@ -254,10 +291,19 @@ impl MemoryManager {
         }
     }
 
-    /// Sets the ownership of an allocation
-    pub fn mm_set_owner(&self, obj: &mut MemoryObject, owner: PeerID) {
+    /// Sets the ownership of the target MemoryObject
+    pub fn mm_set_owner(&self, obj: &mut MemoryObject, owner: PeerID) -> Result<()> {
+        if !obj.check_write_allowed() {
+            return Err(anyhow!("must be allowed to write to destination"));
+        }
+
         obj.owner = owner;
-        obj.update_meta();
+        // In case this MemoryObject is shared we need to flush changes explicitly
+        if !obj.is_local() {
+            obj.update_meta();
+        }
+
+        Ok(())
     }
 
     /// ----------------------
@@ -273,19 +319,24 @@ impl MemoryManager {
         source: &MemoryObject,
         destination_type: MemProviderType,
     ) -> Result<MemoryObject> {
+        if !source.check_write_allowed() {
+            return Err(anyhow!("must be allowed to write to destination"));
+        }
+
         // Allocate memory
-        let destination_obj = match self.mm_malloc(source.layout, MemProviderType::to_flag(&destination_type)) {
-            Ok(e) => e,
-            Err(err) => return Err(err),
-        };
+        let destination_obj =
+            match self.mm_malloc(source.layout, MemProviderType::to_flag(&destination_type)) {
+                Ok(e) => e,
+                Err(err) => return Err(err),
+            };
         // Copy to destination
         match self.mm_copy(source, &destination_obj) {
-            Ok(_) => {},
+            Ok(_) => {}
             Err(err) => return Err(err),
         };
 
         // Free source
-        self.mm_free(source);
+        self.mm_free(source)?;
 
         Ok(destination_obj)
     }
@@ -299,7 +350,7 @@ impl MemoryManager {
 
         // copy
         match self.mm_copy(source, &destination_obj) {
-            Ok(_) => {},
+            Ok(_) => {}
             Err(err) => return Err(err),
         };
 

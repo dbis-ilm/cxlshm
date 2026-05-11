@@ -5,7 +5,7 @@ use shm_cxl::{
     cxl_write,
     l0_api::mutex::{CXLMutex, PetersonLock},
     l0_api::primitives::{Cacheline, cxl_read_cacheline},
-    utils::{CXLRegion, open_cxl_dev, two_host_sync},
+    utils::{open_test_cxl_dev, two_host_sync},
 };
 
 // ────────────────────────────────────────────────────────────────────
@@ -22,16 +22,13 @@ pub struct Index {
 impl Index {
     pub fn init(path: impl AsRef<Path>, len: usize) -> Self {
         // Try to connec to a shared index
-        match open_cxl_dev(path, len) {
-            Err(e) => panic!("open_cxl_dev failed with {e}"),
-            Ok(r) => {
-                let id = two_host_sync(&r);
+        let cxl_mem = open_test_cxl_dev();
 
-                Index {
-                    cxl: CXLSharedMemoryDataStruct::init(&r, id),
-                    entries: HashMap::new(),
-                }
-            }
+        let id = two_host_sync(cxl_mem.0);
+
+        Index {
+            cxl: CXLSharedMemoryDataStruct::init(cxl_mem.0, id),
+            entries: HashMap::new(),
         }
     }
 
@@ -62,9 +59,9 @@ pub struct CXLSharedMemoryDataStruct {
 }
 
 impl CXLSharedMemoryDataStruct {
-    pub fn init(r: &CXLRegion, id: usize) -> Self {
+    pub fn init(base: *mut Cacheline, id: usize) -> Self {
         // First three cachelines are used by the lock
-        let lock_ptr = r.region_start_addr() as *mut Cacheline;
+        let lock_ptr = base;
         let l = PetersonLock::init(lock_ptr, id).unwrap();
 
         // Rest is free to grab by the flat HashMap

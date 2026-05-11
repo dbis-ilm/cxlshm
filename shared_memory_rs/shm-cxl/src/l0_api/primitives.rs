@@ -10,9 +10,9 @@ pub struct Cacheline {
     pub d: [u64; 8],
 }
 
-pub fn print_cl_hex(c: *mut Cacheline){
+pub fn print_cl_hex(c: *mut Cacheline) {
     print!("{c:p}: ");
-    let v = unsafe {c.as_ref().unwrap()};
+    let v = unsafe { c.as_ref().unwrap() };
     for i in 0..8 {
         print!("{:#010x} ", v.d[i]);
     }
