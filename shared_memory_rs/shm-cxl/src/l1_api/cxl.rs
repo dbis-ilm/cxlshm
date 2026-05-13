@@ -64,9 +64,9 @@ impl<'a> PersistantDataStructs<'a> {
         //
 
         let cl_ipc_base = unsafe { cl_alloc_free_lists.add(alloc_free_lists.len()) };
-        let ipc_base = unsafe { std::slice::from_raw_parts_mut(cl_ipc_base as *mut u8, 1024) };
+        let ipc_base = unsafe { std::slice::from_raw_parts_mut(cl_ipc_base as *mut u8, 8192) };
 
-        let free_space_start = (cl_ipc_base as usize + 1024).next_multiple_of(2 << 20) as *mut u8;
+        let free_space_start = (cl_ipc_base as usize + 8192).next_multiple_of(2 << 20) as *mut u8;
         //let align_offset = unsafe { cl_ipc_base.add(1024).add(cl_ipc_base.add(1024).align_offset(2 << 20)) };
 
         // TODO add a sanity check here
@@ -83,6 +83,21 @@ impl<'a> PersistantDataStructs<'a> {
             ipc_base,
             free_space_start,
         }
+    }
+
+    /// Pointer to the start of the IPC region (cacheline-aligned).
+    pub fn ipc_base_ptr(&self) -> *mut u8 {
+        self.cl_ipc_base as *mut u8
+    }
+
+    /// Total bytes available in the IPC region.
+    pub fn ipc_base_len(&self) -> usize {
+        self.ipc_base.len()
+    }
+
+    /// Pointer to the start of the IPC region as cacheline pointer.
+    pub fn ipc_base_cl(&self) -> *mut Cacheline {
+        self.cl_ipc_base
     }
 }
 
