@@ -49,9 +49,7 @@ fn proc_b() {
 
 // Host C
 // shm init
-// FPGA init
 // read results from B
-// decompress strings using FPGA
 // put back into CXL and signal Host
 fn proc_c() {
     // Setup
@@ -60,7 +58,6 @@ fn proc_c() {
         Ok(e) => e,
     };
 
-    // init FPGA with dict for string decompression
     // await IPC
     // use CXL memory as source and decompress strings
     // put back to CXL
@@ -79,4 +76,7 @@ fn main() {
         }
     }
     panic!("Requires either 'a', 'b' or 'c'.");
+
+    // DataFusion
+    // TPC-H Q3 9 10 17 ?
 }

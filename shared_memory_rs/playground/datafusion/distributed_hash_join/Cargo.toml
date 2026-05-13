@@ -5,4 +5,4 @@ edition = "2024"
 
 [dependencies]
 hashbrown = "0.17.0"
-shm_cxl = { path = "../../shm-cxl" }
+shm_cxl = { path = "../../../shm-cxl" }

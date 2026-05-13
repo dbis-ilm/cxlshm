@@ -1,3 +1,3 @@
 [workspace]
-members = ["shm-cxl", "playground/locktest", "playground/datafusion/query-driven-index", "playground/distributed_hash_join"]
+members = ["shm-cxl", "playground/locktest", "playground/datafusion/query-driven-index", "playground/datafusion/distributed_hash_join"]
 resolver = "2"
