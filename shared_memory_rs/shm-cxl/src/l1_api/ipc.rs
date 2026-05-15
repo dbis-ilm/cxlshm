@@ -1,19 +1,20 @@
-//! IPC endpoint over CXL shared memory.
+//! IPC endpoint over CXL shared memory, generalised to N hosts.
 //!
-//! messages carry only a CXL offset + user tag. The application
-//! is responsible for any MemoryObject reconstruction / metadata reads.
+//! Topology: N*(N-1) directed inbox rings. Each ring is 1 producer and 
+//! 1 consumer. 
 //! 
-//! //! Layout in `pds.ipc_base`:
-//!   [inbox_for_host0 : 1152B]
-//!   [inbox_for_host1 : 1152B]
-//!   [comp_for_host0  : 1152B]   // v1: initialised but unused
-//!   [comp_for_host1  : 1152B]   // v1: initialised but unused
-//!
-//! Total = 4608 bytes (fits in 8192-byte ipc_base with room to spare).
+//!   index 0 : 0 -> 1
+//!   index 1:  0 -> 2
+//!   index 2:  1 -> 0
+//!   index 3:  1 -> 2
+//!   index 4:  2 -> 0
+//!   index 5:  2 -> 1
+//! 
+use crate::cxl_write;
 use crate::l1_api::ownership::PeerID;
 use crate::l0_api::primitives::Cacheline;
 use crate::l0_api::ring_buffer::{
-  RING_HEADER_CACHELINES, RING_CAPACITY, RING_SLOT_BYTES, RingError, RingReader, RingWriter,
+  RING_HEADER_CACHELINES, RING_CAPACITY, RING_SLOT_BYTES, RING_TOTAL_BYTES, RingError, RingReader, RingWriter,
 };
 use crate::l1_api::cxl::PersistantDataStructs;
 use anyhow::{Result, anyhow};
@@ -25,6 +26,30 @@ const RING_CACHELINES: isize = (RING_HEADER_CACHELINES + RING_CAPACITY) as isize
 
 /// Sentinel meaning "this message has no accociated CXL object".
 pub const IPC_NO_OFFSET: u64 = u64::MAX;
+
+/// How many directed inbox rings are needed for "n_hosts" hosts.
+/// N * (N-1)
+pub const fn ring_needed(n_hosts: usize) -> usize {
+    n_hosts * (n_hosts.saturating_sub(1))
+} 
+
+/// Bytes of 'ipc_base' required for 'n_hosts' hosts.
+pub const fn ipc_bytes_needed(n_hosts: usize) -> usize {
+    ring_needed(n_hosts) * RING_TOTAL_BYTES
+}
+
+#[inline]
+fn ring_index(src: usize, dst: usize, n:usize) -> usize {
+    debug_assert!(src != dst && src < n && dst < n);
+    src * (n-1)  + if dst > src { dst - 1} else { dst }
+}
+
+#[inline]
+unsafe  fn ring_base_cl(ipc_base_cl: *mut Cacheline, src: usize, dst: usize, n:usize) -> *mut Cacheline {
+    let idx = ring_index(src, dst, n) as isize;
+    let stride = (RING_HEADER_CACHELINES + RING_CAPACITY) as isize;
+    unsafe  { ipc_base_cl.offset(idx * stride)}
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -47,15 +72,11 @@ pub struct IpcRecv {
 
 pub struct IpcEndpoint {
     host_id: usize,
-    peer_host: usize,
+    n_hosts: usize,
 
-    inbox_reader: RingReader,  // reads inbox[host_id]
-    inbox_writer: RingWriter,  // writes inbox[peer_host]
-
-    #[allow(dead_code)]
-    comp_reader: RingReader,   // reads comp[host_id]  (v1: unused)
-    #[allow(dead_code)]
-    comp_writer: RingWriter,  // writes comp[peer_host] (v1: unused)
+    writers: Vec<Option<RingWriter>>,  
+    readers: Vec<Option<RingReader>>, 
+    rr_cursor: usize,    /// Round-robin cursor for fairness across multiple peers.
     seq: u64,
 }
 
@@ -66,60 +87,85 @@ impl IpcEndpoint {
     pub fn open(
         pds: &PersistantDataStructs,
         host_id: usize,
+        n_hosts: usize,
         init: bool    
     ) -> Result<Self> {
-        if host_id >= 2 {
-            return Err(anyhow!("ipc: host_id must be 0 or 1, got {host_id}"));
+        if n_hosts < 2 {
+            return Err(anyhow!("ipc: n_hosts must be >= 2, got {n_hosts}"));
         }
-        let peer_host = 1 - host_id;
+        if host_id >= n_hosts {
+            return Err(anyhow!("ipc: host_id = {host_id} out of range for n_hosts = {n_hosts}"));
+        }
 
-        // Sanity: ipc_base must be big enough for 4 rings.
-        let need = 4 * (RING_HEADER_CACHELINES + RING_CAPACITY) * RING_SLOT_BYTES;
+        let need = ipc_bytes_needed(n_hosts);
         if pds.ipc_base_len() < need {
             return Err(anyhow!(
-                "ipc: ipc_base_len() = {} < required {}",
-                pds.ipc_base_len(),
-                need
+                "ipc: ipc_base_len()={} < required {} for {} hosts", 
+                pds.ipc_base_len(), 
+                need,
+                n_hosts
             ));
         }
+        let ipc_cl =  pds.ipc_base_cl();
 
-        let base = pds.ipc_base_cl();
-        let inbox_for_0 = base;
-        let inbox_for_1 = unsafe { base.offset(RING_CACHELINES)} ;
-        let comp_for_0  = unsafe { base.offset(RING_CACHELINES * 2) };
-        let comp_for_1  = unsafe { base.offset(RING_CACHELINES * 3) };
+        if init {
+            for src in 0..n_hosts {
+                for dst in 0..n_hosts {
+                    if src == dst {
+                        continue;
+                    }
+                    let tail_cl = unsafe { ring_base_cl(ipc_cl, src, dst, n_hosts)};
+                    let head_cl = unsafe { tail_cl.add(1) };
+                    cxl_write!((tail_cl, 0u64), (head_cl, 0u64));
+                }
+            }
 
-        let (inbox_my, inbox_peer, comp_my, comp_peer): (
-             *mut Cacheline, *mut Cacheline, *mut Cacheline, *mut Cacheline
-            ) = if host_id == 0 {
-                (inbox_for_0, inbox_for_1, comp_for_0,comp_for_1)
-        } else {
-            (inbox_for_1, inbox_for_0, comp_for_1, comp_for_0)
-        };
+        }
+        let mut writers: Vec<Option<RingWriter>> = (0..n_hosts).map(|_| None).collect();
+        let mut readers: Vec<Option<RingReader>> = (0..n_hosts).map(|_| None).collect();
 
-        let inbox_reader = unsafe { RingReader::open(inbox_my, init) };
-        let inbox_writer = unsafe { RingWriter::open(inbox_peer, init) };
-        let comp_reader = unsafe {RingReader::open(comp_my, init) };
-        let comp_writer = unsafe { RingWriter::open(comp_peer, init)};
+        for peer in 0..n_hosts {
+            if peer == host_id {
+                continue;
+            }
+            let w_base = unsafe { ring_base_cl(ipc_cl, host_id, peer, n_hosts)};
+            let r_base = unsafe { ring_base_cl(ipc_cl, peer, host_id, n_hosts)};
+            writers[peer] = Some(unsafe { RingWriter::open(w_base, false) });
+            readers[peer] = Some(unsafe { RingReader::open(r_base, false) });
+        }
 
         let _ = PeerID::set_local_host(host_id);
 
         Ok(IpcEndpoint {
-            host_id, peer_host, 
-            inbox_reader, inbox_writer,
-            comp_reader, comp_writer,
-            seq: 0,
+           host_id,
+           n_hosts,
+           writers,
+           readers,
+           rr_cursor: 0,
+           seq: 0,
         })
     }
 
     pub fn host_id(&self) -> usize { self.host_id }
-    pub fn peer_host(&self) -> usize {self.peer_host }
+    pub fn n_hosts(&self) -> usize {self.n_hosts }
 
-    /// Send a message to the peer
+    /// Send a message to the `target_host`
     /// 
     /// 'obj_offset = None' - pure notification.
     /// 'obj_offset= Some(o)' - peer can resolve 'o' against the CXL base 
-    pub fn send(&mut self, obj_offset: Option<u64>, user_tag: u64) -> Result<()> {
+    pub fn send(&mut self, target_host: usize, obj_offset: Option<u64>, user_tag: u64) -> Result<()> {
+        if target_host == self.host_id {
+            return Err(anyhow!("ipc send: cannot send to self"));
+        }
+
+        if target_host >= self.n_hosts {
+            return Err(anyhow!(
+                "ipc send: target_host={} out of range (n_hosts={})",
+                target_host,
+                self.n_hosts
+            ));
+        }
+
         let msg = IpcMsg {
             obj_offset: obj_offset.unwrap_or(IPC_NO_OFFSET),
             user_tag,
@@ -128,35 +174,56 @@ impl IpcEndpoint {
         };
 
         let bytes: [u8; RING_SLOT_BYTES] = unsafe { transmute(msg) };
-        match self.inbox_writer.try_push(&bytes) {
+
+        let writer = self.writers[target_host]
+            .as_mut()
+            .expect("writer slot populated for valid target");
+        match writer.try_push(&bytes) {
             Ok(()) => {
                 self.seq = self.seq.wrapping_add(1);
                 Ok(())
             }
-            Err(RingError::Full) => Err(anyhow!("ipc send: peer inbox full")),
+            Err(RingError::Full) => Err(anyhow!(
+                "ipc send: inbox[{}->{}] full",
+                self.host_id,
+                target_host)),
             Err(e) => Err(anyhow!("ipc send: {:?}", e)),
         }
-
     }
 
-    /// Try to receive a single message; non-blocking.
+    ///  Non-blocking. Polls all inbox readers round-robin.
     pub fn try_recv(&mut self) -> Result<Option<IpcRecv>> {
-        match self.inbox_reader.try_pop() {
-            Ok(bytes) => {
-                let msg: IpcMsg = unsafe { transmute(bytes) };
-                let obj_offset = if msg.obj_offset == IPC_NO_OFFSET {
-                    None
-                } else {
-                    Some(msg.obj_offset)
-                };
-                Ok(Some(IpcRecv { sender_host: self.peer_host, 
-                    obj_offset, 
-                    user_tag: msg.user_tag, 
-                    seq: msg.seq }))
+        let n = self.n_hosts;
+        for i in  0..n {
+            let peer = (self.rr_cursor + i) % n;
+            if peer == self.host_id {
+                continue;
             }
-            Err(RingError::Empty) => Ok(None),
-            Err(e) => Err(anyhow!("ipc try_recv: {:?}", e)),
+            let reader = match self.readers[peer].as_mut() {
+                Some(r) => r,
+                None => continue,
+            };
+            match reader.try_pop() {
+                Ok(bytes) => {
+                    self.rr_cursor = (peer + 1) % n;
+                    let msg: IpcMsg = unsafe { transmute(bytes)};
+                    let obj_offset = if msg.obj_offset == IPC_NO_OFFSET {
+                        None
+                    } else {
+                        Some(msg.obj_offset)
+                    };
+                    return Ok(Some(IpcRecv {
+                        sender_host: peer,
+                        obj_offset,
+                        user_tag: msg.user_tag,
+                        seq: msg.seq,
+                    }))
+                }
+                Err(RingError::Empty) => continue,
+                Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),
+            }
         }
+        Ok(None)
     }
 
     /// Block until a message arrives, or `timeout` elapses.
@@ -177,20 +244,57 @@ impl IpcEndpoint {
         }        
     }
 
+    /// Block until a message arrives from `peer` specifically.
+    /// Other peers' messages remain queued.
+    pub fn await_from(&mut self, peer: usize, timeout: Option<Duration>) -> Result<IpcRecv> {
+        if peer ==  self.host_id {
+            return Err(anyhow!("ipc await_from: cannot wait on self"));
+        }
+        if peer >= self.n_hosts {
+            return Err(anyhow!(
+                "ipc await_from: peer={peer} out of range (n_hosts={})",
+                self.n_hosts
+            ));
+        }
+
+        let reader = self.readers[peer]
+            .as_mut()
+            .ok_or_else(||anyhow!("ipc await_from: peer={peer} reader missing"))?;
+
+        let start = Instant::now();
+        loop {
+            match reader.try_pop() {
+                Ok(bytes) => {
+                    let msg: IpcMsg = unsafe { transmute(bytes) };
+                    let obj_offset = if msg.obj_offset == IPC_NO_OFFSET {
+                        None
+                    } else {
+                        Some(msg.obj_offset)
+                    };
+                    return Ok(IpcRecv {
+                        sender_host: peer,
+                        obj_offset,
+                        user_tag: msg.user_tag,
+                        seq: msg.seq,
+                    })
+                }
+                Err(RingError::Empty) => {
+                    if let Some(t) = timeout {
+                        if start.elapsed() >= t {
+                            return  Err(anyhow!("ipc await_from: timeout"));
+                        }
+                    }
+                    std::hint::spin_loop();
+                }
+                Err(e) => return Err(anyhow!("ipc await_from: {:?}", e)),
+            }
+        }
+
+    }
+
     /// Make progress on background work. v1: completion ring is unused, so
     /// this is a no-op. Returns the number of background events processed.
     pub fn progress(&mut self) -> usize {
         0
     }
 }
-
-
-// // TODO
-// // This could be implemented using rusts async/await stuff?
-// // Or just poll+sleep for await?
-
-// /// Send a ping message to the indicated Host
-// pub fn ipc_send(target: PeerID, payload: Option<MemoryObject>) {}
-
-// /// Wait until a ping message from any host is recieved
-// pub fn ipc_await(target: PeerID) {}
