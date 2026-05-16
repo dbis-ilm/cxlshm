@@ -1,6 +1,7 @@
 use crate::cxl_write;
 use crate::l0_api::primitives::Cacheline;
 use crate::l0_api::primitives::cxl_read_cacheline;
+use llfree::MetaSize;
 use std::mem::transmute;
 use std::time::SystemTime;
 
@@ -42,19 +43,24 @@ pub struct PersistantDataStructs<'a> {
     ipc_base: &'a mut [u8],
 
     // Pointer to where the actual allocatable memory is located.
-    pub free_space_start: *mut u8,
+    pub free_space_start: *mut Cacheline,
 }
 impl<'a> PersistantDataStructs<'a> {
     /// addr must be the base addr where CXL shared memory is mapped into this process address space.
     /// `force_rest` clears all persistent data strucutres.
-    pub fn load(addr: *mut Cacheline, force_rest: bool) -> PersistantDataStructs<'a> {
+    pub fn load(
+        addr: *mut Cacheline,
+        force_rest: bool,
+        metasizes: &MetaSize,
+    ) -> PersistantDataStructs<'a> {
         let header = Header::load(addr, force_rest);
 
         let cl_locks = unsafe { addr.add(1) };
         // TODO init locks
 
         let cl_alloc_tree = unsafe { cl_locks.add(3) };
-        let alloc_tree = unsafe { std::slice::from_raw_parts_mut(cl_alloc_tree as *mut u8, 4096) };
+        let alloc_tree =
+            unsafe { std::slice::from_raw_parts_mut(cl_alloc_tree as *mut u8, metasizes.trees) };
         // TODO init trees
 
         let cl_alloc_free_lists = unsafe { cl_alloc_tree.add(alloc_tree.len()) };
@@ -66,7 +72,8 @@ impl<'a> PersistantDataStructs<'a> {
         let cl_ipc_base = unsafe { cl_alloc_free_lists.add(alloc_free_lists.len()) };
         let ipc_base = unsafe { std::slice::from_raw_parts_mut(cl_ipc_base as *mut u8, 1024) };
 
-        let free_space_start = (cl_ipc_base as usize + 1024).next_multiple_of(2 << 20) as *mut u8;
+        let free_space_start =
+            (cl_ipc_base as usize + 1024).next_multiple_of(2 << 20) as *mut Cacheline;
         //let align_offset = unsafe { cl_ipc_base.add(1024).add(cl_ipc_base.add(1024).align_offset(2 << 20)) };
 
         // TODO add a sanity check here

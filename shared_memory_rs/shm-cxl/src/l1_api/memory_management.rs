@@ -196,7 +196,7 @@ impl MemoryManager {
 
                     // Now init the CXL shared memory allocator
                     box_cxl_alloc =
-                        match CXLAlloc::create(ptr as *mut u8, p.size, true, os_alloc, None) {
+                        match CXLAlloc::create(ptr as *mut u8, p.size, true, os_alloc, 0) {
                             Ok(v) => v,
                             Err(e) => return Err(anyhow!("{:?}", e)),
                         };
