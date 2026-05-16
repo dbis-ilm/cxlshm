@@ -25,6 +25,7 @@ pub struct MemoryObject {
     layout: Layout, // Size and aligment of this memory block
 }
 
+// TODO schauen ob das static ist?
 impl MemoryObject {
     /// Checks wether `self` is not an operating system allocation
     pub fn is_local(&self) -> bool {
@@ -42,7 +43,8 @@ impl MemoryObject {
             MemProviderType::CXL => {
                 // Maybe we should read once again?
                 // Maybe we should check he ownership?
-                cxl_write!((meta, 1, self.owner.host), (meta, 2, self.owner.proc));
+                let b = self.owner.to_bytes();
+                cxl_write!((meta, 1, b[0]), (meta, 2, b[1]));
             }
             MemProviderType::ACCEL => {}
         }
@@ -193,6 +195,8 @@ impl MemoryManager {
                     if ptr == libc::MAP_FAILED {
                         return Err(anyhow!(std::io::Error::last_os_error()));
                     }
+
+                    // TODO get CXL node id!
 
                     // Now init the CXL shared memory allocator
                     box_cxl_alloc =
