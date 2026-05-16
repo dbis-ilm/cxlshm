@@ -1,8 +1,8 @@
-use llfree::TreesLock;
-
 use crate::cxl_write;
 use crate::error::ShmError;
 use crate::l0_api::primitives::{Cacheline, cxl_read_cacheline};
+use llfree::TreesLock;
+use log::debug;
 
 /// Mutex is a lock that guarantees mutual exclusion when used on CXL shared memory.
 /// lock/unclock a blocking.
@@ -13,12 +13,15 @@ pub trait CXLMutex {
     where
         Self: Sized;
     /// Blocking call to get the lock.
-    fn lock(&mut self);
+    fn lock(&self);
     /// Unlock the lock.
-    fn unlock(&mut self);
+    fn unlock(&self);
 }
 
 /// Implementations
+///
+/// 2 Hosts
+///
 
 /// At the moment we only support two participants for a CXL shared memory lock.
 const MAX_ID: usize = 2;
@@ -49,7 +52,7 @@ impl CXLMutex for DekkersLock {
 
         Ok(l)
     }
-    fn lock(&mut self) {
+    fn lock(&self) {
         let other_id: u64 = self.id as u64 ^ 1;
 
         cxl_write!((self.wants_to_enter[self.id], 1));
@@ -64,13 +67,16 @@ impl CXLMutex for DekkersLock {
             }
         }
     }
-    fn unlock(&mut self) {
+    fn unlock(&self) {
         cxl_write!(
             (self.wants_to_enter[self.id], 0),
             (self.turn, self.id as u64 ^ 1)
         );
     }
 }
+
+/// All state is stored on CXL so its safe to send pointer around as long
+/// as we dont remove the lock from the shared memory.
 unsafe impl Send for DekkersLock {}
 unsafe impl Sync for DekkersLock {}
 
@@ -100,7 +106,8 @@ impl CXLMutex for PetersonLock {
 
         Ok(l)
     }
-    fn lock(&mut self) {
+    fn lock(&self) {
+        debug!(">> lock({:?})", self.id);
         let other_id: u64 = self.id as u64 ^ 1;
 
         cxl_write!((self.flags[self.id], 1), (self.turn, other_id));
@@ -109,20 +116,22 @@ impl CXLMutex for PetersonLock {
             && cxl_read_cacheline(self.turn).d[0] == other_id
         {}
     }
-    fn unlock(&mut self) {
+    fn unlock(&self) {
+        debug!(">> unlock({:?})", self.id);
         cxl_write!((self.flags[self.id], 0));
     }
 }
+
+/// All state is stored on CXL so its safe to send pointer around as long
+/// as we dont remove the lock from the shared memory.
 unsafe impl Send for PetersonLock {}
 unsafe impl Sync for PetersonLock {}
 
 impl TreesLock for PetersonLock {
     fn lock(&self) {
-        //self.lock();
-        todo!()
+        CXLMutex::lock(self)
     }
     fn unlock(&self) {
-        //self.unlock();
-        todo!()
+        CXLMutex::unlock(self)
     }
 }
