@@ -1,8 +1,5 @@
 use hashbrown::HashMap;
-use shm_cxl::l1_api::{
-    ipc::ipc_send,
-    memory_management::{MemProvider, MemoryManager},
-};
+use shm_cxl::l1_api::{ipc::ipc_send, memory_management::MemoryManager};
 use std::env;
 use std::panic;
 
@@ -14,7 +11,7 @@ use std::panic;
 // exit
 fn proc_a() {
     // Setup
-    let res = match MemoryManager::mm_init(vec![MemProvider::os(1000)]) {
+    let res = match MemoryManager::mm_init(vec![]) {
         Err(err) => panic!("{:?}", err),
         Ok(e) => e,
     };
@@ -36,7 +33,7 @@ fn proc_a() {
 // exit
 fn proc_b() {
     // Setup
-    let res = match MemoryManager::mm_init(vec![MemProvider::os(1000)]) {
+    let res = match MemoryManager::mm_init(vec![]) {
         Err(err) => panic!("{:?}", err),
         Ok(e) => e,
     };
@@ -53,7 +50,7 @@ fn proc_b() {
 // put back into CXL and signal Host
 fn proc_c() {
     // Setup
-    let res = match MemoryManager::mm_init(vec![MemProvider::os(1000)]) {
+    let res = match MemoryManager::mm_init(vec![]) {
         Err(err) => panic!("{:?}", err),
         Ok(e) => e,
     };

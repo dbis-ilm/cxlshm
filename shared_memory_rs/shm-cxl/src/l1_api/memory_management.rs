@@ -1,8 +1,8 @@
 use crate::cxl_write;
-use crate::l0_api::primitives::Cacheline;
+use crate::l0_api::cxl_primitives::Cacheline;
+use crate::l0_api::host::PeerID;
 use crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc;
 use crate::l1_api::mm_alloc_os;
-use crate::l1_api::ownership::PeerID;
 use allocator_api2::alloc::Allocator;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -78,6 +78,7 @@ pub struct MemoryManager {
     pub accel_alloc: Box<dyn Allocator>, // TODO this could be a vec?
 }
 
+#[derive(Debug)]
 pub enum MemProviderType {
     OS,
     CXL,
@@ -95,26 +96,18 @@ impl MemProviderType {
 
 /// Represents a memory provider which will be mmap'd into this process address space.
 /// Thus `file_descriptor` must be compatible with mmap.
-pub struct MemProvider {
+#[derive(Debug)]
+pub struct ExternalMemProvider {
     kind: MemProviderType,
     file_descriptor: RawFd,
     size: usize,
     mmap_flags: i32,
 }
 
-impl MemProvider {
-    /// The default OS Allocator
-    pub fn os(size: usize) -> Self {
-        MemProvider {
-            kind: MemProviderType::OS,
-            file_descriptor: 0,
-            size,
-            mmap_flags: 0,
-        }
-    }
+impl ExternalMemProvider {
     /// A CXL shared memory allocator
     pub fn cxl(fd: RawFd, size: usize) -> Self {
-        MemProvider {
+        ExternalMemProvider {
             kind: MemProviderType::CXL,
             file_descriptor: fd,
             size,
@@ -123,7 +116,7 @@ impl MemProvider {
     }
     /// An allocator for a local Accelerator target
     pub fn accel(fd: RawFd, size: usize) -> Self {
-        MemProvider {
+        ExternalMemProvider {
             kind: MemProviderType::ACCEL,
             file_descriptor: fd,
             size,
@@ -163,7 +156,7 @@ impl Flags {
 
 impl MemoryManager {
     /// Main entrypoint of this library.
-    pub fn mm_init(provider: Vec<MemProvider>) -> Result<Self> {
+    pub fn mm_init(provider: Vec<ExternalMemProvider>) -> Result<Self> {
         // LOCAL mem handling
         // Is there actually anythig we need to do?
         let os_alloc = mm_alloc_os::OSAlloc::create();
@@ -199,19 +192,18 @@ impl MemoryManager {
                     // TODO get CXL node id!
 
                     // Now init the CXL shared memory allocator
-                    box_cxl_alloc =
-                        match CXLAlloc::create(ptr as *mut u8, p.size, true, os_alloc, 0) {
-                            Ok(v) => v,
-                            Err(e) => return Err(anyhow!("{:?}", e)),
-                        };
+                    box_cxl_alloc = match CXLAlloc::create(ptr as *mut u8, p.size, true, os_alloc) {
+                        Ok(v) => v,
+                        Err(e) => return Err(anyhow!("{:?}", e)),
+                    };
 
                     result.push(ptr as *mut u8);
                 }
                 MemProviderType::ACCEL => {
                     // TODO
                 }
-                MemProviderType::OS => {
-                    // Do we need this at all?
+                _ => {
+                    return Err(anyhow!("Invalid provider {:?}", p));
                 }
             }
         }

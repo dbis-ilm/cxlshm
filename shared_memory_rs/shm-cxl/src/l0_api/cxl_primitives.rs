@@ -11,6 +11,7 @@ pub struct Cacheline {
 }
 
 pub fn print_cl_hex(c: *mut Cacheline) {
+    // TODO maybe call a read before actually printing?
     print!("{c:p}: ");
     let v = unsafe { c.as_ref().unwrap() };
     for i in 0..8 {
@@ -92,4 +93,28 @@ macro_rules! cxl_write {
     (@item ($ptr:expr, $idx:expr, $val:expr)) => {
         cxl_write!(@item ($ptr => [($idx, $val)]));
     };
+}
+
+/// Sets each u64 of the indicated Cacheline to v
+pub fn cl_set(addr: *mut Cacheline, v: u64) {
+    cxl_write!((addr => [
+            (0, v),
+            (1, v),
+            (2, v),
+            (3, v),
+            (4, v),
+            (5, v),
+            (6, v),
+            (7, v)
+    ]));
+}
+
+/// Sets the whole Cacheline to zero
+pub fn cl_set_zero(addr: *mut Cacheline) {
+    cl_set(addr, 0)
+}
+
+pub trait CXLState {
+    /// Retruns how many Cachelines this structure requires
+    fn required_cxl_shared_state_size() -> usize;
 }

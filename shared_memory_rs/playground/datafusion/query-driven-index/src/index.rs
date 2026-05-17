@@ -3,9 +3,9 @@ use std::path::Path;
 
 use shm_cxl::{
     cxl_write,
-    l0_api::mutex::{CXLMutex, PetersonLock},
-    l0_api::primitives::{Cacheline, cxl_read_cacheline},
-    utils::{open_test_cxl_dev, two_host_sync},
+    l0_api::cxl_mutex::{CXLMutex, PetersonLock},
+    l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline},
+    utils::{open_test_cxl_dev, two_host_sync_barrier},
 };
 
 // ────────────────────────────────────────────────────────────────────
@@ -24,10 +24,10 @@ impl Index {
         // Try to connec to a shared index
         let cxl_mem = open_test_cxl_dev();
 
-        let id = two_host_sync(cxl_mem.0);
+        let id = two_host_sync_barrier(cxl_mem.0);
 
         Index {
-            cxl: CXLSharedMemoryDataStruct::init(cxl_mem.0, id),
+            cxl: CXLSharedMemoryDataStruct::init(cxl_mem.0),
             entries: HashMap::new(),
         }
     }
@@ -59,10 +59,10 @@ pub struct CXLSharedMemoryDataStruct {
 }
 
 impl CXLSharedMemoryDataStruct {
-    pub fn init(base: *mut Cacheline, id: usize) -> Self {
+    pub fn init(base: *mut Cacheline) -> Self {
         // First three cachelines are used by the lock
         let lock_ptr = base;
-        let l = PetersonLock::init(lock_ptr, id).unwrap();
+        let l = PetersonLock::init(lock_ptr).unwrap();
 
         // Rest is free to grab by the flat HashMap
         let flat_hash_map_ptr = unsafe { lock_ptr.offset(3) }; // TODO make sure this is correct!

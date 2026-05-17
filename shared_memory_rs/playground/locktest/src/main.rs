@@ -1,9 +1,9 @@
-use shm_cxl::l0_api::mutex::CXLMutex;
+use shm_cxl::l0_api::cxl_mutex::CXLMutex;
 use shm_cxl::{
     cxl_write,
-    l0_api::mutex::PetersonLock,
-    l0_api::primitives::{Cacheline, cxl_read_cacheline},
-    utils::{open_test_cxl_dev, now_nsec, two_host_sync},
+    l0_api::cxl_mutex::PetersonLock,
+    l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline},
+    utils::{now_nsec, open_test_cxl_dev, two_host_sync_barrier},
 };
 use std::{thread, time};
 
@@ -14,9 +14,9 @@ fn main() {
     cxl_write!((mem, 0));
 
     // Acts as a barrier until both participants have agreed on their IDs
-    let id = two_host_sync(mem);
+    two_host_sync_barrier(mem);
 
-    let mut l = PetersonLock::init(cxl_mem.0 as *mut Cacheline, id).unwrap();
+    let l = PetersonLock::init(cxl_mem.0 as *mut Cacheline).unwrap();
 
     let n: usize = 100;
     let mut steps = vec![0; n / 2];

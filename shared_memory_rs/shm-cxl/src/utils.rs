@@ -1,15 +1,15 @@
 use crate::header::AllocatorHeader;
-use crate::l0_api::primitives::Cacheline;
-use crate::l0_api::primitives::cxl_read_cacheline;
+use crate::l0_api::cxl_primitives::Cacheline;
+use crate::l0_api::cxl_primitives::cxl_read_cacheline;
 use crate::{ShmError, cxl_write};
 use std::fs::File;
 use std::fs::OpenOptions;
+use std::io;
 use std::os::fd::IntoRawFd;
 use std::path::Path;
 use std::time::SystemTime;
-use std::io;
 
-pub const DEFAULT_DEVDAX_PATH: &str  = "/dev/dax0.0";
+pub const DEFAULT_DEVDAX_PATH: &str = "/dev/dax0.0";
 pub const DEFAULT_DEVDAX_MEM_SIZE: usize = 1 << 30;
 
 pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
@@ -63,7 +63,7 @@ pub fn mmap_cxl_dev(
 }
 
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
-pub fn two_host_sync(base_addr: *mut Cacheline) -> usize {
+pub fn two_host_sync_barrier(base_addr: *mut Cacheline) -> usize {
     let mut who_am_i: usize = 0; // global for ease of use
     let mut s = now_nsec(); // used as random starting point
     s += who_am_i as u128 * 1000;

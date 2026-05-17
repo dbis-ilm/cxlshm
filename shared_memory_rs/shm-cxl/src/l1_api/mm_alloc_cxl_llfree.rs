@@ -1,5 +1,6 @@
-use crate::l0_api::mutex::{CXLMutex, PetersonLock};
-use crate::l0_api::primitives::Cacheline;
+use crate::l0_api::cxl_mutex::{CXLMutex, PetersonLock};
+use crate::l0_api::cxl_primitives::Cacheline;
+use crate::l0_api::host::PeerID;
 use crate::l1_api::cxl::PersistantDataStructs;
 use allocator_api2::alloc::Allocator;
 use allocator_api2::alloc::Layout;
@@ -21,7 +22,6 @@ pub struct CXLAlloc<'a> {
     alloc: LLFree<'a>,
     lock: Box<dyn TreesLock>,
     start: *mut Cacheline,
-    node_id: usize,
 }
 
 impl<'a> CXLAlloc<'a> {
@@ -33,7 +33,6 @@ impl<'a> CXLAlloc<'a> {
         cxl_shm_size: usize,
         force_reset: bool,
         os_alloc: impl Allocator,
-        cxl_node_id: usize,
     ) -> Result<Box<Self>> {
         pub fn node_policy() -> Tiering {
             let tiers = [
@@ -121,10 +120,8 @@ impl<'a> CXLAlloc<'a> {
             lower,
         };
 
-        let id = 0; // TODO
-
         let cxl_global_lock: Box<dyn TreesLock> =
-            Box::new(PetersonLock::init(persistent_state.cl_locks, id).unwrap());
+            Box::new(PetersonLock::init(persistent_state.cl_locks).unwrap());
 
         // This is soooooooo ugly
         let lock_ptr = cxl_global_lock.as_ref() as &dyn TreesLock as *const dyn TreesLock;
@@ -133,8 +130,7 @@ impl<'a> CXLAlloc<'a> {
         Ok(Box::new(Self {
             alloc,
             lock: cxl_global_lock,
-            start: persistent_state.free_space_start,
-            node_id: cxl_node_id,
+            start: persistent_state.cl_free_space_start,
         }))
     }
 }
@@ -149,9 +145,9 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
         // 2^oder == pages
         let order = pages.ilog2() as usize;
 
-        let node = self.node_id;
+        let node = PeerID::whoami().machine_id;
 
-        let request = Request::new(order, Tier(node as _), Some(0));
+        let request = Request::new(order, Tier(node as _), None); // was Some(0) -> Fails
 
         let (page, tier) = self
             .alloc
@@ -186,7 +182,7 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
         let pages = size_align.div_ceil(Frame::SIZE);
         // 2^oder == pages
         let order = pages.ilog2() as usize;
-        let node = self.node_id;
+        let node = PeerID::whoami().machine_id;
 
         let request = Request::new(order, Tier(node as _), Some(0));
 
@@ -202,12 +198,12 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::fd::IntoRawFd;
-
-    use crate::l1_api::memory_management::{Flags, MemProvider, MemoryManager};
+    use crate::l1_api::memory_management::{ExternalMemProvider, Flags, MemoryManager};
     use crate::utils::{DEFAULT_DEVDAX_MEM_SIZE, DEFAULT_DEVDAX_PATH, open_cxl_daxdev};
     use allocator_api2::alloc::{Allocator, Layout};
     use log::{debug, info};
+    use std::os::fd::IntoRawFd;
+    use std::ptr::NonNull;
 
     #[test]
     fn base() {
@@ -222,17 +218,25 @@ mod tests {
             size,
             true,
             os_alloc,
-            0,
         )
         .unwrap();
         info!("CXLAlloc::create");
 
-        let alloc_res = cxl_alloc
-            .allocate(Layout::from_size_align(8, 1).unwrap())
-            .unwrap();
-        info!("cxl_alloc.allocate");
+        let alloc_1_layout = Layout::from_size_align(8, 1).unwrap();
+        let alloc_res = cxl_alloc.allocate(alloc_1_layout).unwrap();
+        info!("cxl_alloc.allocate(1)");
 
-        //cxl_alloc.alloc.get(None, request(0, 0)).unwrap();
+        let ptr = NonNull::new(alloc_res.as_ptr() as *mut u8).unwrap();
+        unsafe { cxl_alloc.deallocate(ptr, alloc_1_layout) };
+        info!("cxl_alloc.deallocate(1)");
+
+        let alloc_2_layout = Layout::from_size_align(8, 2 << 20).unwrap();
+        let alloc_res2 = cxl_alloc.allocate(alloc_2_layout).unwrap();
+        info!("cxl_alloc.allocate(2)");
+
+        let ptr2 = NonNull::new(alloc_res2.as_ptr() as *mut u8).unwrap();
+        unsafe { cxl_alloc.deallocate(ptr2, alloc_2_layout) };
+        info!("cxl_alloc.deallocate(2)");
     }
 
     /// Tests the API integration of the OSAlloc.
@@ -242,12 +246,15 @@ mod tests {
 
         let fd = open_cxl_daxdev(DEFAULT_DEVDAX_PATH).unwrap();
 
-        let mem_prov = vec![MemProvider::cxl(fd.into_raw_fd(), DEFAULT_DEVDAX_MEM_SIZE)];
+        let mem_prov = vec![ExternalMemProvider::cxl(
+            fd.into_raw_fd(),
+            DEFAULT_DEVDAX_MEM_SIZE,
+        )];
         let mm = MemoryManager::mm_init(mem_prov).unwrap();
         info!("> MemoryManager::mm_init");
 
         let mem_obj = mm
-            .mm_malloc(Layout::from_size_align(8, 1).unwrap(), Flags::LOCATION_OS)
+            .mm_malloc(Layout::from_size_align(8, 1).unwrap(), Flags::LOCATION_CXL)
             .unwrap();
         info!("> os_alloc.mm_malloc");
 

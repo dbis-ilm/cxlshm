@@ -35,15 +35,13 @@ unsafe impl Allocator for OSAlloc {
 
 #[cfg(test)]
 mod tests {
-    use crate::l1_api::memory_management::{Flags, MemProvider, MemoryManager};
+    use crate::l1_api::memory_management::{Flags, MemoryManager};
     use allocator_api2::alloc::{Allocator, Layout};
     use log::{debug, info};
 
     /// Tests the base functions of the OSAlloc.
     #[test]
     fn base() {
-        env_logger::init();
-
         let os_alloc = crate::l1_api::mm_alloc_os::OSAlloc::create();
         info!("> OSAlloc::create");
 
@@ -56,10 +54,7 @@ mod tests {
     /// Tests the API integration of the OSAlloc.
     #[test]
     fn api() {
-        env_logger::init();
-
-        let mem_prov = vec![MemProvider::os(1024)];
-        let mm = MemoryManager::mm_init(mem_prov).unwrap();
+        let mm = MemoryManager::mm_init(vec![]).unwrap();
         info!("> MemoryManager::mm_init");
 
         let mem_obj = mm

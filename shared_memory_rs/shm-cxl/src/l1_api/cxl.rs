@@ -1,7 +1,11 @@
 use crate::cxl_write;
-use crate::l0_api::primitives::Cacheline;
-use crate::l0_api::primitives::cxl_read_cacheline;
-use llfree::MetaSize;
+use crate::l0_api::cxl_mutex::TournamentPetersonLock;
+use crate::l0_api::cxl_primitives::CXLState;
+use crate::l0_api::cxl_primitives::Cacheline;
+use crate::l0_api::cxl_primitives::cxl_read_cacheline;
+use crate::l0_api::host::MAX_HOSTS;
+use llfree::{MetaSize, TreesLock};
+use log::debug;
 use std::mem::transmute;
 use std::time::SystemTime;
 
@@ -16,7 +20,13 @@ use std::time::SystemTime;
 ///
 /// Layout:
 ///
-/// | [CL0] Header | [CL1-3] 2 Host Global Lock | [CLn] MetaData (Trees? Free Logs? IPC data?) | [CLm] Free Space |
+/// | [] Header
+/// |-----------------------------------------------
+/// | [] Global Lock
+/// |-----------------------------------------------
+/// | [CLn] MetaData (Trees? Free Logs? IPC data?)
+/// |-----------------------------------------------
+/// | [CLm] Free Space
 ///
 /// This structure keeps track of all placed and required persistent structures.
 ///
@@ -28,7 +38,7 @@ pub struct PersistantDataStructs<'a> {
 
     // Global lock
     pub cl_locks: *mut Cacheline,
-    //mutex: PetersonLock,
+    //mutex: TournamentPetersonLock,
 
     // Allocator specifcs
     // Tree for big allocations
@@ -43,7 +53,7 @@ pub struct PersistantDataStructs<'a> {
     ipc_base: &'a mut [u8],
 
     // Pointer to where the actual allocatable memory is located.
-    pub free_space_start: *mut Cacheline,
+    pub cl_free_space_start: *mut Cacheline,
 }
 impl<'a> PersistantDataStructs<'a> {
     /// addr must be the base addr where CXL shared memory is mapped into this process address space.
@@ -55,30 +65,39 @@ impl<'a> PersistantDataStructs<'a> {
     ) -> PersistantDataStructs<'a> {
         let header = Header::load(addr, force_rest);
 
+        // Skip first Cacheline
         let cl_locks = unsafe { addr.add(1) };
-        // TODO init locks
+        let cls = TournamentPetersonLock::required_cxl_shared_state_size();
+        assert!(cl_locks as usize % 64 == 0);
+        TournamentPetersonLock::init(cl_locks, MAX_HOSTS);
 
-        let cl_alloc_tree = unsafe { cl_locks.add(3) };
+        let cl_alloc_tree = unsafe { cl_locks.add(cls) };
+        assert!(cl_alloc_tree as usize % 64 == 0);
         let alloc_tree =
             unsafe { std::slice::from_raw_parts_mut(cl_alloc_tree as *mut u8, metasizes.trees) };
-        // TODO init trees
+        if force_rest {
+            debug!("Resetting trees...");
+            // TODO this can be faster for sure
+            for i in 0..metasizes.trees / 64 {
+                cxl_write!((cl_alloc_tree.add(i), 0));
+            }
+        }
 
         let cl_alloc_free_lists = unsafe { cl_alloc_tree.add(alloc_tree.len()) };
+        assert!(cl_alloc_free_lists as usize % 64 == 0);
         let alloc_free_lists =
             unsafe { std::slice::from_raw_parts_mut(cl_alloc_free_lists as *mut u8, 1024) };
         // TODO init free lists
-        //
 
         let cl_ipc_base = unsafe { cl_alloc_free_lists.add(alloc_free_lists.len()) };
+        assert!(cl_ipc_base as usize % 64 == 0);
         let ipc_base = unsafe { std::slice::from_raw_parts_mut(cl_ipc_base as *mut u8, 1024) };
 
-        let free_space_start =
+        let cl_free_space_start =
             (cl_ipc_base as usize + 1024).next_multiple_of(2 << 20) as *mut Cacheline;
-        //let align_offset = unsafe { cl_ipc_base.add(1024).add(cl_ipc_base.add(1024).align_offset(2 << 20)) };
+        assert!(cl_free_space_start as usize % 64 == 0);
 
-        // TODO add a sanity check here
-
-        PersistantDataStructs {
+        let pds = PersistantDataStructs {
             header,
             cl_header: addr,
             cl_locks,
@@ -88,8 +107,48 @@ impl<'a> PersistantDataStructs<'a> {
             alloc_free_lists,
             cl_ipc_base,
             ipc_base,
-            free_space_start,
-        }
+            cl_free_space_start,
+        };
+
+        debug!("<------------------------------------------->");
+        debug!("[{:p}] CXL Shared Memory Content", addr);
+        debug!("---------------------------------------------");
+        debug!("MetaData Header");
+        debug!(
+            "[{:#x?}] -> {:#x?}",
+            pds.cl_header as usize - addr as usize,
+            pds.header
+        );
+        debug!("---------------------------------------------");
+        debug!("Locks");
+        debug!("[{:#x?}]", pds.cl_locks as usize - addr as usize);
+        debug!("---------------------------------------------");
+        debug!("Alloc Trees");
+        debug!(
+            "[{:#x?}] -> {:p}",
+            pds.cl_alloc_tree as usize - addr as usize,
+            pds.alloc_tree
+        );
+        debug!("---------------------------------------------");
+        debug!("Alloc Free List");
+        debug!(
+            "[{:#x?}] -> {:p}",
+            pds.cl_alloc_free_lists as usize - addr as usize,
+            pds.alloc_free_lists
+        );
+        debug!("---------------------------------------------");
+        debug!("IPC");
+        debug!(
+            "[{:#x?}] -> {:p}",
+            pds.cl_ipc_base as usize - addr as usize,
+            pds.ipc_base
+        );
+        debug!("---------------------------------------------");
+        debug!("Free space start");
+        debug!("[{:#x?}]", pds.cl_free_space_start as usize - addr as usize);
+        debug!("<------------------------------------------->");
+
+        pds
     }
 }
 
@@ -113,7 +172,6 @@ impl Header {
     const MAGIC: usize = 0x_dead_beef;
 
     pub fn is_valid(&self) -> bool {
-        println!("{:#x?}", self);
         self.magic == Header::MAGIC
     }
 
@@ -135,7 +193,7 @@ impl Header {
                     (2, 2),
                     (3, 3),
                     (4, 4),
-                    (5, 5),
+                    (5, 256000000000),
                     (6, 6),
                     (7, 7)
                 ])
@@ -150,9 +208,5 @@ impl Header {
             false => panic!("CXL Header::load: Failed validity check"),
             true => res,
         }
-    }
-
-    pub fn finish() {
-        // Set magic_valid if we were the ones creating all persistent state
     }
 }
