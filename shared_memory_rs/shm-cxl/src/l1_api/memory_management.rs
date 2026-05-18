@@ -189,7 +189,11 @@ impl MemoryManager {
                         return Err(anyhow!(std::io::Error::last_os_error()));
                     }
 
-                    // TODO get CXL node id!
+                    // TODO discover state
+                    // 1. Check/Set Header
+                    // 3. Check/Set Alloc config
+                    // 2. Check/Set IPC config
+                    // 4. Rest is free space
 
                     // Now init the CXL shared memory allocator
                     box_cxl_alloc = match CXLAlloc::create(ptr as *mut u8, p.size, true, os_alloc) {

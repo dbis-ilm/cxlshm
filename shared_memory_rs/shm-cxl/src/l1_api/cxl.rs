@@ -37,16 +37,12 @@ pub struct PersistantDataStructs<'a> {
     header: Header, // TODO make this into an object that handles easier than a mut pointer to header.
 
     // Global lock
-    pub cl_locks: *mut Cacheline,
-    //mutex: TournamentPetersonLock,
+    pub mutex: TournamentPetersonLock,
 
     // Allocator specifcs
     // Tree for big allocations
     cl_alloc_tree: *mut Cacheline,
     pub alloc_tree: &'a mut [u8],
-    // Free list
-    cl_alloc_free_lists: *mut Cacheline,
-    alloc_free_lists: &'a mut [u8],
 
     // IPC specifics
     cl_ipc_base: *mut Cacheline,
@@ -65,49 +61,58 @@ impl<'a> PersistantDataStructs<'a> {
     ) -> PersistantDataStructs<'a> {
         let header = Header::load(addr, force_rest);
 
-        // Skip first Cacheline
-        let cl_locks = unsafe { addr.add(1) };
-        let cls = TournamentPetersonLock::required_cxl_shared_state_size();
-        assert!(cl_locks as usize % 64 == 0);
-        TournamentPetersonLock::init(cl_locks, MAX_HOSTS);
+        // Advance  cacheline pointer by required cachelines
+        let mut next_cl = unsafe { addr.add(1) };
+        assert!(next_cl as usize % 64 == 0);
 
-        let cl_alloc_tree = unsafe { cl_locks.add(cls) };
-        assert!(cl_alloc_tree as usize % 64 == 0);
+        // Init global lock
+        let cls = TournamentPetersonLock::required_cxl_shared_state_size() + 1; // First is header
+        let tpl = match force_rest {
+             true => TournamentPetersonLock::init(next_cl, MAX_HOSTS),
+             false => TournamentPetersonLock::from_cl_header(next_cl)
+        };
+
+
+        // Advance  cacheline pointer by required cachelines
+        next_cl = unsafe { next_cl.add(cls) };
+        assert!(next_cl as usize % 64 == 0);
+
+        // Init alloc state
+        let cl_alloc_tree = next_cl;
         let alloc_tree =
             unsafe { std::slice::from_raw_parts_mut(cl_alloc_tree as *mut u8, metasizes.trees) };
         if force_rest {
             debug!("Resetting trees...");
             // TODO this can be faster for sure
             for i in 0..metasizes.trees / 64 {
-                cxl_write!((cl_alloc_tree.add(i), 0));
+                cxl_write!((next_cl.add(i), 0));
             }
         }
 
-        let cl_alloc_free_lists = unsafe { cl_alloc_tree.add(alloc_tree.len()) };
-        assert!(cl_alloc_free_lists as usize % 64 == 0);
-        let alloc_free_lists =
-            unsafe { std::slice::from_raw_parts_mut(cl_alloc_free_lists as *mut u8, 1024) };
+        //
+        next_cl = unsafe { next_cl.add(alloc_tree.len()) };
+        assert!(next_cl as usize % 64 == 0);
+
+        //let alloc_free_lists =unsafe { std::slice::from_raw_parts_mut(cl_alloc_free_lists as *mut u8, 1024) };
         // TODO init free lists
 
-        let cl_ipc_base = unsafe { cl_alloc_free_lists.add(alloc_free_lists.len()) };
-        assert!(cl_ipc_base as usize % 64 == 0);
+        // Init IPC state
+        let cl_ipc_base = next_cl;
         let ipc_base = unsafe { std::slice::from_raw_parts_mut(cl_ipc_base as *mut u8, 1024) };
 
-        let cl_free_space_start =
-            (cl_ipc_base as usize + 1024).next_multiple_of(2 << 20) as *mut Cacheline;
-        assert!(cl_free_space_start as usize % 64 == 0);
+        //
+        next_cl = unsafe { next_cl.add(ipc_base.len()) };
+        assert!(next_cl as usize % 64 == 0);
 
         let pds = PersistantDataStructs {
             header,
             cl_header: addr,
-            cl_locks,
+            mutex: tpl,
             cl_alloc_tree,
             alloc_tree,
-            cl_alloc_free_lists,
-            alloc_free_lists,
             cl_ipc_base,
             ipc_base,
-            cl_free_space_start,
+            cl_free_space_start: next_cl,
         };
 
         debug!("<------------------------------------------->");
@@ -121,20 +126,13 @@ impl<'a> PersistantDataStructs<'a> {
         );
         debug!("---------------------------------------------");
         debug!("Locks");
-        debug!("[{:#x?}]", pds.cl_locks as usize - addr as usize);
+        debug!("[{:#x?}] N = {:?}", pds.mutex.state as usize - addr as usize, pds.mutex.hosts);
         debug!("---------------------------------------------");
         debug!("Alloc Trees");
         debug!(
             "[{:#x?}] -> {:p}",
             pds.cl_alloc_tree as usize - addr as usize,
             pds.alloc_tree
-        );
-        debug!("---------------------------------------------");
-        debug!("Alloc Free List");
-        debug!(
-            "[{:#x?}] -> {:p}",
-            pds.cl_alloc_free_lists as usize - addr as usize,
-            pds.alloc_free_lists
         );
         debug!("---------------------------------------------");
         debug!("IPC");

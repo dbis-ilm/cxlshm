@@ -1,4 +1,3 @@
-use crate::l0_api::cxl_mutex::{CXLMutex, PetersonLock};
 use crate::l0_api::cxl_primitives::Cacheline;
 use crate::l0_api::host::PeerID;
 use crate::l1_api::cxl::PersistantDataStructs;
@@ -65,17 +64,9 @@ impl<'a> CXLAlloc<'a> {
         // Cast all required pointers for metadata management
         let pages = cxl_shm_size / Frame::SIZE; // CXL_ALLOC_SIZE
         let m = LLFree::metadata_size(&tiering, cxl_shm_size);
-        // TODO size check
-        //if size_of_val(zone) < m.lower + Frame::SIZE
-        //    || !(zone.as_ptr() as usize).is_multiple_of(Frame::SIZE << MAX_ORDER)
-        //{
-        //    error!("invalid memory region");
-        //    return Err(Error::Initialization);
-        //}
-
-        //let (header, zone) = zone.split_last_mut().ok_or(Error::Memory)?;
 
         // Load the persistent state from shared memory
+        // TODO this should be a param instead of discovery here inside the alloc?
         let persistent_state =
             PersistantDataStructs::load(cxl_shm_base as *mut Cacheline, force_reset, &m);
 
@@ -109,7 +100,7 @@ impl<'a> CXLAlloc<'a> {
                     .allocate(Layout::from_size_align(m.local, 64).unwrap())
                     .unwrap()
                     .as_ptr() as *mut u8,
-                m.lower,
+                m.local,
             )
         };
 
@@ -120,11 +111,11 @@ impl<'a> CXLAlloc<'a> {
             lower,
         };
 
+         // This is soooooooo ugly
         let cxl_global_lock: Box<dyn TreesLock> =
-            Box::new(PetersonLock::init(persistent_state.cl_locks).unwrap());
-
-        // This is soooooooo ugly
+            Box::new(persistent_state.mutex);
         let lock_ptr = cxl_global_lock.as_ref() as &dyn TreesLock as *const dyn TreesLock;
+
         let alloc = LLFree::new(pages, init, &tiering, unsafe { &*lock_ptr }, metadata).unwrap();
 
         Ok(Box::new(Self {

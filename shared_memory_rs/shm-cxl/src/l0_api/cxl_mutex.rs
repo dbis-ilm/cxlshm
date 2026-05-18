@@ -407,10 +407,10 @@ impl TreesLock for PetersonLightLock {
 #[derive(Copy, Clone, Debug)]
 pub struct TournamentPetersonLock {
     /// number of participants in the tournament
-    hosts: usize,
+    pub hosts: usize,
     /// Pointer to the first entry of the list of Peterson Locks
     /// that has "threads" entries.
-    state: *mut Cacheline,
+    pub state: *mut Cacheline,
 }
 
 impl CXLState for TournamentPetersonLock {
@@ -421,6 +421,15 @@ impl CXLState for TournamentPetersonLock {
 }
 
 impl TournamentPetersonLock {
+
+    pub fn from_cl_header(cl: *mut Cacheline) -> Self {
+        let state = cxl_read_cacheline(cl);
+        if state.d[0] == 0 {
+            panic!("Invalid header info");
+        }
+        TournamentPetersonLock { hosts: state.d[0] as usize, state: unsafe{cl.add(1)} }
+    }
+
     pub fn print_state(&self) {
         for i in 0..self.hosts {
             let p = PetersonLightLock::from_ptr(unsafe { self.state.add(i * 3) }, 0);
@@ -432,8 +441,9 @@ impl TournamentPetersonLock {
     /// lock will be placed.
     /// `hosts` indicates how many concurrent processes shall be supported.
     pub fn init(base: *mut Cacheline, hosts: usize) -> Self {
-        let t = TournamentPetersonLock { hosts, state: base };
+        let t = TournamentPetersonLock { hosts, state: unsafe{base.add(1)} };
         t.init_locks(1, hosts / 2, hosts / 2);
+        cxl_write!((base, hosts)); // Mark header as correctly initialized
         t
     }
 
@@ -443,7 +453,7 @@ impl TournamentPetersonLock {
 
     fn init_locks(&self, index: usize, less_than: usize, mut size: usize) {
         if index < self.hosts {
-            println!("init_locks(index: {index}, {less_than}, {size})");
+            debug!("init_locks(index: {index}, {less_than}, {size})");
             // init Peterson lock at specified node
             let l = PetersonLightLock::init(unsafe { self.state.add(3 * index) }).unwrap();
             // Set intended PeerIDs for flags of leaf nodes
@@ -451,7 +461,6 @@ impl TournamentPetersonLock {
                 l.set_peerid_for_flag(0, PeerID::from_machine_id((less_than) as u16));
                 l.set_peerid_for_flag(1, PeerID::from_machine_id((less_than + 1) as u16));
             }
-            l.print_state();
 
             // init the left and right subtrees of this node
             size /= 2;
@@ -551,7 +560,8 @@ mod test_nhost {
         let barrier = mem as usize;
         cxl_write!((barrier as *mut Cacheline, 0));
 
-        let cl_locks_start = unsafe { mem.add(1) };
+        let cl_locks_header = unsafe { mem.add(1) };
+        let cl_locks_start = unsafe { mem.add(2) };
         for i in 0..TournamentPetersonLock::required_cxl_shared_state_size() {
             cl_set(unsafe { cl_locks_start.add(3 * i) }, 0x10101);
             cl_set(unsafe { cl_locks_start.add(3 * i + 1) }, 0x10101);
@@ -559,7 +569,8 @@ mod test_nhost {
         }
 
         let lock_slots = MAX_HOSTS;
-        let tpl = TournamentPetersonLock::init(cl_locks_start, lock_slots);
+        let tpl = TournamentPetersonLock::init(cl_locks_header, lock_slots);
+        assert!(cxl_read_cacheline(cl_locks_header).d[0] == lock_slots as u64);
         println!("<<+-+>>");
 
         let mut threads = vec![];
