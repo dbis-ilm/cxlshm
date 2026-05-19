@@ -114,7 +114,7 @@ pub fn cl_set_zero(addr: *mut Cacheline) {
     cl_set(addr, 0)
 }
 
-pub trait CXLState {
+pub trait CXLSharedState {
     /// Retruns how many Cachelines this structure requires
     fn required_cxl_shared_state_size() -> usize;
 }

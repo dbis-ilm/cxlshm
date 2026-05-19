@@ -1,12 +1,10 @@
-use std::io::PipeReader;
-
 use crate::cxl_write;
 use crate::l0_api::cxl_primitives::cl_set_zero;
 use crate::l0_api::cxl_primitives::print_cl_hex;
-use crate::l0_api::cxl_primitives::{CXLState, Cacheline, cxl_read_cacheline};
+use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline, cxl_read_cacheline};
 use crate::l0_api::host::PeerID;
 use llfree::TreesLock;
-use log::debug;
+use log::{trace,debug};
 
 /// Mutex is a lock that guarantees mutual exclusion when used on CXL shared memory.
 /// lock/unclock a blocking.
@@ -105,7 +103,7 @@ impl CXLMutex for PetersonLock {
         Ok(l)
     }
     fn lock(&self) {
-        debug!(">> lock({:?})", self.id);
+        trace!(">> lock({:?})", self.id);
         let other_id: u64 = self.id as u64 ^ 1;
 
         cxl_write!((self.flags[self.id], 1), (self.turn, other_id));
@@ -115,7 +113,7 @@ impl CXLMutex for PetersonLock {
         {}
     }
     fn unlock(&self) {
-        debug!(">> unlock({:?})", self.id);
+        trace!(">> unlock({:?})", self.id);
         cxl_write!((self.flags[self.id], 0));
     }
 }
@@ -293,7 +291,6 @@ impl PetersonLightLock {
     fn is_my_flag(&self) -> bool {
         let cl = cxl_read_cacheline(PetersonLightLock::my_flag(&self));
         let i = PeerID::from_bytes([cl.d[6], cl.d[7]]);
-        println!("{:?} == {:?}", i, PeerID::whoami());
         i.eq(&PeerID::whoami())
     }
 
@@ -322,7 +319,7 @@ impl PetersonLightLock {
     }
 }
 
-impl CXLState for PetersonLightLock {
+impl CXLSharedState for PetersonLightLock {
     fn required_cxl_shared_state_size() -> usize {
         3
     }
@@ -338,7 +335,7 @@ impl CXLMutex for PetersonLightLock {
         Ok(l)
     }
     fn lock(&self) {
-        debug!(
+        trace!(
             "[{:p}] [{:?}] >> lock(F{:?})",
             self.state,
             PeerID::whoami(),
@@ -364,7 +361,7 @@ impl CXLMutex for PetersonLightLock {
             counter += 1;
         }
 
-        debug!(
+        trace!(
             "[{:p}] [{:?}] >!  got lock after {}",
             self.state,
             PeerID::whoami(),
@@ -374,7 +371,7 @@ impl CXLMutex for PetersonLightLock {
         self.set_peerid_for_flag(self.my_idx(), PeerID::whoami());
     }
     fn unlock(&self) {
-        debug!(
+        trace!(
             "[{:p}] [{:?}] !< unlock(F{:?})",
             self.state,
             PeerID::whoami(),
@@ -413,10 +410,10 @@ pub struct TournamentPetersonLock {
     pub state: *mut Cacheline,
 }
 
-impl CXLState for TournamentPetersonLock {
+impl CXLSharedState for TournamentPetersonLock {
     fn required_cxl_shared_state_size() -> usize {
         // 4 Hosts
-        3 * PetersonLightLock::required_cxl_shared_state_size()
+         1 + (3 * PetersonLightLock::required_cxl_shared_state_size())
     }
 }
 
@@ -535,7 +532,7 @@ unsafe impl Sync for TournamentPetersonLock {}
 #[cfg(test)]
 mod test_nhost {
     use crate::l0_api::host::MAX_HOSTS;
-    use crate::l0_api::{cxl_mutex::TournamentPetersonLock, cxl_primitives::CXLState};
+    use crate::l0_api::{cxl_mutex::TournamentPetersonLock, cxl_primitives::CXLSharedState};
     use crate::{
         cxl_write,
         l0_api::{

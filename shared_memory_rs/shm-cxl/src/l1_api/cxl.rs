@@ -1,6 +1,6 @@
 use crate::cxl_write;
 use crate::l0_api::cxl_mutex::TournamentPetersonLock;
-use crate::l0_api::cxl_primitives::CXLState;
+use crate::l0_api::cxl_primitives::CXLSharedState;
 use crate::l0_api::cxl_primitives::Cacheline;
 use crate::l0_api::cxl_primitives::cxl_read_cacheline;
 use crate::l0_api::host::MAX_HOSTS;
@@ -10,78 +10,174 @@ use std::mem::transmute;
 use std::time::SystemTime;
 
 // ------------------------------------------------------
-// CXL Shared Memory Allocator Data Structures
+// CXL Shared Memory Data Structures
 // ------------------------------------------------------
-// Problems: Lock starvation? -> When a host goes down and never comes back?
-// Or is that handeld by Peterson?
+
+/// Header to describe persistent allocation state stored within CXL shared memory.
+/// Using this struct will yield a copy which represents the state during intial read.
+#[repr(C, align(64))]
+#[derive(Debug)]
+struct CXLSharedStateHeader {
+    /// A magic number used to check if the persistent memory contains the allocator state
+    magic: usize, // 1.. Check -> Fast success if valid else continue
+    random: usize, // 2. Check -> roundtrip check to ensure we are only one trying to init
+    magic_valid: usize, // 3. Check -> Signal set once the whole init is done. Others shall spin here?
+    /// The unix timestamp when this structure was created
+    init_timestamp: SystemTime,
+    /// The size used when this structure was initliazed
+    init_param_size: usize,
+}
+
+impl CXLSharedStateHeader {
+    /// Magic marking the meta frame.
+    const MAGIC: usize = 0x_dead_beef;
+
+    /// Check if the Header values are valid
+    pub fn is_valid(&self) -> bool {
+        self.magic == CXLSharedStateHeader::MAGIC
+    }
+
+    /// Transmute Cacheline into the CXLSharedStateHeader
+    pub fn from_shared_state(addr: *mut Cacheline) -> Self {
+        let cl = cxl_read_cacheline(addr);
+        unsafe { transmute::<Cacheline, CXLSharedStateHeader>(cl) }
+    }
+
+    /// addr must be the base addr where CXL shared memory is mapped into this process address space.
+    /// `force_reset` clears all persistent data strucutres.
+    pub fn init(addr_as_cl: *mut Cacheline, shared_memory_size: usize) -> CXLSharedStateHeader {
+        // TODO this needs to be way more sophisitcated!
+        // When we read the line and determine it to be invalid we gotta make sure that its still that before we write?
+        // Or we write and put something random in there, then read again -> still the same random thing then we can be
+        // sure that we won the init?
+
+        // Reset shared state to known inital state
+        // TODO add SystemTime and init_param_size
+        cxl_write!(
+            (addr_as_cl => [
+                (0, CXLSharedStateHeader::MAGIC),
+                (1, 1),
+                (2, 2),
+                (3, 3),
+                (4, 4),
+                (5, shared_memory_size),
+                (6, 6),
+                (7, 7)
+            ])
+        );
+
+
+        let res = CXLSharedStateHeader::from_shared_state(addr_as_cl);
+
+        match res.is_valid() {
+            false => panic!("CXL Header::load: Failed validity check"),
+            true => res,
+        }
+    }
+}
+
+impl CXLSharedState for CXLSharedStateHeader {
+    fn required_cxl_shared_state_size() -> usize {
+        1
+    }
+}
 
 ///
 /// PersistantDataStructs stored in CXL shared memory.
 ///
 /// Layout:
 ///
-/// | [] Header
-/// |-----------------------------------------------
-/// | [] Global Lock
-/// |-----------------------------------------------
-/// | [CLn] MetaData (Trees? Free Logs? IPC data?)
-/// |-----------------------------------------------
-/// | [CLm] Free Space
-///
-/// This structure keeps track of all placed and required persistent structures.
+/// |-------------------------------
+/// | [0] Header
+/// |-------------------------------
+/// | [n] Global Lock
+/// |-------------------------------
+/// | [m] IPC
+/// |-------------------------------
+/// | [l] Alloc
+/// |-------------------------------
+/// | < Free Space >
+/// |-------------------------------
 ///
 #[derive(Debug)]
 pub struct PersistantDataStructs<'a> {
+    base: *mut Cacheline,
+
     // Header
-    cl_header: *mut Cacheline,
-    header: Header, // TODO make this into an object that handles easier than a mut pointer to header.
+    header: CXLSharedStateHeader, // A snapshot of the header when this structure was created.
 
     // Global lock
     pub mutex: TournamentPetersonLock,
+
+    // IPC specifics
+    cl_ipc_base: *mut Cacheline,
 
     // Allocator specifcs
     // Tree for big allocations
     cl_alloc_tree: *mut Cacheline,
     pub alloc_tree: &'a mut [u8],
 
-    // IPC specifics
-    cl_ipc_base: *mut Cacheline,
-    ipc_base: &'a mut [u8],
-
     // Pointer to where the actual allocatable memory is located.
     pub cl_free_space_start: *mut Cacheline,
 }
 impl<'a> PersistantDataStructs<'a> {
+
+    /*
+    pub fn init(base: *mut Cacheline, cxl_shm_size: usize) -> PersistantDataStructs<'a> {
+        let mut next_cl = base;
+
+        // First Element is the header
+        let header = CXLSharedStateHeader::init(base, cxl_shm_size);
+        next_cl = unsafe { next_cl.add(CXLSharedStateHeader::required_cxl_shared_state_size()) };
+
+        // Second Element is the Global Lock
+        let tpl = TournamentPetersonLock::init(next_cl, MAX_HOSTS);
+        next_cl = unsafe { next_cl.add(TournamentPetersonLock::required_cxl_shared_state_size()) };
+
+        // Third is the IPC state structure
+        let ipc_start = next_cl;
+        next_cl = unsafe { next_cl.add(1024) };
+
+        // Fourth is the Allocator state
+        let box_cxl_alloc = match CXLAlloc::create(next_cl, p.size, true, os_alloc) {
+            Ok(v) => v,
+            Err(e) => panic!("{:?}", e),
+        };
+
+        // Rest is free space
+
+        PersistantDataStructs{
+            base,
+            header,
+            mutex: tpl,
+        }
+    }
+     */
+
     /// addr must be the base addr where CXL shared memory is mapped into this process address space.
     /// `force_rest` clears all persistent data strucutres.
     pub fn load(
         addr: *mut Cacheline,
-        force_rest: bool,
+        force_reset: bool,
         metasizes: &MetaSize,
     ) -> PersistantDataStructs<'a> {
-        let header = Header::load(addr, force_rest);
-
-        // Advance  cacheline pointer by required cachelines
-        let mut next_cl = unsafe { addr.add(1) };
+        let header = CXLSharedStateHeader::init(addr, 256<<30); // TODO should be param
+        let mut next_cl = unsafe { addr.add(CXLSharedStateHeader::required_cxl_shared_state_size()) };
         assert!(next_cl as usize % 64 == 0);
 
         // Init global lock
-        let cls = TournamentPetersonLock::required_cxl_shared_state_size() + 1; // First is header
-        let tpl = match force_rest {
+        let tpl = match force_reset {
              true => TournamentPetersonLock::init(next_cl, MAX_HOSTS),
              false => TournamentPetersonLock::from_cl_header(next_cl)
         };
-
-
-        // Advance  cacheline pointer by required cachelines
-        next_cl = unsafe { next_cl.add(cls) };
+        next_cl = unsafe { next_cl.add(TournamentPetersonLock::required_cxl_shared_state_size()) };
         assert!(next_cl as usize % 64 == 0);
 
         // Init alloc state
         let cl_alloc_tree = next_cl;
         let alloc_tree =
             unsafe { std::slice::from_raw_parts_mut(cl_alloc_tree as *mut u8, metasizes.trees) };
-        if force_rest {
+        if force_reset {
             debug!("Resetting trees...");
             // TODO this can be faster for sure
             for i in 0..metasizes.trees / 64 {
@@ -105,13 +201,12 @@ impl<'a> PersistantDataStructs<'a> {
         assert!(next_cl as usize % 64 == 0);
 
         let pds = PersistantDataStructs {
+            base: addr,
             header,
-            cl_header: addr,
             mutex: tpl,
             cl_alloc_tree,
             alloc_tree,
             cl_ipc_base,
-            ipc_base,
             cl_free_space_start: next_cl,
         };
 
@@ -121,7 +216,7 @@ impl<'a> PersistantDataStructs<'a> {
         debug!("MetaData Header");
         debug!(
             "[{:#x?}] -> {:#x?}",
-            pds.cl_header as usize - addr as usize,
+            pds.base as usize - addr as usize,
             pds.header
         );
         debug!("---------------------------------------------");
@@ -137,9 +232,8 @@ impl<'a> PersistantDataStructs<'a> {
         debug!("---------------------------------------------");
         debug!("IPC");
         debug!(
-            "[{:#x?}] -> {:p}",
+            "[{:#x?}] -> 1024",
             pds.cl_ipc_base as usize - addr as usize,
-            pds.ipc_base
         );
         debug!("---------------------------------------------");
         debug!("Free space start");
@@ -147,64 +241,5 @@ impl<'a> PersistantDataStructs<'a> {
         debug!("<------------------------------------------->");
 
         pds
-    }
-}
-
-/// Header to describe persistent allocation state stored within CXL shared memory.
-/// Using this struct will yield a copy which represents the state during intial read.
-#[repr(C, align(64))]
-#[derive(Debug)]
-struct Header {
-    /// A magic number used to check if the persistent memory contains the allocator state
-    magic: usize, // 1.. Check -> Fast success if valid else continue
-    random: usize, // 2. Check -> roundtrip check to ensure we are only one trying to init
-    magic_valid: usize, // 3. Check -> Signal set once the whole init is done. Others shall spin here?
-    /// The unix timestamp when this structure was created
-    init_timestamp: SystemTime,
-    /// The size used when this structure was initliazed
-    init_param_size: usize,
-}
-
-impl Header {
-    /// Magic marking the meta frame.
-    const MAGIC: usize = 0x_dead_beef;
-
-    pub fn is_valid(&self) -> bool {
-        self.magic == Header::MAGIC
-    }
-
-    /// addr must be the base addr where CXL shared memory is mapped into this process address space.
-    /// `force_rest` clears all persistent data strucutres.
-    pub fn load(addr_as_cl: *mut Cacheline, force_rest: bool) -> Header {
-        // TODO this needs to be way more sophisitcated!
-        // When we read the line and determine it to be invalid we gotta make sure that its still that before we write?
-        // Or we write and put something random in there, then read again -> still the same random thing then we can be
-        // sure that we won the init?
-
-        if force_rest {
-            // Reset shared state to known inital state
-            // TODO add SystemTime and init_param_size
-            cxl_write!(
-                (addr_as_cl => [
-                    (0, Header::MAGIC),
-                    (1, 1),
-                    (2, 2),
-                    (3, 3),
-                    (4, 4),
-                    (5, 256000000000),
-                    (6, 6),
-                    (7, 7)
-                ])
-            );
-        }
-
-        // Cache bypassing read directly from CXL memory
-        let cl = cxl_read_cacheline(addr_as_cl);
-        let res = unsafe { transmute::<Cacheline, Header>(cl) };
-
-        match res.is_valid() {
-            false => panic!("CXL Header::load: Failed validity check"),
-            true => res,
-        }
     }
 }

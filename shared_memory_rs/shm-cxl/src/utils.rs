@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 pub const DEFAULT_DEVDAX_PATH: &str = "/dev/dax0.0";
-pub const DEFAULT_DEVDAX_MEM_SIZE: usize = 1 << 30;
+pub const DEFAULT_DEVDAX_MEM_SIZE: usize = 256 << 30;
 
 pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
     // open

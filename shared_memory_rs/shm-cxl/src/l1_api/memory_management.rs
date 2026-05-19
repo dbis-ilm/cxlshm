@@ -1,6 +1,7 @@
 use crate::cxl_write;
 use crate::l0_api::cxl_primitives::Cacheline;
 use crate::l0_api::host::PeerID;
+use crate::l1_api::cxl::PersistantDataStructs;
 use crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc;
 use crate::l1_api::mm_alloc_os;
 use allocator_api2::alloc::Allocator;
@@ -189,11 +190,7 @@ impl MemoryManager {
                         return Err(anyhow!(std::io::Error::last_os_error()));
                     }
 
-                    // TODO discover state
-                    // 1. Check/Set Header
-                    // 3. Check/Set Alloc config
-                    // 2. Check/Set IPC config
-                    // 4. Rest is free space
+                    //let pds = PersistantDataStructs::init(ptr as *mut Cacheline, p.size);
 
                     // Now init the CXL shared memory allocator
                     box_cxl_alloc = match CXLAlloc::create(ptr as *mut u8, p.size, true, os_alloc) {
