@@ -1,6 +1,5 @@
 use crate::cxl_write;
 use crate::l0_api::cxl_primitives::cl_set_zero;
-use crate::l0_api::cxl_primitives::print_cl_hex;
 use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline, cxl_read_cacheline};
 use crate::l0_api::host::PeerID;
 use llfree::TreesLock;
@@ -120,9 +119,9 @@ impl CXLMutex for PetersonLock {
 
 impl PetersonLock {
     pub fn print_state(&self) {
-        print_cl_hex(self.turn);
-        print_cl_hex(self.flags[0]);
-        print_cl_hex(self.flags[1]);
+        Cacheline::print_hex(self.turn);
+        Cacheline::print_hex(self.flags[0]);
+        Cacheline::print_hex(self.flags[1]);
     }
 }
 
@@ -152,7 +151,7 @@ mod test_two_hosts {
         cxl_write,
         l0_api::{
             cxl_mutex::{CXLMutex, PetersonLock},
-            cxl_primitives::{Cacheline, cl_set, cxl_read_cacheline, print_cl_hex},
+            cxl_primitives::{Cacheline, cl_set, cxl_read_cacheline},
             host,
         },
         utils::open_test_cxl_dev,
@@ -180,14 +179,14 @@ mod test_two_hosts {
         lock.unlock();
 
         lock.print_state();
-        print_cl_hex(counter);
+        Cacheline::print_hex(counter);
 
         lock.lock();
         cxl_write!((counter, cxl_read_cacheline(counter).d[0] + 1));
         lock.unlock();
 
         lock.print_state();
-        print_cl_hex(counter);
+        Cacheline::print_hex(counter);
 
         println!("<<+>>");
 
@@ -223,7 +222,7 @@ mod test_two_hosts {
         println!("<<+A+>>");
         h.join().unwrap();
 
-        print_cl_hex(counter);
+        Cacheline::print_hex(counter);
         assert!(cxl_read_cacheline(counter).d[0] == 4);
     }
 }
@@ -313,9 +312,9 @@ impl PetersonLightLock {
 
     pub fn print_state(&self) {
         println!("[{:p}] PetersonLightLock", self.state);
-        print_cl_hex(self.turn());
-        print_cl_hex(self.flag_0());
-        print_cl_hex(self.flag_1());
+        Cacheline::print_hex(self.turn());
+        Cacheline::print_hex(self.flag_0());
+        Cacheline::print_hex(self.flag_1());
     }
 }
 
@@ -562,7 +561,7 @@ mod test_nhost {
             cl_set(unsafe { cl_locks_start.add(3 * i + 2) }, 0x10101);
         }
 
-        let lock_slots = MAX_HOSTS;
+        let lock_slots = 8;
         let tpl = TournamentPetersonLock::init(cl_locks_header, lock_slots);
         assert!(cxl_read_cacheline(cl_locks_header).d[0] == lock_slots as u64);
         println!("<<+-+>>");

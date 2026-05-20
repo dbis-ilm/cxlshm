@@ -11,13 +11,23 @@ pub struct Cacheline {
     pub d: [u64; 8],
 }
 
-pub fn print_cl_hex(c: *mut Cacheline) {
-    print!("{c:p}: ");
-    let v = unsafe { c.as_ref().unwrap() };
-    for i in 0..8 {
-        print!("{:#010x} ", v.d[i]);
+impl Cacheline {
+    pub fn from_b0(b0: u64) -> Self {
+        Cacheline { d: [b0,0,0,0,0,0,0,0]
+        }
     }
-    println!("");
+    pub fn empty() -> Self {
+        Cacheline { d: [0,0,0,0,0,0,0,0] }
+    }
+
+    pub fn print_hex(c: *mut Cacheline) {
+        print!("{c:p}: ");
+        let v = unsafe { c.as_ref().unwrap() };
+        for i in 0..8 {
+            print!("{:#010x} ", v.d[i]);
+        }
+        println!("");
+    }
 }
 
 /// Primitives to read and write CXL shared memory.

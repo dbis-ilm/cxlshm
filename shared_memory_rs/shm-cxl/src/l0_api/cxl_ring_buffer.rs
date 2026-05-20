@@ -29,13 +29,13 @@ pub enum RingError {
 #[derive(Clone, Copy, Debug)]
 pub struct CXLRingBuffer {
     base: *mut Cacheline,
-    local_head_counter: u64,
     local_tail_counter: u64,
+    local_head_counter: u64,
 }
 
 impl CXLRingBuffer {
     //
-    fn header(&self) -> *mut Cacheline {
+    pub fn header(&self) -> *mut Cacheline {
         self.base
     }
     fn tail_cl(&self) -> *mut Cacheline {
@@ -49,13 +49,15 @@ impl CXLRingBuffer {
     }
 
     pub fn from_cl(base_cl: *mut Cacheline) -> Self {
-        CXLRingBuffer { base: base_cl, local_head_counter: 0, local_tail_counter: 0 }
+        CXLRingBuffer { base: base_cl, local_tail_counter: 0, local_head_counter: 0 }
     }
 
     /// Create a ringbuffer structue at `base_cl`.
     /// Caller is allowed to read
     /// `writer` is allowed to write
     pub fn init(base_cl: *mut Cacheline, reader: &PeerID, writer: &PeerID) -> Self {
+        trace!("init(reader {reader:?}, writer {writer:?})");
+
         let l = CXLRingBuffer::from_cl(base_cl);
 
         let reader = reader.to_bytes();
@@ -80,22 +82,22 @@ impl CXLRingBuffer {
         trace!("try_push");
         // TODO check if allowed to put
 
-        if (self.local_head_counter - self.local_tail_counter) as usize >= RING_CAPACITY {
-            self.local_tail_counter = cxl_read_cacheline(self.tail_cl()).d[0];
-            if (self.local_head_counter - self.local_tail_counter) as usize >= RING_CAPACITY {
+        if (self.local_tail_counter - self.local_head_counter) as usize >= RING_CAPACITY {
+            self.local_head_counter = cxl_read_cacheline(self.tail_cl()).d[0];
+            if (self.local_tail_counter - self.local_head_counter) as usize >= RING_CAPACITY {
                 return Err(RingError::Full);
             }
         }
 
-        let idx = (self.local_head_counter as usize) % RING_CAPACITY;
+        let idx = (self.local_tail_counter as usize) % RING_CAPACITY;
         let slot_cl = unsafe { self.slots().add(idx) };
         cxl_write_cl(slot_cl, entry);
 
         // Update state
         cxl_write!(
-            (self.head_cl(), self.local_head_counter.wrapping_add(1))
+            (self.head_cl(), self.local_tail_counter.wrapping_add(1))
         );
-        self.local_head_counter = self.local_head_counter.add(1);
+        self.local_tail_counter = self.local_tail_counter.add(1);
 
         Ok(())
     }
@@ -104,22 +106,22 @@ impl CXLRingBuffer {
         trace!("try_pop");
         // TODO check if allowed to pop
 
-        if self.local_head_counter == self.local_tail_counter {
+        if self.local_tail_counter == self.local_head_counter {
             let head_counter = cxl_read_cacheline(self.head_cl()).d[0];
-            self.local_head_counter = head_counter;
-            if head_counter == self.local_tail_counter {
+            self.local_tail_counter = head_counter;
+            if head_counter == self.local_head_counter {
                 return Err(RingError::Empty);
             }
         }
 
-        let idx = self.local_tail_counter as usize % RING_CAPACITY;
+        let idx = self.local_head_counter as usize % RING_CAPACITY;
         let slot_cl = unsafe { self.slots().add(idx) };
 
         // Update state
         cxl_write!(
-            (self.tail_cl(), self.local_tail_counter.wrapping_add(1))
+            (self.tail_cl(), self.local_head_counter.wrapping_add(1))
         );
-        self.local_tail_counter = self.local_tail_counter.wrapping_add(1);
+        self.local_head_counter = self.local_head_counter.wrapping_add(1);
 
         Ok(cxl_read_cacheline(slot_cl))
     }

@@ -11,43 +11,22 @@
 //!   index 5:  2 -> 1
 //!
 
-use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline};
+use crate::cxl_write;
+use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline, cl_set_zero, cxl_read_cacheline};
 use crate::l0_api::cxl_ring_buffer::{CXLRingBuffer, RingError};
 use crate::l0_api::host::{self, PeerID, PeerMachineID};
 use anyhow::{Result, anyhow};
-use log::trace;
-use std::mem::transmute;
+use log::{debug, trace};
 use std::time::{Duration, Instant};
 
 /// Sentinel meaning "this message has no accociated CXL object".
 pub const IPC_NO_OFFSET: u64 = u64::MAX;
 
-#[inline]
-fn ring_index(src: usize, dst: usize, n: usize) -> usize {
-    debug_assert!(src != dst && src < n && dst < n);
-    src * (n - 1) + if dst > src { dst - 1 } else { dst }
-}
-#[inline]
-fn ring_base_cl(ipc_base_cl: *mut Cacheline, src: usize, dst: usize, n: usize) -> *mut Cacheline {
-    let idx = ring_index(src, dst, n) as isize;
-    let stride =
-        CXLRingBuffer::from_cl(ipc_base_cl).required_cxl_shared_state_cachelines() as isize;
-    unsafe { ipc_base_cl.offset(idx * stride) }
-}
-
-/// what the receiver gets from "await_msg"
-#[derive(Clone, Copy, Debug)]
-pub struct IpcRecv {
-    pub sender_host: PeerMachineID,
-    pub obj_offset: Option<u64>, // pointer to memory object?
-    pub user_tag: u64,
-}
-
 ///
 pub struct IpcEndpoint {
-    state: *mut Cacheline,
+    base: *mut Cacheline,
 
-    n_hosts: u16,
+    n_hosts: u16, // Assumed to be constant during lifetime
 
     writers: Vec<Option<CXLRingBuffer>>,
     readers: Vec<Option<CXLRingBuffer>>,
@@ -55,140 +34,182 @@ pub struct IpcEndpoint {
 }
 
 impl IpcEndpoint {
-    /// Creates the Endpoint using `cl` assuming that all shared state has already been created.
-    pub fn from_cl(cl: *mut Cacheline) -> Self {
-        let host_id = PeerID::whoami().machine_id;
+    #[inline]
+    fn rb_start(base: *mut Cacheline) -> *mut Cacheline {
+        // Need to skip the header
+        unsafe { base.add(1) }
+    }
+    /// `id` starts at 1 but when used as an index we need to convert
+    #[inline]
+    fn peer_to_index(id: PeerMachineID) -> usize {
+        (id - 1) as usize
+    }
+    fn is_this_machine(peer: PeerMachineID) -> bool {
+        PeerID::whoami().machine_id == peer
+    }
 
-        let n_hosts = 4;
+    fn peer_to_writer(&mut self, peer: PeerMachineID) -> &mut CXLRingBuffer {
+        self.writers[IpcEndpoint::peer_to_index(peer)]
+            .as_mut()
+            .unwrap()
+    }
+    fn peer_to_reader(&mut self, peer: PeerMachineID) -> &mut CXLRingBuffer {
+        self.readers[IpcEndpoint::peer_to_index(peer)]
+            .as_mut()
+            .unwrap()
+    }
 
-        let mut writers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
-        let mut readers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
-
-        for peer in 0..n_hosts {
-            if peer == host_id {
-                continue;
-            }
-            let w_base = ring_base_cl(cl, host_id.into(), peer.into(), n_hosts.into());
-            let r_base = ring_base_cl(cl, peer.into(), host_id.into(), n_hosts.into());
-            writers[peer as usize] = Some(CXLRingBuffer::from_cl(w_base));
-            readers[peer as usize] = Some(CXLRingBuffer::from_cl(r_base));
-        }
-
-        IpcEndpoint {
-            state: cl,
-            n_hosts,
-            writers,
-            readers,
-            rr_cursor: 0,
-        }
+    fn ring_base_cl(
+        base: *mut Cacheline,
+        src: PeerMachineID,
+        dst: PeerMachineID,
+        n: PeerMachineID,
+    ) -> *mut Cacheline {
+        debug_assert!(src != dst);
+        debug_assert!(src <= n);
+        debug_assert!(dst <= n);
+        let idx = (src * (n - 1) + if dst > src { dst - 1 } else { dst }) as isize;
+        debug!("ring_base_cl {src} {dst} {n} -> {idx}");
+        let stride = CXLRingBuffer::from_cl(IpcEndpoint::rb_start(base))
+            .required_cxl_shared_state_cachelines() as isize;
+        unsafe { IpcEndpoint::rb_start(base).offset(idx * stride) }
     }
 
     /// Creates all necessary data structure for the given number of `n_hosts` starting at `base`.
     pub fn init(base: *mut Cacheline, n_hosts: PeerMachineID) -> Result<Self> {
         assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
+        let host_id = PeerID::whoami().machine_id;
+
+        debug!("init({base:?}, {n_hosts}) as {host_id}");
+
+        // Init header line
+        cl_set_zero(base);
+        cxl_write!((base, n_hosts as u64));
+
+        // Create all rings
+        let mut cl_addr = IpcEndpoint::rb_start(base);
+        for src in 1..n_hosts + 1 {
+            for dst in 1..n_hosts + 1 {
+                if src == dst {
+                    continue;
+                }
+                let rb = CXLRingBuffer::init(
+                    cl_addr,
+                    &PeerID::from_machine_id(src),
+                    &PeerID::from_machine_id(dst),
+                );
+                cl_addr = unsafe { cl_addr.add(rb.required_cxl_shared_state_cachelines()) };
+
+                debug!("{src} -> {dst}: {rb:?}");
+            }
+        }
+
+        Ok(IpcEndpoint::from_cl(base))
+    }
+
+    /// Creates the Endpoint using `base` assuming that all shared state has already been created.
+    /// Uses `base` as a header to derive necessary parameters.
+    pub fn from_cl(base: *mut Cacheline) -> Self {
+        let host_id = PeerID::whoami();
+
+        // Get header to derive structure sizes
+        let header_cl = cxl_read_cacheline(base);
+        let n_hosts = header_cl.d[0] as u16;
+        assert!(n_hosts >= 2);
 
         let mut writers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
         let mut readers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
 
-        // Create all rings
-        let host_id = PeerID::whoami().machine_id;
-        for src in 0..n_hosts {
-            for dst in 0..n_hosts {
-                if src == dst {
-                    continue;
-                }
-                let rb_base = ring_base_cl(base, src.into(), dst.into(), n_hosts.into());
-                let rb = CXLRingBuffer::init(
-                    rb_base,
-                    &PeerID::from_machine_id(src),
-                    &PeerID::from_machine_id(dst),
-                );
-                if src == host_id {
-                    readers.push(Some(rb));
-                } else if dst == host_id {
-                    writers.push(Some(rb));
-                }
+        for peer_id_m in 1..n_hosts + 1 {
+            if peer_id_m == host_id.machine_id {
+                continue;
             }
+            let peer_id = PeerID::from_machine_id(peer_id_m);
+            let rb = Some(CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
+                base,
+                host_id.machine_id,
+                peer_id.machine_id,
+                n_hosts.into(),
+            )));
+            writers[(peer_id_m - 1) as usize] = rb;
+            readers[(peer_id_m - 1) as usize] = rb;
+            debug!("{} -> {peer_id_m}: {rb:?}", host_id.machine_id);
         }
 
-        Ok(IpcEndpoint {
-            state: base,
+        debug!("writers: {writers:?}");
+        debug!("readers: {readers:?}");
+
+        IpcEndpoint {
+            base,
             n_hosts,
             writers,
             readers,
             rr_cursor: 0,
-        })
+        }
     }
 
-    /// Send a message to the `target_host`
-    ///
-    /// 'obj_offset = None' - pure notification.
-    /// 'obj_offset= Some(o)' - peer can resolve 'o' against the CXL base
-    pub fn try_send_to(&mut self, target_host: u16, payload: &Cacheline) -> Result<()> {
-        trace!("IPC::send {target_host} {payload:?}");
-        if target_host == host::MACHINE_ID_INVALID {
+    /// Send `Payload` to the `target_peer`
+    pub fn try_send_to(&mut self, target_peer: PeerMachineID, payload: &Cacheline) -> Result<()> {
+        if target_peer == host::MACHINE_ID_INVALID {
             return Err(anyhow!("ipc send: cannot send invalid machine id"));
         }
-        if target_host == PeerID::whoami().machine_id {
-            return Err(anyhow!("ipc send: cannot send to self"));
-        }
-        if target_host >= self.n_hosts {
+        if target_peer > self.n_hosts {
             return Err(anyhow!(
                 "ipc send: target_host={} out of range (n_hosts={})",
-                target_host,
+                target_peer,
                 self.n_hosts
             ));
         }
+        if IpcEndpoint::is_this_machine(target_peer) {
+            return Err(anyhow!("ipc send: cannot send to self"));
+        }
 
-        let writer = self.writers[target_host as usize]
-            .as_mut()
-            .expect("writer slot populated for valid target");
-        match writer.try_push(&payload) {
+        let rb = self.peer_to_writer(target_peer);
+        debug!("try_send_to({target_peer}, {payload:?}) -> {rb:?}");
+        match rb.try_push(&payload) {
             Ok(()) => Ok(()),
             Err(RingError::Full) => Err(anyhow!(
                 "ipc send: inbox[{}->{}] full",
                 PeerID::whoami().machine_id,
-                target_host
+                target_peer
             )),
             Err(e) => Err(anyhow!("ipc send: {:?}", e)),
         }
     }
 
-    /// Block until a message arrives from `peer` specifically.
-    /// Other peers' messages remain queued.
-    pub fn try_await_from(
+    /// Block until a message arrives from `peer` specifically or `timeout` runs out.
+    pub fn try_pop_from(
         &mut self,
-        peer: PeerMachineID,
+        target_peer: PeerMachineID,
         timeout: Option<Duration>,
     ) -> Result<(PeerID, Cacheline)> {
-        trace!("IPC::await_from {peer}");
-        if peer == host::MACHINE_ID_INVALID {
-            return Err(anyhow!("ipc send: cannot send invalid machine id"));
+        trace!("try_pop_from({target_peer} {timeout:?})");
+
+        if target_peer == host::MACHINE_ID_INVALID {
+            return Err(anyhow!("try_pop_from: cannot pop from invalid machine id"));
         }
-        if peer == PeerID::whoami().machine_id {
-            return Err(anyhow!("ipc await_from: cannot wait on self"));
-        }
-        if peer >= self.n_hosts {
+        if target_peer > self.n_hosts {
             return Err(anyhow!(
-                "ipc await_from: peer={peer} out of range (n_hosts={})",
+                "try_pop_from: peer={target_peer} out of range (n_hosts={})",
                 self.n_hosts
             ));
         }
+        if IpcEndpoint::is_this_machine(target_peer) {
+            return Err(anyhow!("try_pop_from: cannot pop on self"));
+        }
 
-        let reader = self.readers[peer as usize]
-            .as_mut()
-            .ok_or_else(|| anyhow!("ipc await_from: peer={peer} reader missing"))?;
-
+        let rb = self.peer_to_reader(target_peer);
         let start = Instant::now();
         loop {
-            match reader.try_pop() {
+            match rb.try_pop() {
                 Ok(cl) => {
-                    return Ok((PeerID::from_machine_id(peer), cl));
+                    debug!("try_pop_from({target_peer:?}) -> {rb:?} -> {cl:?}");
+                    return Ok((PeerID::from_machine_id(target_peer), cl));
                 }
                 Err(RingError::Empty) => {
                     if let Some(t) = timeout {
                         if start.elapsed() >= t {
-                            return Err(anyhow!("ipc await_from: timeout"));
+                            return Err(anyhow!("try_pop_from: timeout"));
                         }
                     }
                     std::hint::spin_loop();
@@ -199,8 +220,8 @@ impl IpcEndpoint {
     }
 
     ///  Non-blocking. Polls all inbox readers round-robin.
-    pub fn try_recv_any(&mut self) -> Result<Option<(PeerID, Cacheline)>> {
-        trace!("IPC::try_recv_any");
+    pub fn try_pop_any(&mut self) -> Result<Option<(PeerID, Cacheline)>> {
+        trace!("IPC::try_pop_any");
         let n = self.n_hosts as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
@@ -223,12 +244,11 @@ impl IpcEndpoint {
         Ok(None)
     }
 
-    /// Block until a message arrives, or `timeout` elapses.
-    /// `timeout = None` blocks forever.
-    pub fn await_msg(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Cacheline)> {
+    /// Block until any message arrives, or `timeout` elapses.
+    pub fn await_any_msg(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Cacheline)> {
         let start = Instant::now();
         loop {
-            if let Some(r) = self.try_recv_any()? {
+            if let Some(r) = self.try_pop_any()? {
                 return Ok(r);
             }
 
@@ -246,11 +266,9 @@ unsafe impl Send for IpcEndpoint {}
 
 impl CXLSharedState for IpcEndpoint {
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        // How many directed inbox rings are needed for "n_hosts" hosts.
-        // N * (N-1)
-        let rings_needed = (self.n_hosts * (self.n_hosts.saturating_sub(1))) as usize;
-
-        (rings_needed * 20) as usize // TODO
+        // Header + (N * (N-1)) / 2 Ringbuffer for full mesh of N hosts
+        let rings_needed = (self.n_hosts * (self.n_hosts.saturating_sub(1))) as usize / 2;
+        1 + rings_needed
     }
 }
 
@@ -258,6 +276,7 @@ impl CXLSharedState for IpcEndpoint {
 mod test {
     use crate::l0_api::host;
     use crate::l0_api::host::PeerID;
+    use crate::l0_api::host::PeerMachineID;
     use crate::l1_api::ipc::Cacheline;
     use crate::l1_api::ipc::IpcEndpoint;
     use crate::utils::open_test_cxl_dev;
@@ -265,29 +284,32 @@ mod test {
 
     #[test]
     fn base() {
-        let (base, _) = open_test_cxl_dev();
+        let (mut base, _) = open_test_cxl_dev();
 
-        let hosts = 3;
+        base = unsafe { base.add(4096) };
 
-        let ie = IpcEndpoint::init(base, hosts).unwrap();
+        let hosts: PeerMachineID = 3;
+
+        IpcEndpoint::init(base, hosts).unwrap();
 
         let base_ptr = base as usize;
         let mut threads = vec![];
-        for i in 0..hosts {
+        for machine_id in 1..hosts + 1 {
             threads.push(thread::spawn(move || {
-                host::set_machine_id(i + 1);
+                host::set_machine_id(machine_id);
                 let my_id = PeerID::whoami();
 
                 let mut my_ipc_ep = IpcEndpoint::from_cl(base_ptr as *mut Cacheline);
+                assert_eq!(hosts, my_ipc_ep.n_hosts);
 
-                let mut dummy_data = Cacheline {
-                    d: [1, 2, 3, 4, 5, 6, 7, 8],
-                };
+                let mut dummy_data = Cacheline::empty();
 
-                // Send a message to all
-                for i in 0..hosts {
-                    let target_machine = PeerID::from_machine_id(i + 1);
+                // Send a message to all hosts using their machine_id
+                for i in 1..hosts + 1 {
+                    let target_machine = PeerID::from_machine_id(i);
+                    // Store target in payload -> helps us check if we got the correct message back
                     dummy_data.d[0] = target_machine.machine_id as u64;
+                    dummy_data.d[1] = my_id.machine_id as u64;
                     let res = my_ipc_ep.try_send_to(target_machine.machine_id, &dummy_data);
                     if target_machine.eq(&my_id) {
                         assert!(res.is_err());
@@ -296,16 +318,19 @@ mod test {
                     }
                 }
 
-                // Check that we recieved a message from all
-                for i in 0..hosts {
-                    let target_machine = PeerID::from_machine_id(i + 1);
-                    let res = my_ipc_ep.try_await_from(target_machine.machine_id, None);
+                // Check that we recieved the correct message from all hosts
+                for i in 1..hosts + 1 {
+                    let target_machine = PeerID::from_machine_id(i);
+                    let res = my_ipc_ep.try_pop_from(target_machine.machine_id, None);
+                    // Expected to fail for i == my_id as we cant wait on messges from our own host
                     if target_machine.eq(&my_id) {
                         assert!(res.is_err());
                     } else {
                         let (res_peer, res_msg) = res.unwrap();
                         assert_eq!(res_peer.machine_id, target_machine.machine_id);
+                        // Make sure that payload contains correct host id
                         assert_eq!(res_msg.d[0], target_machine.machine_id as u64);
+                        assert_eq!(res_msg.d[1], my_id.machine_id as u64);
                     }
                 }
             }));
