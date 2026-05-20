@@ -38,10 +38,10 @@ impl CXLRingBuffer {
     pub fn header(&self) -> *mut Cacheline {
         self.base
     }
-    fn tail_cl(&self) -> *mut Cacheline {
+    fn head_cl(&self) -> *mut Cacheline {
         unsafe { self.base.add(1) }
     }
-    fn head_cl(&self) -> *mut Cacheline {
+    fn tail_cl(&self) -> *mut Cacheline {
         unsafe { self.base.add(2) }
     }
     fn slots(&self) -> *mut Cacheline {
@@ -71,8 +71,8 @@ impl CXLRingBuffer {
             (3, writer[1])
         ]));
         // Clear head and tail cachelines
-        cl_set_zero(l.tail_cl());
         cl_set_zero(l.head_cl());
+        cl_set_zero(l.tail_cl());
 
         l
     }
@@ -83,7 +83,7 @@ impl CXLRingBuffer {
         // TODO check if allowed to put
 
         if (self.local_tail_counter - self.local_head_counter) as usize >= RING_CAPACITY {
-            self.local_head_counter = cxl_read_cacheline(self.tail_cl()).d[0];
+            self.local_head_counter = cxl_read_cacheline(self.head_cl()).d[0];
             if (self.local_tail_counter - self.local_head_counter) as usize >= RING_CAPACITY {
                 return Err(RingError::Full);
             }
@@ -95,7 +95,7 @@ impl CXLRingBuffer {
 
         // Update state
         cxl_write!(
-            (self.head_cl(), self.local_tail_counter.wrapping_add(1))
+            (self.tail_cl(), self.local_tail_counter.wrapping_add(1))
         );
         self.local_tail_counter = self.local_tail_counter.add(1);
 
@@ -107,7 +107,7 @@ impl CXLRingBuffer {
         // TODO check if allowed to pop
 
         if self.local_tail_counter == self.local_head_counter {
-            let head_counter = cxl_read_cacheline(self.head_cl()).d[0];
+            let head_counter = cxl_read_cacheline(self.tail_cl()).d[0];
             self.local_tail_counter = head_counter;
             if head_counter == self.local_head_counter {
                 return Err(RingError::Empty);
@@ -117,13 +117,15 @@ impl CXLRingBuffer {
         let idx = self.local_head_counter as usize % RING_CAPACITY;
         let slot_cl = unsafe { self.slots().add(idx) };
 
+        let cl = cxl_read_cacheline(slot_cl);
+
         // Update state
         cxl_write!(
-            (self.tail_cl(), self.local_head_counter.wrapping_add(1))
+            (self.head_cl(), self.local_head_counter.wrapping_add(1))
         );
         self.local_head_counter = self.local_head_counter.wrapping_add(1);
 
-        Ok(cxl_read_cacheline(slot_cl))
+        Ok(cl)
     }
 }
 
@@ -148,8 +150,8 @@ mod test {
     use std::time::SystemTime;
 
     fn rb_is_empty(rb: &CXLRingBuffer) -> bool {
-        let head = cxl_read_cacheline(rb.head_cl()).d[0];
-        let tail = cxl_read_cacheline(rb.tail_cl()).d[0];
+        let head = cxl_read_cacheline(rb.tail_cl()).d[0];
+        let tail = cxl_read_cacheline(rb.head_cl()).d[0];
         println!("[{:p}] head: {head:?} | tail: {tail:?}", rb.base);
         head == tail
     }
@@ -235,7 +237,7 @@ mod test {
             let mut rb = CXLRingBuffer::from_cl(mem_ptr as *mut Cacheline);
             let mut stalled = 0;
             let start = SystemTime::now();
-            for i in 0..target {
+            for _i in 0..target {
                 loop {
                     let res = rb.try_pop();
                     if res.is_ok() {
