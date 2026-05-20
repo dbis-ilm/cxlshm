@@ -156,6 +156,16 @@ mod test {
         head == tail
     }
 
+    fn rb_is_full(rb: &mut CXLRingBuffer) -> bool {
+        if (rb.local_tail_counter - rb.local_head_counter) as usize >= RING_CAPACITY {
+            rb.local_head_counter = cxl_read_cacheline(rb.head_cl()).d[0];
+            if (rb.local_tail_counter - rb.local_head_counter) as usize >= RING_CAPACITY {
+                return true
+            }
+        }
+        false
+    }
+
     #[test]
     fn base() {
         let (mem, _) = open_test_cxl_dev();
@@ -187,6 +197,7 @@ mod test {
             rb.try_push(&dummy_data).unwrap();
         }
         assert!(!rb_is_empty(&rb));
+        assert!(rb_is_full(&mut rb));
         let should_fail = rb.try_push(&dummy_data);
         assert!(should_fail.is_err());
         let err = should_fail.unwrap_err();
