@@ -125,15 +125,22 @@ impl IpcEndpoint {
                 continue;
             }
             let peer_id = PeerID::from_machine_id(peer_id_m);
-            let rb = Some(CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
+            let rb_write = Some(CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
                 base,
                 host_id.machine_id,
                 peer_id.machine_id,
                 n_hosts.into(),
             )));
-            writers[(peer_id_m - 1) as usize] = rb;
-            readers[(peer_id_m - 1) as usize] = rb;
-            debug!("{} -> {peer_id_m}: {rb:?}", host_id.machine_id);
+            writers[(peer_id_m - 1) as usize] = rb_write;
+            debug!("{} - {peer_id_m}: {rb_write:?}", host_id.machine_id);
+            let rb_read = Some(CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
+                base,
+                peer_id.machine_id,
+                host_id.machine_id,
+                n_hosts.into(),
+            )));
+            readers[(peer_id_m - 1) as usize] = rb_read;
+            debug!("{} - {peer_id_m}: {rb_read:?}", host_id.machine_id);
         }
 
         debug!("writers: {writers:?}");
@@ -225,7 +232,7 @@ impl IpcEndpoint {
         let n = self.n_hosts as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
-            if peer as u16 == PeerID::whoami().machine_id {
+            if IpcEndpoint::is_this_machine((peer+1) as u16) {
                 continue;
             }
             let reader = match self.readers[peer].as_mut() {
@@ -288,7 +295,7 @@ mod test {
 
         base = unsafe { base.add(4096) };
 
-        let hosts: PeerMachineID = 3;
+        let hosts: PeerMachineID = 5;
 
         IpcEndpoint::init(base, hosts).unwrap();
 
@@ -298,6 +305,7 @@ mod test {
             threads.push(thread::spawn(move || {
                 host::set_machine_id(machine_id);
                 let my_id = PeerID::whoami();
+                assert_eq!(my_id.machine_id, machine_id);
 
                 let mut my_ipc_ep = IpcEndpoint::from_cl(base_ptr as *mut Cacheline);
                 assert_eq!(hosts, my_ipc_ep.n_hosts);
@@ -329,8 +337,8 @@ mod test {
                         let (res_peer, res_msg) = res.unwrap();
                         assert_eq!(res_peer.machine_id, target_machine.machine_id);
                         // Make sure that payload contains correct host id
-                        assert_eq!(res_msg.d[0], target_machine.machine_id as u64);
-                        assert_eq!(res_msg.d[1], my_id.machine_id as u64);
+                        assert_eq!(res_msg.d[0], my_id.machine_id as u64);
+                        assert_eq!(res_msg.d[1], target_machine.machine_id as u64);
                     }
                 }
             }));
