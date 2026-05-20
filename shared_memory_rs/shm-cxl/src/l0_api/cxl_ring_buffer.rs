@@ -82,9 +82,9 @@ impl CXLRingBuffer {
         trace!("try_push");
         // TODO check if allowed to put
 
-        if (self.local_tail_counter - self.local_head_counter) as usize >= RING_CAPACITY {
+        if (self.local_tail_counter.wrapping_sub(self.local_head_counter)) as usize >= RING_CAPACITY {
             self.local_head_counter = cxl_read_cacheline(self.head_cl()).d[0];
-            if (self.local_tail_counter - self.local_head_counter) as usize >= RING_CAPACITY {
+            if (self.local_tail_counter.wrapping_sub(self.local_head_counter)) as usize >= RING_CAPACITY {
                 return Err(RingError::Full);
             }
         }
