@@ -39,6 +39,17 @@ impl IpcEndpoint {
         // Need to skip the header
         unsafe { base.add(1) }
     }
+    #[inline]
+    fn ring_index(src: PeerMachineID, dst: PeerMachineID, n: PeerMachineID) -> usize {
+        debug_assert!(src >= 1 && dst >= 1, "machine ids start at 1");
+        debug_assert!(src <= n && dst <= n, "machine id out of range");
+        debug_assert!(src != dst, "self ring forbidden");
+        let s = (src - 1) as usize;
+        let d = (dst - 1) as usize;
+        let nn = n as usize;
+        s * (nn - 1) + if d > s { d - 1 } else { d }
+    }
+
     /// `id` starts at 1 but when used as an index we need to convert
     #[inline]
     fn peer_to_index(id: PeerMachineID) -> usize {
@@ -65,10 +76,7 @@ impl IpcEndpoint {
         dst: PeerMachineID,
         n: PeerMachineID,
     ) -> *mut Cacheline {
-        debug_assert!(src != dst);
-        debug_assert!(src <= n);
-        debug_assert!(dst <= n);
-        let idx = (src * (n - 1) + if dst > src { dst - 1 } else { dst }) as isize;
+        let idx = IpcEndpoint::ring_index(src, dst, n) as isize;
         debug!("ring_base_cl {src} {dst} {n} -> {idx}");
         let stride = CXLRingBuffer::from_cl(IpcEndpoint::rb_start(base))
             .required_cxl_shared_state_cachelines() as isize;
@@ -86,21 +94,18 @@ impl IpcEndpoint {
         cl_set_zero(base);
         cxl_write!((base, n_hosts as u64));
 
-        // Create all rings
-        let mut cl_addr = IpcEndpoint::rb_start(base);
-        for src in 1..n_hosts + 1 {
-            for dst in 1..n_hosts + 1 {
+        for src in 1..=n_hosts {
+            for dst in 1..=n_hosts {
                 if src == dst {
                     continue;
                 }
+                let ring_addr = IpcEndpoint::ring_base_cl(base, src, dst, n_hosts);
                 let rb = CXLRingBuffer::init(
-                    cl_addr,
-                    &PeerID::from_machine_id(src),
-                    &PeerID::from_machine_id(dst),
+                    ring_addr,
+                    &PeerID::from_machine_id(dst),   // reader = dst
+                    &PeerID::from_machine_id(src),   // writer = src
                 );
-                cl_addr = unsafe { cl_addr.add(rb.required_cxl_shared_state_cachelines()) };
-
-                debug!("{src} -> {dst}: {rb:?}");
+                debug!("{src} -> {dst} @ {ring_addr:?}: {rb:?}");
             }
         }
 
@@ -348,6 +353,22 @@ mod test {
         }
     }
 
+    #[test]
+    fn ring_index_layout_is_consistent() {
+    // For N=3, init() and ring_base_cl() must hit the same 6 distinct positions
+    // contiguously starting at 0.
+    let mut seen = [false; 6];
+    for src in 1..=3 {
+        for dst in 1..=3 {
+            if src == dst { continue; }
+            let idx = IpcEndpoint::ring_index(src, dst, 3);
+            assert!(idx < 6, "({src},{dst}) -> {idx}");
+            assert!(!seen[idx], "({src},{dst}) collided at {idx}");
+            seen[idx] = true;
+        }
+    }
+    assert!(seen.iter().all(|b| *b));
+    }
     /*
     const N: usize = 3;
 
