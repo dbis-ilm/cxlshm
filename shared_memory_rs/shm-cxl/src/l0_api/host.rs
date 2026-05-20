@@ -49,7 +49,7 @@ pub type PeerMachineID = u16;
 /// u128: | machine_id: u16 | alloc_id: u16 | Custom |
 ///
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct PeerID {
     pub machine_id: PeerMachineID,
     pub alloc_id: u16,

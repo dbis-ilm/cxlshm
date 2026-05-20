@@ -2,8 +2,8 @@ use std::env;
 use std::time::{Duration, Instant};
 
 use shm_cxl::cxl_write;
-use shm_cxl::l0_api::primitives::{Cacheline, cxl_read_cacheline};
-use shm_cxl::l0_api::ring_buffer::RING_CAPACITY;
+use shm_cxl::l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline};
+use shm_cxl::l0_api::cxl_ring_buffer::RING_CAPACITY;
 use shm_cxl::l1_api::cxl::PersistantDataStructs;
 use shm_cxl::l1_api::ipc::IpcEndpoint;
 use shm_cxl::utils::open_test_cxl_dev;
@@ -74,7 +74,7 @@ fn open_init(base: *mut Cacheline) -> IpcEndpoint {
     println!("[init] PDS::load(true) done");
     signal(boot(base, slot::PDS_READY), sig::PDS_READY);
 
-    let ep = IpcEndpoint::open(&pds, 0, true).unwrap();
+    let ep = IpcEndpoint::init(&pds, 0, true).unwrap();
     println!("[init] IpcEndpoint(0, init=true) opened");
     signal(boot(base, slot::RING_READY), sig::RING_READY);
     ep
@@ -86,7 +86,7 @@ fn open_follower(base: *mut Cacheline) -> IpcEndpoint {
     println!("[fol] PDS::load(false) done");
 
     wait_for(boot(base, slot::RING_READY), sig::RING_READY, "ring_ready");
-    let ep = IpcEndpoint::open(&pds, 1, false).unwrap();
+    let ep = IpcEndpoint::init(&pds, 1, false).unwrap();
     println!("[fol] IpcEndpoint(1, init=false) opened");
     ep
 }

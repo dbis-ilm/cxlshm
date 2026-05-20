@@ -35,24 +35,12 @@ fn ring_base_cl(ipc_base_cl: *mut Cacheline, src: usize, dst: usize, n: usize) -
     unsafe { ipc_base_cl.offset(idx * stride) }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-pub struct IpcMsg {
-    pub obj_offset: u64,
-    pub user_tag: u64,
-    /// Application-defined semantic tag.
-    pub seq: u64,
-    pub _reserved: [u8; 40],
-}
-const _: () = assert!(std::mem::size_of::<IpcMsg>() == 64);
-
 /// what the receiver gets from "await_msg"
 #[derive(Clone, Copy, Debug)]
 pub struct IpcRecv {
     pub sender_host: PeerMachineID,
-    pub obj_offset: Option<u64>,
+    pub obj_offset: Option<u64>, // pointer to memory object?
     pub user_tag: u64,
-    pub seq: u64,
 }
 
 ///
@@ -63,9 +51,7 @@ pub struct IpcEndpoint {
 
     writers: Vec<Option<CXLRingBuffer>>,
     readers: Vec<Option<CXLRingBuffer>>,
-    rr_cursor: usize,
-    /// Round-robin cursor for fairness across multiple peers.
-    seq: u64,
+    rr_cursor: usize, // Round-robin cursor for fairness across multiple peers.
 }
 
 impl IpcEndpoint {
@@ -94,7 +80,6 @@ impl IpcEndpoint {
             writers,
             readers,
             rr_cursor: 0,
-            seq: 0,
         }
     }
 
@@ -132,7 +117,6 @@ impl IpcEndpoint {
             writers,
             readers,
             rr_cursor: 0,
-            seq: 0,
         })
     }
 
@@ -140,8 +124,8 @@ impl IpcEndpoint {
     ///
     /// 'obj_offset = None' - pure notification.
     /// 'obj_offset= Some(o)' - peer can resolve 'o' against the CXL base
-    pub fn send_to(&mut self, target_host: u16, obj_offset: Option<u64>, user_tag: u64) -> Result<()> {
-        trace!("IPC::send {target_host} {user_tag}");
+    pub fn try_send_to(&mut self, target_host: u16, payload: &Cacheline) -> Result<()> {
+        trace!("IPC::send {target_host} {payload:?}");
         if target_host == host::MACHINE_ID_INVALID {
             return Err(anyhow!("ipc send: cannot send invalid machine id"));
         }
@@ -156,23 +140,11 @@ impl IpcEndpoint {
             ));
         }
 
-        let msg = IpcMsg {
-            obj_offset: obj_offset.unwrap_or(IPC_NO_OFFSET),
-            user_tag,
-            seq: self.seq,
-            _reserved: [0; 40],
-        };
-
-        let msg_as_cl: Cacheline = unsafe { transmute(msg) };
-
         let writer = self.writers[target_host as usize]
             .as_mut()
             .expect("writer slot populated for valid target");
-        match writer.try_push(&msg_as_cl) {
-            Ok(()) => {
-                self.seq = self.seq.wrapping_add(1);
-                Ok(())
-            }
+        match writer.try_push(&payload) {
+            Ok(()) => Ok(()),
             Err(RingError::Full) => Err(anyhow!(
                 "ipc send: inbox[{}->{}] full",
                 PeerID::whoami().machine_id,
@@ -184,11 +156,15 @@ impl IpcEndpoint {
 
     /// Block until a message arrives from `peer` specifically.
     /// Other peers' messages remain queued.
-    pub fn await_from(
+    pub fn try_await_from(
         &mut self,
         peer: PeerMachineID,
         timeout: Option<Duration>,
-    ) -> Result<IpcRecv> {
+    ) -> Result<(PeerID, Cacheline)> {
+        trace!("IPC::await_from {peer}");
+        if peer == host::MACHINE_ID_INVALID {
+            return Err(anyhow!("ipc send: cannot send invalid machine id"));
+        }
         if peer == PeerID::whoami().machine_id {
             return Err(anyhow!("ipc await_from: cannot wait on self"));
         }
@@ -206,19 +182,8 @@ impl IpcEndpoint {
         let start = Instant::now();
         loop {
             match reader.try_pop() {
-                Ok(bytes) => {
-                    let msg: IpcMsg = unsafe { transmute(bytes) };
-                    let obj_offset = if msg.obj_offset == IPC_NO_OFFSET {
-                        None
-                    } else {
-                        Some(msg.obj_offset)
-                    };
-                    return Ok(IpcRecv {
-                        sender_host: peer,
-                        obj_offset,
-                        user_tag: msg.user_tag,
-                        seq: msg.seq,
-                    });
+                Ok(cl) => {
+                    return Ok((PeerID::from_machine_id(peer), cl));
                 }
                 Err(RingError::Empty) => {
                     if let Some(t) = timeout {
@@ -234,8 +199,8 @@ impl IpcEndpoint {
     }
 
     ///  Non-blocking. Polls all inbox readers round-robin.
-    pub fn try_recv_any(&mut self) -> Result<Option<IpcRecv>> {
-        trace!("IPC::try_recv ");
+    pub fn try_recv_any(&mut self) -> Result<Option<(PeerID, Cacheline)>> {
+        trace!("IPC::try_recv_any");
         let n = self.n_hosts as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
@@ -247,20 +212,9 @@ impl IpcEndpoint {
                 None => continue,
             };
             match reader.try_pop() {
-                Ok(bytes) => {
+                Ok(cl) => {
                     self.rr_cursor = (peer + 1) % n;
-                    let msg: IpcMsg = unsafe { transmute(bytes) };
-                    let obj_offset = if msg.obj_offset == IPC_NO_OFFSET {
-                        None
-                    } else {
-                        Some(msg.obj_offset)
-                    };
-                    return Ok(Some(IpcRecv {
-                        sender_host: peer as PeerMachineID,
-                        obj_offset,
-                        user_tag: msg.user_tag,
-                        seq: msg.seq,
-                    }));
+                    return Ok(Some((PeerID::from_machine_id(peer as u16), cl)));
                 }
                 Err(RingError::Empty) => continue,
                 Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),
@@ -271,7 +225,7 @@ impl IpcEndpoint {
 
     /// Block until a message arrives, or `timeout` elapses.
     /// `timeout = None` blocks forever.
-    pub fn await_msg(&mut self, timeout: Option<Duration>) -> Result<IpcRecv> {
+    pub fn await_msg(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Cacheline)> {
         let start = Instant::now();
         loop {
             if let Some(r) = self.try_recv_any()? {
@@ -302,14 +256,12 @@ impl CXLSharedState for IpcEndpoint {
 
 #[cfg(test)]
 mod test {
-    use crate::l0_api::cxl_ring_buffer::RING_CAPACITY;
     use crate::l0_api::host;
     use crate::l0_api::host::PeerID;
     use crate::l1_api::ipc::Cacheline;
     use crate::l1_api::ipc::IpcEndpoint;
     use crate::utils::open_test_cxl_dev;
     use std::thread;
-    use std::time::Duration;
 
     #[test]
     fn base() {
@@ -328,12 +280,16 @@ mod test {
 
                 let mut my_ipc_ep = IpcEndpoint::from_cl(base_ptr as *mut Cacheline);
 
+                let mut dummy_data = Cacheline {
+                    d: [1, 2, 3, 4, 5, 6, 7, 8],
+                };
+
                 // Send a message to all
                 for i in 0..hosts {
                     let target_machine = PeerID::from_machine_id(i + 1);
-                    let res = my_ipc_ep.send_to(target_machine.machine_id, None, target_machine.machine_id as u64);
+                    dummy_data.d[0] = target_machine.machine_id as u64;
+                    let res = my_ipc_ep.try_send_to(target_machine.machine_id, &dummy_data);
                     if target_machine.eq(&my_id) {
-                        // should result in an error
                         assert!(res.is_err());
                     } else {
                         res.unwrap();
@@ -343,13 +299,13 @@ mod test {
                 // Check that we recieved a message from all
                 for i in 0..hosts {
                     let target_machine = PeerID::from_machine_id(i + 1);
-                    let res = my_ipc_ep.await_from(target_machine.machine_id, None);
+                    let res = my_ipc_ep.try_await_from(target_machine.machine_id, None);
                     if target_machine.eq(&my_id) {
-                        // should result in an error
                         assert!(res.is_err());
                     } else {
-                        let res_msg = res.unwrap();
-                        assert_eq!(res_msg.user_tag, target_machine.machine_id as u64);
+                        let (res_peer, res_msg) = res.unwrap();
+                        assert_eq!(res_peer.machine_id, target_machine.machine_id);
+                        assert_eq!(res_msg.d[0], target_machine.machine_id as u64);
                     }
                 }
             }));
