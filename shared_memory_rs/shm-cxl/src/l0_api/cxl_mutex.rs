@@ -320,7 +320,8 @@ impl PetersonLightLock {
 }
 
 impl CXLSharedState for PetersonLightLock {
-    fn required_cxl_shared_state_size() -> usize {
+    /// Always requires 3 Cachelines regardless of its config
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
         3
     }
 }
@@ -411,9 +412,10 @@ pub struct TournamentPetersonLock {
 }
 
 impl CXLSharedState for TournamentPetersonLock {
-    fn required_cxl_shared_state_size() -> usize {
-        // 4 Hosts
-         1 + (3 * PetersonLightLock::required_cxl_shared_state_size())
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
+        // Header + number of nodes on binary tree based on number of hosts
+        // TODO
+         1 + (3 * PetersonLightLock{prev_index:0, state: 0 as *mut Cacheline}.required_cxl_shared_state_cachelines())
     }
 }
 
@@ -532,7 +534,7 @@ unsafe impl Sync for TournamentPetersonLock {}
 #[cfg(test)]
 mod test_nhost {
     use crate::l0_api::host::MAX_HOSTS;
-    use crate::l0_api::{cxl_mutex::TournamentPetersonLock, cxl_primitives::CXLSharedState};
+    use crate::l0_api::{cxl_mutex::TournamentPetersonLock};
     use crate::{
         cxl_write,
         l0_api::{
@@ -546,12 +548,6 @@ mod test_nhost {
 
     #[test]
     fn tournament_peterson() {
-        env_logger::builder()
-            .filter_level(log::LevelFilter::Debug)
-            .format_target(false)
-            .format_timestamp(None)
-            .init();
-
         let (mem, _) = open_test_cxl_dev();
 
         let barrier = mem as usize;
@@ -559,7 +555,8 @@ mod test_nhost {
 
         let cl_locks_header = unsafe { mem.add(1) };
         let cl_locks_start = unsafe { mem.add(2) };
-        for i in 0..TournamentPetersonLock::required_cxl_shared_state_size() {
+        // TODO only correct for hosts == 4
+        for i in 0..10 {
             cl_set(unsafe { cl_locks_start.add(3 * i) }, 0x10101);
             cl_set(unsafe { cl_locks_start.add(3 * i + 1) }, 0x10101);
             cl_set(unsafe { cl_locks_start.add(3 * i + 2) }, 0x10101);

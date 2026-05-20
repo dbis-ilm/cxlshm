@@ -2,6 +2,7 @@
 name = "shm_cxl"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.95.0"
 
 [dependencies]
 log = { version = "0.4", default-features = false }

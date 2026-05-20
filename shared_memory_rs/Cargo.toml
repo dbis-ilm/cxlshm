@@ -3,4 +3,4 @@ members = ["shm-cxl", "playground/locktest", "playground/datafusion/query-driven
 resolver = "2"
 
 [patch."https://codeberg.org/Laur1n/cxl-llfree-rs.git"]
-llfree = { path = "/Users/laurinmartins/VM Share/Projects/rust/llfree-rs/core", feature = ["std", "log_debug"] }
+llfree = { path = "/Users/laurinmartins/VM Share/Projects/rust/llfree-rs/core" }

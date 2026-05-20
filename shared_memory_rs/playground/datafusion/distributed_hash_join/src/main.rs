@@ -1,5 +1,5 @@
 use hashbrown::HashMap;
-use shm_cxl::l1_api::{ipc::ipc_send, memory_management::MemoryManager};
+use shm_cxl::l1_api::memory_management::MemoryManager;
 use std::env;
 use std::panic;
 

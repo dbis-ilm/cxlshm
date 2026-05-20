@@ -6,12 +6,12 @@
 /// Once a cacheline is loaded even when just the first byte was accessed the whole line should be present in the cache.
 /// So its safe to access any byte when any load has fetched only parts of the line.
 #[repr(C, align(64))]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Cacheline {
     pub d: [u64; 8],
 }
 
 pub fn print_cl_hex(c: *mut Cacheline) {
-    // TODO maybe call a read before actually printing?
     print!("{c:p}: ");
     let v = unsafe { c.as_ref().unwrap() };
     for i in 0..8 {
@@ -95,6 +95,14 @@ macro_rules! cxl_write {
     };
 }
 
+/// Writes the given cacheline `cl` to `addr`
+pub fn cxl_write_cl(addr: *mut Cacheline, cl: &Cacheline) {
+    cxl_write!((addr => [
+        (0, cl.d[0]), (1, cl.d[1]), (2, cl.d[2]), (3, cl.d[3]),
+        (4, cl.d[4]), (5, cl.d[5]), (6, cl.d[6]), (7, cl.d[7])
+    ]));
+}
+
 /// Sets each u64 of the indicated Cacheline to v
 pub fn cl_set(addr: *mut Cacheline, v: u64) {
     cxl_write!((addr => [
@@ -116,5 +124,5 @@ pub fn cl_set_zero(addr: *mut Cacheline) {
 
 pub trait CXLSharedState {
     /// Retruns how many Cachelines this structure requires
-    fn required_cxl_shared_state_size() -> usize;
+    fn required_cxl_shared_state_cachelines(&self) -> usize;
 }

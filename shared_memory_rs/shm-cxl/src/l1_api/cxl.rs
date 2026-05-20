@@ -3,8 +3,10 @@ use crate::l0_api::cxl_mutex::TournamentPetersonLock;
 use crate::l0_api::cxl_primitives::CXLSharedState;
 use crate::l0_api::cxl_primitives::Cacheline;
 use crate::l0_api::cxl_primitives::cxl_read_cacheline;
+use crate::l0_api::host::MACHINE_ID_INVALID;
 use crate::l0_api::host::MAX_HOSTS;
-use llfree::{MetaSize, TreesLock};
+use crate::l0_api::host::PeerMachineID;
+use llfree::MetaSize;
 use log::debug;
 use std::mem::transmute;
 use std::time::SystemTime;
@@ -17,20 +19,24 @@ use std::time::SystemTime;
 /// Using this struct will yield a copy which represents the state during intial read.
 #[repr(C, align(64))]
 #[derive(Debug)]
-struct CXLSharedStateHeader {
+pub struct CXLSharedStateHeader {
     /// A magic number used to check if the persistent memory contains the allocator state
     magic: usize, // 1.. Check -> Fast success if valid else continue
     random: usize, // 2. Check -> roundtrip check to ensure we are only one trying to init
     magic_valid: usize, // 3. Check -> Signal set once the whole init is done. Others shall spin here?
     /// The unix timestamp when this structure was created
     init_timestamp: SystemTime,
+
     /// The size used when this structure was initliazed
-    init_param_size: usize,
+    pub init_param_size: usize,
+    ///Number of hosts used when this structire was created
+    pub num_hosts: PeerMachineID,
 }
 
 impl CXLSharedStateHeader {
     /// Magic marking the meta frame.
     const MAGIC: usize = 0x_dead_beef;
+    const MAGIC_2: usize = 0xCAFE_BABE;
 
     /// Check if the Header values are valid
     pub fn is_valid(&self) -> bool {
@@ -45,7 +51,13 @@ impl CXLSharedStateHeader {
 
     /// addr must be the base addr where CXL shared memory is mapped into this process address space.
     /// `force_reset` clears all persistent data strucutres.
-    pub fn init(addr_as_cl: *mut Cacheline, shared_memory_size: usize) -> CXLSharedStateHeader {
+    pub fn init(
+        addr_as_cl: *mut Cacheline,
+        shared_memory_size: usize,
+        num_hosts: PeerMachineID,
+    ) -> CXLSharedStateHeader {
+        assert_ne!(num_hosts, MACHINE_ID_INVALID);
+
         // TODO this needs to be way more sophisitcated!
         // When we read the line and determine it to be invalid we gotta make sure that its still that before we write?
         // Or we write and put something random in there, then read again -> still the same random thing then we can be
@@ -61,11 +73,10 @@ impl CXLSharedStateHeader {
                 (3, 3),
                 (4, 4),
                 (5, shared_memory_size),
-                (6, 6),
+                (6, num_hosts),
                 (7, 7)
             ])
         );
-
 
         let res = CXLSharedStateHeader::from_shared_state(addr_as_cl);
 
@@ -77,7 +88,7 @@ impl CXLSharedStateHeader {
 }
 
 impl CXLSharedState for CXLSharedStateHeader {
-    fn required_cxl_shared_state_size() -> usize {
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
         1
     }
 }
@@ -121,7 +132,6 @@ pub struct PersistantDataStructs<'a> {
     pub cl_free_space_start: *mut Cacheline,
 }
 impl<'a> PersistantDataStructs<'a> {
-
     /*
     pub fn init(base: *mut Cacheline, cxl_shm_size: usize) -> PersistantDataStructs<'a> {
         let mut next_cl = base;
@@ -161,16 +171,17 @@ impl<'a> PersistantDataStructs<'a> {
         force_reset: bool,
         metasizes: &MetaSize,
     ) -> PersistantDataStructs<'a> {
-        let header = CXLSharedStateHeader::init(addr, 256<<30); // TODO should be param
-        let mut next_cl = unsafe { addr.add(CXLSharedStateHeader::required_cxl_shared_state_size()) };
+        let header = CXLSharedStateHeader::init(addr, 256 << 30, MAX_HOSTS as PeerMachineID); // TODO should be param
+        let mut next_cl =
+            unsafe { addr.add(header.required_cxl_shared_state_cachelines()) };
         assert!(next_cl as usize % 64 == 0);
 
         // Init global lock
         let tpl = match force_reset {
-             true => TournamentPetersonLock::init(next_cl, MAX_HOSTS),
-             false => TournamentPetersonLock::from_cl_header(next_cl)
+            true => TournamentPetersonLock::init(next_cl, MAX_HOSTS),
+            false => TournamentPetersonLock::from_cl_header(next_cl),
         };
-        next_cl = unsafe { next_cl.add(TournamentPetersonLock::required_cxl_shared_state_size()) };
+        next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
         assert!(next_cl as usize % 64 == 0);
 
         // Init alloc state
@@ -221,7 +232,11 @@ impl<'a> PersistantDataStructs<'a> {
         );
         debug!("---------------------------------------------");
         debug!("Locks");
-        debug!("[{:#x?}] N = {:?}", pds.mutex.state as usize - addr as usize, pds.mutex.hosts);
+        debug!(
+            "[{:#x?}] N = {:?}",
+            pds.mutex.state as usize - addr as usize,
+            pds.mutex.hosts
+        );
         debug!("---------------------------------------------");
         debug!("Alloc Trees");
         debug!(
@@ -231,10 +246,7 @@ impl<'a> PersistantDataStructs<'a> {
         );
         debug!("---------------------------------------------");
         debug!("IPC");
-        debug!(
-            "[{:#x?}] -> 1024",
-            pds.cl_ipc_base as usize - addr as usize,
-        );
+        debug!("[{:#x?}] -> 1024", pds.cl_ipc_base as usize - addr as usize,);
         debug!("---------------------------------------------");
         debug!("Free space start");
         debug!("[{:#x?}]", pds.cl_free_space_start as usize - addr as usize);

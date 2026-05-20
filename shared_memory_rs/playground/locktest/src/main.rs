@@ -7,6 +7,9 @@ use shm_cxl::{
 };
 use std::{thread, time};
 
+///
+/// This must be run on two hosts at the same time!
+///
 fn main() {
     let cxl_mem = open_test_cxl_dev();
 

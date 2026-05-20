@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::cell::OnceCell;
 use std::fs;
 use std::sync::OnceLock;
@@ -38,6 +37,8 @@ pub fn set_machine_id(my_id: u16) {
 
 pub const MAX_HOSTS: usize = 4;
 
+pub type PeerMachineID = u16;
+
 /// A PeerID is used to identify the machine and allocator that owns an allocation.
 /// Once shared between allocators this is used to determine who is
 /// responsible for freeing allocations.
@@ -50,14 +51,14 @@ pub const MAX_HOSTS: usize = 4;
 #[repr(C)]
 #[derive(Debug)]
 pub struct PeerID {
-    pub machine_id: u16,
+    pub machine_id: PeerMachineID,
     pub alloc_id: u16,
     // Higher level APIs can use this however they want
     pub other: [u32; 3],
 }
 
 /// A 0 machine id is considered invalid
-pub const MACHINE_ID_INVALID: u16 = 0;
+pub const MACHINE_ID_INVALID: PeerMachineID = 0;
 /// A 0 alloc id means that we just dont care which one
 pub const ALLOC_ID_UNSET: u16 = 0;
 
