@@ -221,8 +221,6 @@ mod tests {
 
     #[test]
     fn base() {
-        env_logger::init();
-
         let (dev, size) = crate::utils::open_test_cxl_dev();
         info!("crate::utils::open_test_cxl_dev");
 
@@ -293,8 +291,6 @@ mod tests {
     /// Tests the API integration of the OSAlloc.
     #[test]
     fn api() {
-        env_logger::init();
-
         let fd = open_cxl_daxdev(DEFAULT_DEVDAX_PATH).unwrap();
 
         let mem_prov = vec![ExternalMemProvider::cxl(

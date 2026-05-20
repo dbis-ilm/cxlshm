@@ -13,7 +13,7 @@ pub const DEFAULT_DEVDAX_PATH: &str = "/dev/dax0.0";
 pub const DEFAULT_DEVDAX_MEM_SIZE: usize = 256 << 30;
 
 pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
-    env_logger::init();
+    let _ = env_logger::try_init();
 
     // open
     let fd = open_cxl_daxdev(DEFAULT_DEVDAX_PATH).unwrap();
