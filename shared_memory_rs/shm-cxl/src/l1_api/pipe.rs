@@ -68,9 +68,12 @@ impl Pipe {
     pub fn clear(base_cl: *mut Cacheline)
     {
         cxl_write!((base_cl => [ (0,0) , (1,0u64)]));
-        CXLRingBuffer::clean(base_cl.add(1));
-        CXLRingBuffer::clean(base_cl.add(1+CXLRingBuffer::default().required_cxl_shared_state_cachelines()));
-
+        unsafe {
+            CXLRingBuffer::clear(base_cl.add(1));
+            CXLRingBuffer::clear(
+                base_cl.add(1 + CXLRingBuffer::default().required_cxl_shared_state_cachelines())
+            );
+        }
         //let total = Pipe::default().required_cxl_shared_state_cachelines();
         //for i in 0..total {
         //    cl_set_zero(unsafe { base_cl.add(i) });
@@ -157,4 +160,65 @@ pub fn get_or_create_pipe(lock:TournamentPetersonLock, base: *mut Cacheline,id:u
 pub fn get_or_create_pipe_persistantdata(pds: &PersistantDataStructs, id:u64) -> Pipe
 {
     get_or_create_pipe(pds.npl,pds.cl_named_pipes_base,id)
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::l0_api::cxl_mutex::TournamentPetersonLock;
+    use crate::l0_api::cxl_primitives::{Cacheline, CXLSharedState};
+    use crate::l0_api::host::MAX_HOSTS;
+    use crate::utils::open_test_cxl_dev;
+    use std::env;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn pingpong_paired_channels() {
+        let force_reset = env::var("RESET")
+            .map(|v| v != "0")
+            .unwrap_or(true);
+        println!("Reset? {force_reset}");
+
+        let (base, _) = open_test_cxl_dev();
+        let base = unsafe { base.add(16 * 1024) };
+
+        let lock = if force_reset {
+            TournamentPetersonLock::init(base, MAX_HOSTS)
+        } else {
+            TournamentPetersonLock::from_cl(base)
+        };
+
+        let next_cl = unsafe { base.add(lock.required_cxl_shared_state_cachelines()) };
+        assert!(next_cl as usize % 64 == 0);
+
+        let named_pipes_cl = next_cl;
+        if force_reset {
+            init_named_pipe_structs(lock, named_pipes_cl);
+        }
+
+        let hidden_namedpipe = named_pipes_cl as usize;
+        let channels: Vec<u64> = vec![10, 10, 20, 20];
+
+        let mut threads = vec![];
+        for c in channels {
+            threads.push(thread::spawn(move || {
+                let named_pipes = hidden_namedpipe as *mut Cacheline;
+                let mut myc = get_or_create_pipe(lock, named_pipes, c);
+
+                for n in 0..64 {
+                    while myc.try_push(&Cacheline::from_b0(c + n)).is_err() {}
+                    let r = loop {
+                        if let Ok(cl) = myc.try_pop() { break cl; }
+                    };
+                    assert_eq!(c + n, r.d[0]);
+                }
+            }));
+            thread::sleep(Duration::from_millis(100));
+        }
+
+        for t in threads {
+            t.join().unwrap();
+        }
+    }
 }

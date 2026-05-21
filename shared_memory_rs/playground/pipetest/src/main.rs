@@ -47,7 +47,7 @@ let mut channels=Vec::new();
     //let mut persist=PersistantDataStructs::load(base,force_reset);
     let lock = match force_reset {
             true => TournamentPetersonLock::init(base, MAX_HOSTS),
-            false => TournamentPetersonLock::from_cl_header(base),
+            false => TournamentPetersonLock::from_cl(base),
         };
     println!("lock done");
     let next_cl = unsafe { base.add(lock.required_cxl_shared_state_cachelines()) };
