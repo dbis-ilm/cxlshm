@@ -1,5 +1,4 @@
 use crate::cxl_write;
-use crate::l0_api::cxl_mutex::TournamentPetersonLock;
 use crate::l0_api::cxl_primitives::CXLSharedState;
 use crate::l0_api::cxl_primitives::Cacheline;
 use crate::l0_api::cxl_primitives::cxl_read_cacheline;
@@ -7,8 +6,8 @@ use crate::l0_api::host::MACHINE_ID_INVALID;
 use crate::l0_api::host::MAX_HOSTS;
 use crate::l0_api::host::PeerMachineID;
 use crate::l1_api::ipc::IpcEndpoint;
-use crate::l1_api::pipe::{Pipe,MAX_PIPES};
 use crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc;
+use crate::l1_api::pipe::NamedPipes;
 use allocator_api2::alloc::Allocator;
 use log::debug;
 use std::mem::transmute;
@@ -104,15 +103,13 @@ impl CXLSharedState for CXLSharedStateHeader {
 /// |-------------------------------
 /// | [0] Header
 /// |-------------------------------
-/// | [n] Global Lock
-/// |-------------------------------
 /// | [m] IPC
 /// |-------------------------------
-/// | [p] Named Pipes TODO:
+/// | [p] lock + Named Pipes
 /// |-------------------------------
-/// | [l] Alloc
+/// | [l] lock + Alloc
 /// |-------------------------------
-/// | < Free Space >
+/// | < Free Space > (Managed by Alloc)
 /// |-------------------------------
 ///
 #[derive(Debug)]
@@ -121,17 +118,13 @@ pub struct PersistantDataStructs<'a> {
     base: *mut Cacheline,
     pub header: CXLSharedStateHeader, // A snapshot of the header when this structure was created.
 
-    // Global lock
-    cl_mutex: *mut Cacheline,
-    pub mutex: TournamentPetersonLock,
-
-    // IPC specifics
+    // IPC
     cl_ipc: *mut Cacheline,
     pub ipc: IpcEndpoint,
 
     // Named pipes
-    pub npl : TournamentPetersonLock,
-    pub cl_named_pipes_base : *mut Cacheline,
+    cl_named_pipes_base: *mut Cacheline,
+    pub named_pipes: NamedPipes,
 
     // Allocator
     // Tree for big allocations
@@ -150,14 +143,6 @@ impl<'a> PersistantDataStructs<'a> {
             "[{:#x?}] -> {:#x?}",
             self.base as usize - self.base as usize,
             self.header
-        );
-        debug!("---------------------------------------------");
-        debug!("Global lock");
-        debug!(
-            "[{:#x?}] N = {:?} -> {:?}",
-            self.mutex.state as usize - self.base as usize,
-            self.mutex.hosts,
-            self.mutex.required_cxl_shared_state_cachelines()
         );
 
         debug!("---------------------------------------------");
@@ -188,98 +173,66 @@ impl<'a> PersistantDataStructs<'a> {
         cxl_shm_size: usize,
         os_alloc: impl Allocator,
     ) -> PersistantDataStructs<'a> {
-        let _ = (base, cxl_shm_size, os_alloc);
-        unimplemented!("PersistantDataStructs::init temporarily stubbed; lifetime self-ref bug pending fix");
         // First Element is the header
-        // let header = CXLSharedStateHeader::init(base, cxl_shm_size, MAX_HOSTS as u16);
-        // let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
+        let header = CXLSharedStateHeader::init(base, cxl_shm_size, MAX_HOSTS as u16);
+        let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
 
-        // // Second Element is the Global Lock
-        // let cl_tpl = next_cl;
-        // let tpl = TournamentPetersonLock::init(cl_tpl, MAX_HOSTS);
-        // next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
+        // IPC state structure
+        let cl_ipc = next_cl;
+        let ipc = IpcEndpoint::init(cl_ipc, header.num_hosts);
+        next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
 
-        // // Third is the IPC state structure
-        // let cl_ipc = next_cl;
-        // let ipc = IpcEndpoint::init(cl_ipc, MAX_HOSTS as u16);
-        // next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
+        // Named pipes stuff
+        let cl_named_pipes_base = next_cl;
+        let named_pipes = NamedPipes::init(cl_named_pipes_base);
+        next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
 
-        // // Fourth is named pipes stuff
-        // let npl = TournamentPetersonLock::init(next_cl, MAX_HOSTS);
-        // next_cl = unsafe { next_cl.add(npl.required_cxl_shared_state_cachelines()) };
-        // assert!(next_cl as usize % 64 == 0);
+        // Last is the Allocator
+        let remaining_space = (cxl_shm_size - (next_cl as usize - base as usize)) * 8;
+        let cl_alloc = next_cl;
+        let alloc = CXLAlloc::init(cl_alloc, remaining_space, os_alloc);
 
-        // let cl_named_pipes_base = next_cl;
-        // let dummypipe=Pipe::default();
-        // let named_pipes_base = unsafe { std::slice::from_raw_parts_mut(cl_named_pipes_base as *mut u8, MAX_PIPES* dummypipe.required_cxl_shared_state_cachelines()*64) };
-        
-        // next_cl = unsafe { next_cl.add(named_pipes_base.len()) };
-        // assert!(next_cl as usize % 64 == 0);
-
-        // // Last is the Allocator
-        // let remaining_space = (cxl_shm_size - (next_cl as usize - base as usize)) * 8;
-        // let cl_alloc = next_cl;
-        // let alloc = CXLAlloc::init(cl_alloc, remaining_space, &tpl, os_alloc);
-
-        // PersistantDataStructs {
-        //     base,
-        //     header,
-        //     cl_mutex: cl_tpl,
-        //     mutex: tpl,
-        //     cl_ipc,
-        //     ipc,
-        //     npl,
-        //     cl_named_pipes_base,
-        //     alloc,
-        //     cl_alloc,
-        // }
+        PersistantDataStructs {
+            base,
+            header,
+            cl_ipc,
+            ipc,
+            named_pipes,
+            cl_named_pipes_base,
+            alloc,
+            cl_alloc,
+        }
     }
 
     ///
     pub fn from_cl(base: *mut Cacheline, os_alloc: impl Allocator) -> PersistantDataStructs<'a> {
-        let _ = (base, os_alloc);
-        unimplemented!("PersistantDataStructs::from_cl temporarily stubbed; lifetime self-ref bug pending fix");
-        // let header = CXLSharedStateHeader::from_cl(base);
-        // let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
+        let header = CXLSharedStateHeader::from_cl(base);
+        let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
 
-        // // Init global lock
-        // let cl_mutex = next_cl;
-        // let tpl = TournamentPetersonLock::from_cl(next_cl);
-        // next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
+        // IPC state
+        let cl_ipc = next_cl;
+        let ipc = IpcEndpoint::from_cl(cl_ipc);
+        next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
 
-        // // Init IPC state
-        // let cl_ipc = next_cl;
-        // let ipc = IpcEndpoint::from_cl(cl_ipc);
-        // next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
+        // Named pipes stuff
+        let cl_named_pipes_base = next_cl;
+        let named_pipes = NamedPipes::from_cl(cl_named_pipes_base);
+        next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
 
-        // // Fourth is named pipes stuff
-        // let npl = TournamentPetersonLock::from_cl(next_cl);
-        // next_cl = unsafe { next_cl.add(npl.required_cxl_shared_state_cachelines()) };
-        // assert!(next_cl as usize % 64 == 0);
+        // alloc state
+        let cl_alloc = next_cl;
+        let alloc = CXLAlloc::from_cl(cl_alloc, os_alloc);
 
-        // let cl_named_pipes_base = next_cl;
-        // let dummypipe=Pipe::default();
-        // let named_pipes_base = unsafe { std::slice::from_raw_parts_mut(cl_named_pipes_base as *mut u8, MAX_PIPES* dummypipe.required_cxl_shared_state_cachelines()*64) };
-        
-        // next_cl = unsafe { next_cl.add(named_pipes_base.len()) };
-        // assert!(next_cl as usize % 64 == 0);
-
-        // // Init alloc state
-        // let cl_alloc = next_cl;
-        // let alloc = CXLAlloc::from_cl(cl_alloc, &tpl, os_alloc);
-
-        // PersistantDataStructs {
-        //     header,
-        //     base,
-        //     cl_mutex,
-        //     mutex: tpl,
-        //     ipc,
-        //     cl_ipc,
-        //     npl,
-        //     cl_named_pipes_base,
-        //     cl_alloc,
-        //     alloc,
-        // }
+        PersistantDataStructs {
+            base,
+            header,
+            cl_ipc,
+            ipc,
+            named_pipes,
+            cl_named_pipes_base,
+            alloc,
+            cl_alloc,
+        }
     }
 }
 
@@ -294,5 +247,10 @@ mod test {
         let os_alloc = OSAlloc::create();
 
         let pds = PersistantDataStructs::init(dev, size, os_alloc);
+
+        let pds2 = PersistantDataStructs::from_cl(dev, os_alloc);
+
+        assert_eq!(pds.base, pds2.base);
+        // TODO assert all equal!
     }
 }

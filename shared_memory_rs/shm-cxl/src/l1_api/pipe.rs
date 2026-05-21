@@ -3,7 +3,7 @@ use crate::l0_api::cxl_mutex::TournamentPetersonLock;
 use crate::l0_api::cxl_primitives::cxl_read_cacheline;
 use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline};
 use crate::l0_api::cxl_ring_buffer::{CXLRingBuffer, RingError};
-use crate::l1_api::cxl::PersistantDataStructs;
+use crate::l0_api::host::MAX_HOSTS;
 use anyhow::Result;
 use llfree::TreesLock;
 use log::{debug, trace};
@@ -98,94 +98,126 @@ impl CXLSharedState for Pipe {
     }
 }
 
-pub fn init_named_pipe_structs(base: *mut Cacheline) {
-    let dummyp = Pipe::default();
-    for n in 0..MAX_PIPES {
-        Pipe::clear(unsafe { base.add(n * dummyp.required_cxl_shared_state_cachelines()) });
-    }
+#[derive(Clone, Copy, Debug)]
+pub struct NamedPipes {
+    header: *mut Cacheline,
+    cl_lock: *mut Cacheline,
+    lock: TournamentPetersonLock,
+    cl_pipes: *mut Cacheline,
 }
 
-pub fn init_named_pipe_persistantdata(pds: &PersistantDataStructs) {
-    init_named_pipe_structs(pds.cl_named_pipes_base)
-}
+impl NamedPipes {
+    pub fn init(base: *mut Cacheline) -> Self {
+        let header = base;
+        cxl_write!((header => [ (0,MAX_HOSTS), (0,MAX_PIPES) ]));
+        let mut next_cl = unsafe { base.add(1) };
 
-pub fn get_or_create_pipe(lock: TournamentPetersonLock, base: *mut Cacheline, id: u64) -> Pipe {
-    let mut free = usize::MAX as usize;
-    lock.lock();
-    for n in 0..MAX_PIPES {
-        let offset = Pipe::default().required_cxl_shared_state_cachelines() * n;
-        let cl = cxl_read_cacheline(unsafe { base.add(offset) });
-        let npid = cl.d[0];
-        let refcnt = cl.d[1];
-        //println!("looking at entry {n} : {npid} , refcnt {refcnt}, {free}");
-        if (free == usize::MAX) && (refcnt == 0) {
-            //println!("found free @ {offset} , {n}");
-            free = offset;
+        let cl_lock = next_cl;
+        let tpl = TournamentPetersonLock::init(cl_lock, MAX_HOSTS);
+        next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
+
+        let dummyp = Pipe::default();
+        for n in 0..MAX_PIPES {
+            Pipe::clear(unsafe { next_cl.add(n * dummyp.required_cxl_shared_state_cachelines()) });
         }
-        if refcnt > 0 && npid == id {
-            println!("found id {id} @ {offset}");
-            let p = Pipe::from_cl(unsafe { base.add(offset) });
-            lock.unlock();
-            return p;
+
+        NamedPipes {
+            header,
+            cl_lock,
+            lock: tpl,
+            cl_pipes: next_cl,
         }
     }
-    println!("free slot @ {free}");
-    if free == usize::MAX {
-        lock.unlock();
-        return Pipe::default();
-    }
-    // id not found
 
-    let p = Pipe::init(unsafe { base.add(free) }, id);
-    lock.unlock();
-    return p;
+    pub fn from_cl(base: *mut Cacheline) -> Self {
+        let header = cxl_read_cacheline(base);
+        let _hosts = header.d[0];
+        let _pipes = header.d[1];
+
+        let mut next_cl = unsafe { base.add(1) };
+
+        let cl_lock = next_cl;
+        let tpl = TournamentPetersonLock::from_cl(cl_lock);
+        next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
+
+        Self {
+            header: base,
+            cl_lock,
+            lock: tpl,
+            cl_pipes: next_cl,
+        }
+    }
+
+    pub fn get_or_create_pipe(&self, id: u64) -> Option<Pipe> {
+        let mut free = usize::MAX as usize;
+        self.lock.lock();
+        for n in 0..MAX_PIPES {
+            let offset = Pipe::default().required_cxl_shared_state_cachelines() * n;
+            let cl = cxl_read_cacheline(unsafe { self.cl_pipes.add(offset) });
+            let npid = cl.d[0];
+            let refcnt = cl.d[1];
+            //println!("looking at entry {n} : {npid} , refcnt {refcnt}, {free}");
+            if (free == usize::MAX) && (refcnt == 0) {
+                //println!("found free @ {offset} , {n}");
+                free = offset;
+            }
+            if refcnt > 0 && npid == id {
+                println!("found id {id} @ {offset}");
+                let p = Pipe::from_cl(unsafe { self.cl_pipes.add(offset) });
+                self.lock.unlock();
+                return Some(p);
+            }
+        }
+        println!("free slot @ {free}");
+        if free == usize::MAX {
+            self.lock.unlock();
+            return None;
+        }
+        // id not found
+
+        let p = Pipe::init(unsafe { self.cl_pipes.add(free) }, id);
+        self.lock.unlock();
+
+        Some(p)
+    }
 }
 
-pub fn get_or_create_pipe_persistantdata(pds: &PersistantDataStructs, id: u64) -> Pipe {
-    get_or_create_pipe(pds.npl, pds.cl_named_pipes_base, id)
+impl CXLSharedState for NamedPipes {
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
+        let p = Pipe::default();
+        p.required_cxl_shared_state_cachelines() * MAX_PIPES
+    }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::l0_api::cxl_mutex::TournamentPetersonLock;
-    use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline};
-    use crate::l0_api::host::MAX_HOSTS;
+    use crate::l0_api::cxl_primitives::Cacheline;
     use crate::utils::open_test_cxl_dev;
-    use std::env;
     use std::thread;
     use std::time::Duration;
 
     #[test]
     fn pingpong_paired_channels() {
-        let force_reset = env::var("RESET").map(|v| v != "0").unwrap_or(true);
-        println!("Reset? {force_reset}");
+        let force_reset = true;
 
         let (base, _) = open_test_cxl_dev();
         let base = unsafe { base.add(16 * 1024) };
 
-        let lock = if force_reset {
-            TournamentPetersonLock::init(base, MAX_HOSTS)
-        } else {
-            TournamentPetersonLock::from_cl(base)
-        };
-
-        let next_cl = unsafe { base.add(lock.required_cxl_shared_state_cachelines()) };
-        assert!(next_cl as usize % 64 == 0);
-
-        let named_pipes_cl = next_cl;
         if force_reset {
-            init_named_pipe_structs(named_pipes_cl);
+            NamedPipes::init(base);
         }
 
-        let hidden_namedpipe = named_pipes_cl as usize;
+        let mem_ptr = base as usize;
+
         let channels: Vec<u64> = vec![10, 10, 20, 20];
 
         let mut threads = vec![];
         for c in channels {
             threads.push(thread::spawn(move || {
-                let named_pipes = hidden_namedpipe as *mut Cacheline;
-                let mut myc = get_or_create_pipe(lock, named_pipes, c);
+                let named_pipes = NamedPipes::from_cl(mem_ptr as *mut Cacheline);
+
+                let mut myc = named_pipes.get_or_create_pipe(c).unwrap();
 
                 for n in 0..64 {
                     while myc.try_push(&Cacheline::from_b0(c + n)).is_err() {}
