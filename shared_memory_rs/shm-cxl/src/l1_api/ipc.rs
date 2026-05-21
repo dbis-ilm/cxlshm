@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 pub const IPC_NO_OFFSET: u64 = u64::MAX;
 
 ///
+#[derive(Debug)]
 pub struct IpcEndpoint {
     base: *mut Cacheline,
 
@@ -84,7 +85,7 @@ impl IpcEndpoint {
     }
 
     /// Creates all necessary data structure for the given number of `n_hosts` starting at `base`.
-    pub fn init(base: *mut Cacheline, n_hosts: PeerMachineID) -> Result<Self> {
+    pub fn init(base: *mut Cacheline, n_hosts: PeerMachineID) -> Self {
         assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
         let host_id = PeerID::whoami().machine_id;
 
@@ -100,16 +101,12 @@ impl IpcEndpoint {
                     continue;
                 }
                 let ring_addr = IpcEndpoint::ring_base_cl(base, src, dst, n_hosts);
-                let rb = CXLRingBuffer::init(
-                    ring_addr,
-                    &PeerID::from_machine_id(dst),   // reader = dst
-                    &PeerID::from_machine_id(src),   // writer = src
-                );
+                let rb = CXLRingBuffer::init(ring_addr);
                 debug!("{src} -> {dst} @ {ring_addr:?}: {rb:?}");
             }
         }
 
-        Ok(IpcEndpoint::from_cl(base))
+        IpcEndpoint::from_cl(base)
     }
 
     /// Creates the Endpoint using `base` assuming that all shared state has already been created.
@@ -237,7 +234,7 @@ impl IpcEndpoint {
         let n = self.n_hosts as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
-            if IpcEndpoint::is_this_machine((peer+1) as u16) {
+            if IpcEndpoint::is_this_machine((peer + 1) as u16) {
                 continue;
             }
             let reader = match self.readers[peer].as_mut() {
@@ -302,7 +299,7 @@ mod test {
 
         let hosts: PeerMachineID = 5;
 
-        IpcEndpoint::init(base, hosts).unwrap();
+        IpcEndpoint::init(base, hosts);
 
         let base_ptr = base as usize;
         let mut threads = vec![];
@@ -355,19 +352,21 @@ mod test {
 
     #[test]
     fn ring_index_layout_is_consistent() {
-    // For N=3, init() and ring_base_cl() must hit the same 6 distinct positions
-    // contiguously starting at 0.
-    let mut seen = [false; 6];
-    for src in 1..=3 {
-        for dst in 1..=3 {
-            if src == dst { continue; }
-            let idx = IpcEndpoint::ring_index(src, dst, 3);
-            assert!(idx < 6, "({src},{dst}) -> {idx}");
-            assert!(!seen[idx], "({src},{dst}) collided at {idx}");
-            seen[idx] = true;
+        // For N=3, init() and ring_base_cl() must hit the same 6 distinct positions
+        // contiguously starting at 0.
+        let mut seen = [false; 6];
+        for src in 1..=3 {
+            for dst in 1..=3 {
+                if src == dst {
+                    continue;
+                }
+                let idx = IpcEndpoint::ring_index(src, dst, 3);
+                assert!(idx < 6, "({src},{dst}) -> {idx}");
+                assert!(!seen[idx], "({src},{dst}) collided at {idx}");
+                seen[idx] = true;
+            }
         }
-    }
-    assert!(seen.iter().all(|b| *b));
+        assert!(seen.iter().all(|b| *b));
     }
     /*
     const N: usize = 3;

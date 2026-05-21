@@ -2,7 +2,6 @@ use crate::cxl_write;
 use crate::l0_api::cxl_primitives::Cacheline;
 use crate::l0_api::host::PeerID;
 use crate::l1_api::cxl::PersistantDataStructs;
-use crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc;
 use crate::l1_api::mm_alloc_os;
 use allocator_api2::alloc::Allocator;
 use anyhow::Result;
@@ -190,13 +189,8 @@ impl MemoryManager {
                         return Err(anyhow!(std::io::Error::last_os_error()));
                     }
 
-                    //let pds = PersistantDataStructs::init(ptr as *mut Cacheline, p.size);
-
-                    // Now init the CXL shared memory allocator
-                    box_cxl_alloc = match CXLAlloc::create(ptr as *mut u8, p.size, true, os_alloc) {
-                        Ok(v) => v,
-                        Err(e) => return Err(anyhow!("{:?}", e)),
-                    };
+                    let pds = PersistantDataStructs::init(ptr as *mut Cacheline, p.size, os_alloc);
+                    box_cxl_alloc = Box::new(pds.alloc);
 
                     result.push(ptr as *mut u8);
                 }

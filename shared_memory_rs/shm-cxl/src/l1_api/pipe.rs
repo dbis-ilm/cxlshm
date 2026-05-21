@@ -41,12 +41,13 @@ impl Pipe {
 
     
     pub fn from_cl(base_cl: *mut Cacheline) -> Self {
-        let rx=CXLRingBuffer::from_cl_load(unsafe {base_cl.add(1)});
-        let tx = CXLRingBuffer::from_cl_load(unsafe {
+        let rx=CXLRingBuffer::from_cl(unsafe {base_cl.add(1)});
+        let tx = CXLRingBuffer::from_cl(unsafe {
             base_cl.add(1 + rx.required_cxl_shared_state_cachelines())
         });
         let id=cxl_read_cacheline(base_cl).d[0];
         let is_other = cxl_read_cacheline(base_cl).d[1];
+        // assert!() /7 TODO assert is_other <=1
         cxl_write!((base_cl, 1,is_other+1));
         if is_other>0 {
             Pipe { base: base_cl, rx: tx, tx: rx}
@@ -60,17 +61,20 @@ impl Pipe {
         let refcnt=cxl_read_cacheline(self.base).d[1];
         if refcnt>0 {
             cxl_write!((self.base, 1,refcnt-1));
-        }
+        } // TODO else throw because of double destroy
 
     }
     
     pub fn clear(base_cl: *mut Cacheline)
     {
-        let total = Pipe::default().required_cxl_shared_state_cachelines();
-        for i in 0..total {
-            cl_set_zero(unsafe { base_cl.add(i) });
-        }
-        // cxl_write!((base_cl => [ (0,0) , (1,0u64)]));
+        cxl_write!((base_cl => [ (0,0) , (1,0u64)]));
+        CXLRingBuffer::clean(base_cl.add(1));
+        CXLRingBuffer::clean(base_cl.add(1+CXLRingBuffer::default().required_cxl_shared_state_cachelines()));
+
+        //let total = Pipe::default().required_cxl_shared_state_cachelines();
+        //for i in 0..total {
+        //    cl_set_zero(unsafe { base_cl.add(i) });
+        //}
     }
 
     pub fn init(base_cl: *mut Cacheline, id: u64) -> Self {
