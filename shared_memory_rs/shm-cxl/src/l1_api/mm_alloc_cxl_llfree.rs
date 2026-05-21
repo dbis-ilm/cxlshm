@@ -19,25 +19,26 @@ pub const CXL_ALLOC_MIN_SIZE: usize = 2 << 20;
 
 /// Based on the NvmAlloc which is a Persistent memory allocator, that is able to recover its state from the memory it manages.
 /// Adapted to work on CXL shared memory.
+#[derive(Debug)]
 pub struct CXLAlloc<'a> {
     alloc: LLFree<'a>,
-    lock: Box<dyn TreesLock>,
-    start: *mut Cacheline,
+    free_sapce_size: usize, // How many cacheline we could alloacte
+    free_space_start: *mut Cacheline, // First cacheline that can be allocated
 }
 
 impl<'a> CXLAlloc<'a> {
-    /// `cxl_shm_base` is the base addresss within the CXL shared memory. Typically aquired via mmap when backed by DAX.
-    /// `cxl_shm_size` size of the complete CXL shared memory segment that this allocator can use.
+    /// `base` is the base addresss within the CXL shared memory where we place our structures.
+    /// `cxl_mem_size` size of the complete CXL shared memory segment that this allocator can use.
     /// `forceReset` indicates that if already persistent data was found we should reinit regardless. Typically not the desired behaviour.
     pub fn create(
-        cxl_shm_base: *mut u8,
-        cxl_shm_size: usize,
-        force_reset: bool,
+        base: *mut Cacheline,
+        cxl_mem_size: usize,
+        cxl_global_lock: Box<dyn TreesLock>,
         os_alloc: impl Allocator,
     ) -> Result<Box<Self>> {
-        assert!(cxl_shm_size >= CXL_ALLOC_MIN_SIZE);
-        assert!(cxl_shm_size % CXL_ALLOC_MIN_SIZE == 0);
-        assert!(cxl_shm_base.align_offset(CXL_ALLOC_MIN_SIZE) == 0);
+        assert!(cxl_mem_size >= CXL_ALLOC_MIN_SIZE);
+        assert!(cxl_mem_size % CXL_ALLOC_MIN_SIZE == 0);
+        assert!(base.align_offset(CXL_ALLOC_MIN_SIZE) == 0);
 
         pub fn node_policy() -> Tiering {
             let tiers = [
@@ -73,29 +74,16 @@ impl<'a> CXLAlloc<'a> {
         let tiering = node_policy();
 
         // Cast all required pointers for metadata management
-        let pages = cxl_shm_size / Frame::SIZE; // CXL_ALLOC_SIZE
+        let pages = cxl_mem_size.div_ceil(Frame::SIZE);
         info!("pages: {pages}");
         let m = LLFree::metadata_size(&tiering, pages);
 
-        // Load the persistent state from shared memory
-        // TODO this should be a param instead of discovery here inside the alloc?
-        let persistent_state =
-            PersistantDataStructs::load(cxl_shm_base as *mut Cacheline, force_reset, &m);
-
-        let persistent_size = unsafe {
-            persistent_state
-                .cl_free_space_start
-                .offset_from(cxl_shm_base.cast())
-        };
-        assert!(persistent_size > 0);
-        let remaining_pages = pages - (persistent_size as usize).div_ceil(Frame::SIZE);
-
         // Check if strucutres have valid init params
-        let init = if force_reset {
-            Init::FreeAll
-        } else {
-            Init::VerifyTrees
-        };
+        let init = //if force_reset {
+            Init::FreeAll;
+            //} else {
+            //Init::VerifyTrees
+            //};
 
         // lower & local need to be allcoated from OS memory.
         let lower = unsafe {
@@ -117,6 +105,8 @@ impl<'a> CXLAlloc<'a> {
             )
         };
 
+        let free_space_start =
+
         // Now create useable data structures for this process
         let metadata = MetaData {
             local,
@@ -125,7 +115,7 @@ impl<'a> CXLAlloc<'a> {
         };
 
         // This is soooooooo ugly
-        let cxl_global_lock: Box<dyn TreesLock> = Box::new(persistent_state.mutex);
+        //let cxl_global_lock: Box<dyn TreesLock> = Box::new(persistent_state.mutex);
         let lock_ptr = cxl_global_lock.as_ref() as &dyn TreesLock as *const dyn TreesLock;
 
         let alloc = LLFree::new(
@@ -140,8 +130,7 @@ impl<'a> CXLAlloc<'a> {
 
         Ok(Box::new(Self {
             alloc,
-            lock: cxl_global_lock,
-            start: persistent_state.cl_free_space_start,
+            free_space_start: persistent_state.cl_free_space_start,
         }))
     }
 }
@@ -171,7 +160,7 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
             // TODO: mmap!
         }
 
-        let pointer = unsafe { self.start.cast::<u8>().add(page.0 * Frame::SIZE) };
+        let pointer = unsafe { self.free_space_start.cast::<u8>().add(page.0 * Frame::SIZE) };
         assert!(!pointer.is_null());
 
         unsafe {
@@ -183,7 +172,7 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
     }
 
     unsafe fn deallocate(&self, ptr: std::ptr::NonNull<u8>, layout: Layout) {
-        let byte_offset = unsafe { ptr.as_ptr().offset_from(self.start.cast()) };
+        let byte_offset = unsafe { ptr.as_ptr().offset_from(self.free_space_start.cast()) };
         if byte_offset < 0 {
             error!("Out of range");
             return;
@@ -222,13 +211,12 @@ mod tests {
     #[test]
     fn base() {
         let (dev, size) = crate::utils::open_test_cxl_dev();
-        info!("crate::utils::open_test_cxl_dev");
+
 
         let os_alloc = crate::l1_api::mm_alloc_os::OSAlloc::create();
         let cxl_alloc = crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc::create(
-            dev as *mut u8,
+            dev,
             size,
-            true,
             os_alloc,
         )
         .unwrap();
