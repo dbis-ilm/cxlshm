@@ -1,20 +1,17 @@
 //! SPSC ring buffer over CXL shared memory.
 //!
 //! Layout per ring:
-//!   [tail_cl: 64B] [head_cl: 64B] [slot_0..slot_{N-1}: 64B each]
+//!   [head_cl: 64B] [tail_cl: 64B] [slot_0..slot_{N-1}: 64B each]
 //!
-//! - Producer owns `tail_cl` (writes).  Consumer owns `head_cl` (writes).
-//! - Both sides read each other's counter cacheline through `cxl_read_cacheline`.
 //! - Counters are monotonically increasing u64; index = counter % RING_CAPACITY.
 
 use crate::cxl_write;
 use crate::l0_api::cxl_primitives::{
     CXLSharedState, Cacheline, cl_set_zero, cxl_read_cacheline, cxl_write_cl,
 };
-use crate::l0_api::host::PeerID;
 use log::trace;
 
-pub const RING_CAPACITY: usize = 4;
+pub const RING_CAPACITY: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingError {
@@ -32,42 +29,29 @@ pub struct CXLRingBuffer {
 }
 
 impl CXLRingBuffer {
-    //
-    pub fn header(&self) -> *mut Cacheline {
+    fn head_cl(&self) -> *mut Cacheline {
         self.base
     }
-    fn head_cl(&self) -> *mut Cacheline {
+    fn tail_cl(&self) -> *mut Cacheline {
         unsafe { self.base.add(1) }
     }
-    fn tail_cl(&self) -> *mut Cacheline {
-        unsafe { self.base.add(2) }
-    }
     fn slots(&self) -> *mut Cacheline {
-        unsafe { self.base.add(3) }
+        unsafe { self.base.add(2) }
     }
 
     pub fn from_cl(base_cl: *mut Cacheline) -> Self {
-        CXLRingBuffer { base: base_cl, local_tail_counter: 0, local_head_counter: 0 }
+       let mut rb = CXLRingBuffer { base: base_cl, local_tail_counter: 0, local_head_counter: 0 };
+       rb.local_head_counter = cxl_read_cacheline(rb.head_cl()).d[0];
+       rb.local_tail_counter = cxl_read_cacheline(rb.tail_cl()).d[0];
+       rb
     }
 
     /// Create a ringbuffer structue at `base_cl`.
-    /// Caller is allowed to read
-    /// `writer` is allowed to write
-    pub fn init(base_cl: *mut Cacheline, reader: &PeerID, writer: &PeerID) -> Self {
-        trace!("init(reader {reader:?}, writer {writer:?})");
+    pub fn init(base_cl: *mut Cacheline) -> Self {
+        trace!("init({base_cl:?})");
 
         let l = CXLRingBuffer::from_cl(base_cl);
 
-        let reader = reader.to_bytes();
-        let writer = writer.to_bytes();
-
-        // Save Reader / Writer PeerIDs in the header
-        cxl_write!( (l.header() => [
-            (0, reader[0]),
-            (1, reader[1]),
-            (2, writer[0]),
-            (3, writer[1])
-        ]));
         // Clear head and tail cachelines
         cl_set_zero(l.head_cl());
         cl_set_zero(l.tail_cl());
@@ -140,7 +124,6 @@ mod test {
         l0_api::{
             cxl_primitives::{Cacheline, cxl_read_cacheline},
             cxl_ring_buffer::{CXLRingBuffer, RING_CAPACITY, RingError},
-            host::PeerID,
         },
         utils::open_test_cxl_dev,
     };
@@ -172,9 +155,7 @@ mod test {
     fn base() {
         let (mem, _) = open_test_cxl_dev();
 
-        let me = PeerID::whoami();
-
-        let mut rb = CXLRingBuffer::init(mem, &me, &me);
+        let mut rb = CXLRingBuffer::init(mem);
 
         let mut dummy_data = Cacheline {
             d: [1, 2, 3, 4, 5, 6, 7, 8],
@@ -221,9 +202,7 @@ mod test {
     fn edge_case() {
         let (mem, _) = open_test_cxl_dev();
 
-        let me = PeerID::whoami();
-
-        let mut rb = CXLRingBuffer::init(mem, &me, &me);
+        let mut rb = CXLRingBuffer::init(mem);
 
         assert!(rb_is_empty(&mut rb));
 
@@ -256,13 +235,12 @@ mod test {
     #[test]
     fn bench() {
         let (mem, _) = open_test_cxl_dev();
-        let me = PeerID::whoami();
         let mem_ptr = mem as usize;
 
         let target = 1000000;
 
         let prod = thread::spawn(move || {
-            let mut rb = CXLRingBuffer::init(mem_ptr as *mut Cacheline, &me, &me);
+            let mut rb = CXLRingBuffer::init(mem_ptr as *mut Cacheline);
 
             let mut stalled = 0;
             let mut dummy_data = Cacheline {

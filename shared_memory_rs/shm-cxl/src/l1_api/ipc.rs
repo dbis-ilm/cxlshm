@@ -101,11 +101,7 @@ impl IpcEndpoint {
                     continue;
                 }
                 let ring_addr = IpcEndpoint::ring_base_cl(base, src, dst, n_hosts);
-                let rb = CXLRingBuffer::init(
-                    ring_addr,
-                    &PeerID::from_machine_id(dst), // reader = dst
-                    &PeerID::from_machine_id(src), // writer = src
-                );
+                let rb = CXLRingBuffer::init(ring_addr);
                 debug!("{src} -> {dst} @ {ring_addr:?}: {rb:?}");
             }
         }

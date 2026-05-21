@@ -420,19 +420,19 @@ impl CXLSharedState for TournamentPetersonLock {
 
 impl TournamentPetersonLock {
 
-    pub fn from_cl_header(cl: *mut Cacheline) -> Self {
-        let state = cxl_read_cacheline(cl);
-        if state.d[0] == 0 {
-            panic!("Invalid header info");
-        }
-        TournamentPetersonLock { hosts: state.d[0] as usize, state: unsafe{cl.add(1)} }
-    }
-
     pub fn print_state(&self) {
         for i in 0..self.hosts {
             let p = PetersonLightLock::from_ptr(unsafe { self.state.add(i * 3) }, 0);
             p.print_state();
         }
+    }
+
+    pub fn from_cl(cl: *mut Cacheline) -> Self {
+        let state = cxl_read_cacheline(cl);
+        if state.d[0] == 0 {
+            panic!("Invalid header info");
+        }
+        TournamentPetersonLock { hosts: state.d[0] as usize, state: unsafe{cl.add(1)} }
     }
 
     /// `base` is the start of the CXL memory region where this

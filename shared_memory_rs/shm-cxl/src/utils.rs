@@ -66,7 +66,7 @@ pub fn mmap_cxl_dev(
 
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
 pub fn two_host_sync_barrier(base_addr: *mut Cacheline) -> usize {
-    let mut who_am_i: usize = 0; // global for ease of use
+    let mut who_am_i: usize = 0;
     let mut s = now_nsec(); // used as random starting point
     s += who_am_i as u128 * 1000;
     if s == 0 {
