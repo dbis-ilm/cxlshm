@@ -6,6 +6,7 @@ use crate::l0_api::cxl_primitives::cxl_read_cacheline;
 use crate::l0_api::host::MACHINE_ID_INVALID;
 use crate::l0_api::host::MAX_HOSTS;
 use crate::l0_api::host::PeerMachineID;
+use crate::l1_api::pipe::{Pipe,MAX_PIPES};
 use llfree::MetaSize;
 use log::debug;
 use std::mem::transmute;
@@ -105,6 +106,8 @@ impl CXLSharedState for CXLSharedStateHeader {
 /// |-------------------------------
 /// | [m] IPC
 /// |-------------------------------
+/// | [p] Named Pipes TODO:
+/// |-------------------------------
 /// | [l] Alloc
 /// |-------------------------------
 /// | < Free Space >
@@ -122,6 +125,10 @@ pub struct PersistantDataStructs<'a> {
 
     // IPC specifics
     cl_ipc_base: *mut Cacheline,
+
+    pub npl:TournamentPetersonLock,
+    // Named pipes
+    pub cl_named_pipes_base: *mut Cacheline,
 
     // Allocator specifcs
     // Tree for big allocations
@@ -205,10 +212,26 @@ impl<'a> PersistantDataStructs<'a> {
 
         // Init IPC state
         let cl_ipc_base = next_cl;
-        let ipc_base = unsafe { std::slice::from_raw_parts_mut(cl_ipc_base as *mut u8, 1024) };
+        let ipc_base = unsafe { std::slice::from_raw_parts_mut(cl_ipc_base as *mut u8,1024) }; //TODO 1024 fixed????
 
         //
         next_cl = unsafe { next_cl.add(ipc_base.len()) };
+        assert!(next_cl as usize % 64 == 0);
+
+        // Init named pipes lock
+        let npl = match force_reset {
+            true => TournamentPetersonLock::init(next_cl, MAX_HOSTS),
+            false => TournamentPetersonLock::from_cl_header(next_cl),
+        };
+        next_cl = unsafe { next_cl.add(npl.required_cxl_shared_state_cachelines()) };
+        assert!(next_cl as usize % 64 == 0);
+
+        let cl_named_pipes_base = next_cl;
+        
+        let dummypipe=Pipe::default();
+        let named_pipes_base = unsafe { std::slice::from_raw_parts_mut(cl_named_pipes_base as *mut u8, MAX_PIPES* dummypipe.required_cxl_shared_state_cachelines()*64) };
+        
+        next_cl = unsafe { next_cl.add(named_pipes_base.len()) };
         assert!(next_cl as usize % 64 == 0);
 
         let pds = PersistantDataStructs {
@@ -217,7 +240,9 @@ impl<'a> PersistantDataStructs<'a> {
             mutex: tpl,
             cl_alloc_tree,
             alloc_tree,
+            npl,
             cl_ipc_base,
+            cl_named_pipes_base,
             cl_free_space_start: next_cl,
         };
 

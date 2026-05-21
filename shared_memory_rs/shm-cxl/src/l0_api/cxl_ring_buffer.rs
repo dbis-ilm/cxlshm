@@ -24,7 +24,7 @@ pub enum RingError {
 
 /// This RingBuffer variant stores all state in CXL shared memory.
 /// It also ensures that only authorized PeerIDs read or write.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct CXLRingBuffer {
     base: *mut Cacheline,
     local_tail_counter: u64,
@@ -46,6 +46,16 @@ impl CXLRingBuffer {
         unsafe { self.base.add(3) }
     }
 
+    pub fn from_cl_load(base_cl: *mut Cacheline) -> Self {
+       let head = unsafe {
+            cxl_read_cacheline(base_cl.add(1)).d[0]
+        };
+
+        let tail = unsafe {
+            cxl_read_cacheline(base_cl.add(2)).d[0]
+        };
+        CXLRingBuffer { base: base_cl, local_tail_counter: tail, local_head_counter: head }
+    }
     pub fn from_cl(base_cl: *mut Cacheline) -> Self {
         CXLRingBuffer { base: base_cl, local_tail_counter: 0, local_head_counter: 0 }
     }

@@ -1,5 +1,6 @@
 pub mod cxl;
 pub mod ipc;
+pub mod pipe;
 pub mod memory_management;
 mod mm_alloc_cxl_llfree;
 mod mm_alloc_os;
