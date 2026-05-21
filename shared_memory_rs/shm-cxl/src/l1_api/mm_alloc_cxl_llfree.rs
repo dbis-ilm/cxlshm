@@ -1,6 +1,8 @@
 use crate::cxl_write;
+use crate::l0_api::cxl_mutex::TournamentPetersonLock;
 use crate::l0_api::cxl_primitives::CXLSharedState;
 use crate::l0_api::cxl_primitives::Cacheline;
+use crate::l0_api::host::MAX_HOSTS;
 use crate::l0_api::host::PeerID;
 use allocator_api2::alloc::Allocator;
 use allocator_api2::alloc::Layout;
@@ -22,6 +24,12 @@ pub const CXL_ALLOC_MIN_SIZE: usize = 2 << 20;
 #[derive(Debug)]
 pub struct CXLAlloc<'a> {
     header: *mut Cacheline,
+
+    // Allocator shared lock
+    cl_mutex: *mut Cacheline,
+    pub mutex: Box<TournamentPetersonLock>,
+
+    // The allocator
     alloc: LLFree<'a>,
     free_sapce_size: usize,           // How many cacheline we could alloacte
     free_space_start: *mut Cacheline, // First cacheline that can be allocated
@@ -33,11 +41,38 @@ impl<'a> CXLAlloc<'a> {
         self.free_sapce_size
     }
 
-    pub fn from_cl(
-        cl: *mut Cacheline,
-        cxl_global_lock: &'a dyn TreesLock,
-        os_alloc: impl Allocator,
-    ) -> Self {
+    fn node_policy() -> Tiering {
+        let tiers = [
+            (Tier(0), 0), // any, not used by anyone
+            (Tier(1), 1), // node
+            (Tier(2), 1), // node
+            (Tier(3), 1), // node
+            (Tier(4), 1), // node
+        ];
+
+        #[track_caller]
+        fn policy(requested: Tier, target: Tier, free: usize) -> Policy {
+            warn!(
+                "Policy: {requested:?} -> {target:?} {free} at {:?}",
+                core::panic::Location::caller()
+            );
+            if target.0 == 0 {
+                return Policy::Demote;
+            }
+            if requested == target {
+                return match free {
+                    f if f >= TREE_FRAMES / 2 => Policy::Match(1), // half free
+                    f if f >= TREE_FRAMES / 64 => Policy::Match(u8::MAX), // almost allocated
+                    _ => Policy::Match(0), // low free count -> causes frequent reservations
+                };
+            }
+            Policy::Invalid
+        }
+
+        Tiering::new(&tiers, Tier(0), policy)
+    }
+
+    pub fn from_cl(cl: *mut Cacheline, os_alloc: impl Allocator) -> Self {
         unimplemented!();
         //Self {
         //    header: cl,
@@ -48,57 +83,29 @@ impl<'a> CXLAlloc<'a> {
     /// `cxl_mem_size` size of the complete CXL shared memory segment that this allocator can use.
     /// `cxl_global_lock` is used to coordinate concurrent shared state updates
     /// `os_alloc`
-    pub fn init(
-        base: *mut Cacheline,
-        cxl_mem_size: usize,
-        cxl_global_lock: &'a dyn TreesLock,
-        os_alloc: impl Allocator,
-    ) -> Self {
+    pub fn init(base: *mut Cacheline, cxl_mem_size: usize, os_alloc: impl Allocator) -> Self {
         assert!(cxl_mem_size >= CXL_ALLOC_MIN_SIZE);
         assert!(cxl_mem_size % CXL_ALLOC_MIN_SIZE == 0);
         assert!(base.align_offset(CXL_ALLOC_MIN_SIZE) == 0);
 
-        let next_cl = unsafe { base.add(1) };
+        // Header for metadata
+        let mut next_cl = unsafe { base.add(1) };
 
-        pub fn node_policy() -> Tiering {
-            let tiers = [
-                (Tier(0), 0), // any, not used by anyone
-                (Tier(1), 1), // node
-                (Tier(2), 1), // node
-                (Tier(3), 1), // node
-                (Tier(4), 1), // node
-            ];
+        // Lock
+        let cl_tpl = next_cl;
+        let tpl = Box::new(TournamentPetersonLock::init(cl_tpl, MAX_HOSTS));
+        next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
+        let remaining_size = cxl_mem_size - (next_cl as usize - cxl_mem_size as usize);
 
-            #[track_caller]
-            fn policy(requested: Tier, target: Tier, free: usize) -> Policy {
-                warn!(
-                    "Policy: {requested:?} -> {target:?} {free} at {:?}",
-                    core::panic::Location::caller()
-                );
-                if target.0 == 0 {
-                    return Policy::Demote;
-                }
-                if requested == target {
-                    return match free {
-                        f if f >= TREE_FRAMES / 2 => Policy::Match(1), // half free
-                        f if f >= TREE_FRAMES / 64 => Policy::Match(u8::MAX), // almost allocated
-                        _ => Policy::Match(0), // low free count -> causes frequent reservations
-                    };
-                }
-                Policy::Invalid
-            }
-
-            Tiering::new(&tiers, Tier(0), policy)
-        }
-
-        let tiering = node_policy();
+        //
+        let tiering = CXLAlloc::node_policy();
 
         // Cast all required pointers for metadata management
-        let pages = cxl_mem_size.div_ceil(Frame::SIZE);
+        let pages = remaining_size.div_ceil(Frame::SIZE);
         info!("pages: {pages}");
         let m = LLFree::metadata_size(&tiering, pages);
         // we need to skip the tree itself for the actual free space
-        let actual_sizes = LLFree::metadata_size(&tiering, cxl_mem_size - m.trees);
+        let actual_sizes = LLFree::metadata_size(&tiering, remaining_size - m.trees);
 
         let trees =
             unsafe { std::slice::from_raw_parts_mut(next_cl as *mut u8, actual_sizes.trees) };
@@ -141,7 +148,7 @@ impl<'a> CXLAlloc<'a> {
             remaining_pages,
             Init::FreeAll,
             &tiering,
-            cxl_global_lock, //unsafe { &*lock_ptr },
+            &*tpl, //unsafe { &*lock_ptr },
             metadata,
         )
         .unwrap();
@@ -153,6 +160,8 @@ impl<'a> CXLAlloc<'a> {
         Self {
             header: base,
             alloc,
+            cl_mutex: cl_tpl,
+            mutex: tpl,
             free_sapce_size: cxl_mem_size - tree_struct_size as usize,
             free_space_start: next_cl,
         }
@@ -230,8 +239,6 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
 
 #[cfg(test)]
 mod tests {
-    use crate::l0_api::cxl_mutex::TournamentPetersonLock;
-    use crate::l0_api::cxl_primitives::CXLSharedState;
     use crate::l1_api::memory_management::{ExternalMemProvider, Flags, MemoryManager};
     use crate::utils::{DEFAULT_DEVDAX_MEM_SIZE, DEFAULT_DEVDAX_PATH, open_cxl_daxdev};
     use allocator_api2::alloc::{Allocator, Layout};
@@ -244,16 +251,10 @@ mod tests {
     fn base() {
         let (cxl_dev, cxl_mem_size) = crate::utils::open_test_cxl_dev();
 
-        let tpl = TournamentPetersonLock::init(cxl_dev, 2);
-        let next_cl = unsafe { cxl_dev.add(tpl.required_cxl_shared_state_cachelines()) };
-
-        let remaining_size = cxl_mem_size - (next_cl as usize - cxl_dev as usize);
-
         let os_alloc = crate::l1_api::mm_alloc_os::OSAlloc::create();
         let cxl_alloc = crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc::init(
-            next_cl,
-            remaining_size,
-            &tpl,
+            cxl_dev,
+            cxl_mem_size,
             os_alloc,
         );
         info!("CXLAlloc::create");
