@@ -21,13 +21,12 @@ pub const CXL_ALLOC_MIN_SIZE: usize = 2 << 20;
 
 /// Based on the NvmAlloc which is a Persistent memory allocator, that is able to recover its state from the memory it manages.
 /// Adapted to work on CXL shared memory.
-#[derive(Debug)]
 pub struct CXLAlloc<'a> {
     header: *mut Cacheline,
 
     // Allocator shared lock
     cl_mutex: *mut Cacheline,
-    pub mutex: Box<TournamentPetersonLock>,
+    pub mutex: Box<dyn TreesLock>,
 
     // The allocator
     alloc: LLFree<'a>,
@@ -84,8 +83,6 @@ impl<'a> CXLAlloc<'a> {
     /// `cxl_global_lock` is used to coordinate concurrent shared state updates
     /// `os_alloc`
     pub fn init(base: *mut Cacheline, cxl_mem_size: usize, os_alloc: impl Allocator) -> Self {
-        unimplemented!();
-        /*
         assert!(cxl_mem_size >= CXL_ALLOC_MIN_SIZE);
         assert!(cxl_mem_size % CXL_ALLOC_MIN_SIZE == 0);
         assert!(base.align_offset(CXL_ALLOC_MIN_SIZE) == 0);
@@ -146,11 +143,14 @@ impl<'a> CXLAlloc<'a> {
         //    cl_set_zero(unsafe { next_cl.add(i) });
         //}
 
+        // ............ FIX (later)
+        let cxl_global_lock: Box<dyn TreesLock> = tpl;
+        let lock_ptr = cxl_global_lock.as_ref() as &dyn TreesLock as *const dyn TreesLock;
         let alloc = LLFree::new(
             remaining_pages,
             Init::FreeAll,
             &tiering,
-            &*tpl, //unsafe { &*lock_ptr },
+            unsafe { &*lock_ptr },
             metadata,
         )
         .unwrap();
@@ -163,10 +163,10 @@ impl<'a> CXLAlloc<'a> {
             header: base,
             alloc,
             cl_mutex: cl_tpl,
-            mutex: tpl,
+            mutex: cxl_global_lock,
             free_sapce_size: cxl_mem_size - tree_struct_size as usize,
             free_space_start: next_cl,
-        } */
+        }
     }
 }
 
