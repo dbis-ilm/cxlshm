@@ -1,13 +1,18 @@
 use crate::header::AllocatorHeader;
 use crate::l0_api::cxl_primitives::Cacheline;
-use crate::l0_api::cxl_primitives::cxl_read_cacheline;
+use crate::l0_api::cxl_primitives::{cxl_read_cacheline,cxl_write_cl};
 use crate::{ShmError, cxl_write};
+use crate::l0_api::host::MAX_HOSTS;
 use std::fs::File;
 use std::fs::OpenOptions;
 use std::io;
 use std::os::fd::IntoRawFd;
 use std::path::Path;
-use std::time::SystemTime;
+use std::thread;
+use std::time;
+//use std::time::Duration;
+//use mid::get;
+use mid;
 
 pub const DEFAULT_DEVDAX_PATH: &str = "/dev/dax0.0";
 pub const DEFAULT_DEVDAX_MEM_SIZE: usize = 256 << 30;
@@ -113,8 +118,131 @@ pub fn two_host_sync_barrier(base_addr: *mut Cacheline) -> usize {
 }
 
 pub fn now_nsec() -> u128 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
+    time::SystemTime::now()
+        .duration_since(time::SystemTime::UNIX_EPOCH)
         .unwrap()
         .as_nanos()
+}
+
+
+
+
+///Uses CXL shared memory to coordinate IDs with another host using the same function
+pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, timeout_ms : Option<u16>) -> u16 {
+    
+    let machine_id_str = mid::get("mySecretKey").unwrap();
+    let mut myid = Cacheline::empty();
+    assert!(machine_id_str.chars().count()<8*16);
+    for i in 0..machine_id_str.chars().count()/16 {
+       myid.d[i]=u64::from_str_radix(&machine_id_str[i*16..i*16+16], 16).unwrap();
+    }
+    if myid.d[0]==0
+    {
+        myid.d[0]=(myid.d[7] ^ myid.d[6])|1; // "random but not 0"
+    }
+
+    // We need three cachelines
+    let mut field = [0usize as *mut Cacheline; MAX_HOSTS];
+    for i in 0..field.len() {
+        field[i] = unsafe { base_addr.offset(i as isize) };
+        cxl_write_cl(field[i], &Cacheline::from_b0(0));
+    }
+    
+    let start_syncdata = unsafe {base_addr.offset(field.len()as isize)};
+    for n in 0..MAX_HOSTS {
+        cxl_write_cl(unsafe {start_syncdata.offset(n as isize)}, &Cacheline::empty());
+    }
+    
+    let time_to_stabilize_ns = (timeout_ms.unwrap_or(match wait_num { None => 1000, Some(_) => 10}) as u128)*1000*1000;
+
+    let mut sync_end = now_nsec() + time_to_stabilize_ns;
+
+    let mut myhostid = 0u16;
+    let mut hostcnt : u32;
+
+    loop 
+    {
+        cxl_write_cl(field[(myhostid as usize)%field.len()], &myid);
+        // "waste" some time so the likelyhood of others overwriting is greater
+        // doing something usefull here as we need that hostcnt anyway
+        hostcnt = 0u32;
+        for f in field {
+            if  cxl_read_cacheline(f).d[0]>0 {
+                hostcnt +=1;
+            }
+        }
+        let t = cxl_read_cacheline(field[(myhostid as usize)%field.len()]);
+        if t.d[0]==0 {
+            print!("A new member joined: Next round new luck ...");
+            sync_end = now_nsec() + time_to_stabilize_ns;
+            continue;
+        }
+
+        if t != myid {
+            sync_end = now_nsec() + time_to_stabilize_ns;
+            if t.d[0] < myid.d[0] // sort based on first byte
+            {
+                print!("Got evicted");
+                myhostid=myhostid.wrapping_add(1);
+                assert!((myhostid as usize)<field.len())
+            }
+            else
+            {
+                print!("Prevailed"); // it can happen that both with same d[0] stay const. better would be to sort all d0 to d7 (TODO)
+            }
+        }
+        else if now_nsec() > sync_end 
+        {
+            if wait_num.is_some() && ((wait_num.unwrap() as u32) != hostcnt) {
+                sync_end = now_nsec() + time_to_stabilize_ns; //keep waiting for other hosts
+            }
+            else
+            {
+                break; // we are done here
+            }
+        }
+    }
+
+    
+    thread::sleep(time::Duration::from_millis(5*(myhostid as u64)));
+
+    //sanity check
+    cxl_write!((start_syncdata ,0, hostcnt));
+
+    assert!(hostcnt>1,"it doesn't make sense to sync with only one host");
+    
+    sync_end = now_nsec() + time_to_stabilize_ns;
+    loop  
+    {
+        let mut cnt=0;
+        for i in 0..hostcnt {
+            if  cxl_read_cacheline(unsafe {start_syncdata.offset(i as isize)}).d[0]==(hostcnt as u64) {
+                cnt +=1;
+
+            }
+        }
+        if cnt == hostcnt 
+        {
+            break;
+        }
+        else if now_nsec() > sync_end 
+        {
+            assert!(true,"Unable to aggree on hostcnt");
+        }
+    }
+    
+
+    if myhostid==0 {
+        thread::sleep(time::Duration::from_millis(1)); //wait till all are polling
+        cxl_write!((start_syncdata ,0, 0xACE0FBA5Eu64));
+    }
+    else
+    {
+        while cxl_read_cacheline(start_syncdata).d[0] != 0xACE0FBA5Eu64 {} // wait
+    }
+
+    print!("Sync complete I'm {myhostid}\n");
+
+
+    return myhostid;
 }
