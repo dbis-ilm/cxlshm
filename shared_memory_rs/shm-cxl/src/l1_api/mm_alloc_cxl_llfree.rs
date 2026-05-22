@@ -84,6 +84,8 @@ impl<'a> CXLAlloc<'a> {
     /// `cxl_global_lock` is used to coordinate concurrent shared state updates
     /// `os_alloc`
     pub fn init(base: *mut Cacheline, cxl_mem_size: usize, os_alloc: impl Allocator) -> Self {
+        unimplemented!();
+        /*
         assert!(cxl_mem_size >= CXL_ALLOC_MIN_SIZE);
         assert!(cxl_mem_size % CXL_ALLOC_MIN_SIZE == 0);
         assert!(base.align_offset(CXL_ALLOC_MIN_SIZE) == 0);
@@ -164,11 +166,14 @@ impl<'a> CXLAlloc<'a> {
             mutex: tpl,
             free_sapce_size: cxl_mem_size - tree_struct_size as usize,
             free_space_start: next_cl,
-        }
+        } */
     }
 }
 
 impl CXLSharedState for CXLAlloc<'_> {
+    fn required_cxl_shared_state_cachelines_static() -> usize {
+        0
+    }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         self.free_space_start as usize - self.header as usize
     }

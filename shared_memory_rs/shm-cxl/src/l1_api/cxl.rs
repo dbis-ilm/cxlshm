@@ -90,8 +90,11 @@ impl CXLSharedStateHeader {
 }
 
 impl CXLSharedState for CXLSharedStateHeader {
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
+    fn required_cxl_shared_state_cachelines_static() -> usize {
         1
+    }
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
+        CXLSharedStateHeader::required_cxl_shared_state_cachelines_static()
     }
 }
 

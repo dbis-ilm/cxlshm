@@ -70,7 +70,7 @@ impl Pipe {
         unsafe {
             CXLRingBuffer::clear(base_cl.add(1));
             CXLRingBuffer::clear(
-                base_cl.add(1 + CXLRingBuffer::default().required_cxl_shared_state_cachelines()),
+                base_cl.add(1 + CXLRingBuffer::required_cxl_shared_state_cachelines_static()),
             );
         }
         //let total = Pipe::default().required_cxl_shared_state_cachelines();
@@ -91,10 +91,12 @@ impl Pipe {
 }
 
 impl CXLSharedState for Pipe {
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
+    fn required_cxl_shared_state_cachelines_static() -> usize {
         // ID + 2* ringbuffer
-        let rb = CXLRingBuffer::default();
-        1 + 2 * rb.required_cxl_shared_state_cachelines()
+        1 + 2 * CXLRingBuffer::required_cxl_shared_state_cachelines_static()
+    }
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
+        Pipe::required_cxl_shared_state_cachelines_static()
     }
 }
 
@@ -116,9 +118,9 @@ impl NamedPipes {
         let tpl = TournamentPetersonLock::init(cl_lock, MAX_HOSTS);
         next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
 
-        let dummyp = Pipe::default();
+        let pipe_size = Pipe::default().required_cxl_shared_state_cachelines();
         for n in 0..MAX_PIPES {
-            Pipe::clear(unsafe { next_cl.add(n * dummyp.required_cxl_shared_state_cachelines()) });
+            Pipe::clear(unsafe { next_cl.add(n * pipe_size) });
         }
 
         NamedPipes {
@@ -149,43 +151,44 @@ impl NamedPipes {
     }
 
     pub fn get_or_create_pipe(&self, id: u64) -> Option<Pipe> {
+        debug!("get_or_create_pipe({id})");
         let mut free = usize::MAX as usize;
         self.lock.lock();
         for n in 0..MAX_PIPES {
-            let offset = Pipe::default().required_cxl_shared_state_cachelines() * n;
+            let offset = Pipe::required_cxl_shared_state_cachelines_static() * n;
             let cl = cxl_read_cacheline(unsafe { self.cl_pipes.add(offset) });
             let npid = cl.d[0];
             let refcnt = cl.d[1];
-            //println!("looking at entry {n} : {npid} , refcnt {refcnt}, {free}");
-            if (free == usize::MAX) && (refcnt == 0) {
-                //println!("found free @ {offset} , {n}");
+            //debug!("looking @ {n}: {npid}, refcnt {refcnt}, {free}");
+            if (refcnt == 0) && (free == usize::MAX) {
                 free = offset;
             }
-            if refcnt > 0 && npid == id {
-                println!("found id {id} @ {offset}");
+            if (refcnt > 0) && (npid == id) {
+                debug!("found id {id} @ {n}");
                 let p = Pipe::from_cl(unsafe { self.cl_pipes.add(offset) });
                 self.lock.unlock();
                 return Some(p);
             }
         }
-        println!("free slot @ {free}");
         if free == usize::MAX {
+            debug!("no slot");
             self.lock.unlock();
             return None;
         }
-        // id not found
 
+        debug!("using free slot @ {}", free / Pipe::required_cxl_shared_state_cachelines_static());
         let p = Pipe::init(unsafe { self.cl_pipes.add(free) }, id);
         self.lock.unlock();
-
         Some(p)
     }
 }
 
 impl CXLSharedState for NamedPipes {
+    fn required_cxl_shared_state_cachelines_static() -> usize {
+        Pipe::required_cxl_shared_state_cachelines_static() * MAX_PIPES
+    }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        let p = Pipe::default();
-        p.required_cxl_shared_state_cachelines() * MAX_PIPES
+        NamedPipes::required_cxl_shared_state_cachelines_static()
     }
 }
 
@@ -199,14 +202,10 @@ mod test {
 
     #[test]
     fn pingpong_paired_channels() {
-        let force_reset = true;
-
         let (base, _) = open_test_cxl_dev();
         let base = unsafe { base.add(16 * 1024) };
 
-        if force_reset {
-            NamedPipes::init(base);
-        }
+        NamedPipes::init(base);
 
         let mem_ptr = base as usize;
 

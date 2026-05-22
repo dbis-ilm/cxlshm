@@ -11,7 +11,7 @@ use crate::l0_api::cxl_primitives::{
 };
 use log::trace;
 
-pub const RING_CAPACITY: usize = 12;
+pub const RING_CAPACITY: usize = 13;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingError {
@@ -58,7 +58,7 @@ impl CXLRingBuffer {
 
         l
     }
-    
+
     pub fn clear(base_cl: *mut Cacheline)
     {
         // clear head
@@ -120,9 +120,12 @@ impl CXLRingBuffer {
 }
 
 impl CXLSharedState for CXLRingBuffer {
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
+    fn required_cxl_shared_state_cachelines_static() -> usize {
         // Header + Head_counter + Tail_counter + Slots
         1 + 1 + 1 + RING_CAPACITY
+    }
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
+        CXLRingBuffer::required_cxl_shared_state_cachelines_static()
     }
 }
 

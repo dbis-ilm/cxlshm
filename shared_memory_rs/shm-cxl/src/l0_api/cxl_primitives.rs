@@ -133,6 +133,9 @@ pub fn cl_set_zero(addr: *mut Cacheline) {
 }
 
 pub trait CXLSharedState {
-    /// Retruns how many Cachelines this structure requires
+    /// Returns amount of Cacheline are required for the static version
+    /// 0 -> indicate that this struct cant be used as static variant
+    fn required_cxl_shared_state_cachelines_static() -> usize;
+    /// Returns how many Cachelines this structure requires when used with dynamic size
     fn required_cxl_shared_state_cachelines(&self) -> usize;
 }

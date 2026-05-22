@@ -274,6 +274,9 @@ impl IpcEndpoint {
 unsafe impl Send for IpcEndpoint {}
 
 impl CXLSharedState for IpcEndpoint {
+    fn required_cxl_shared_state_cachelines_static() -> usize {
+        0
+    }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         // Header + (N * (N-1)) / 2 Ringbuffer for full mesh of N hosts
         let rings_needed = (self.n_hosts * (self.n_hosts.saturating_sub(1))) as usize / 2;

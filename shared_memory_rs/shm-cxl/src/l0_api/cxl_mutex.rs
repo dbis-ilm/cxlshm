@@ -320,8 +320,11 @@ impl PetersonLightLock {
 
 impl CXLSharedState for PetersonLightLock {
     /// Always requires 3 Cachelines regardless of its config
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
+    fn required_cxl_shared_state_cachelines_static() -> usize {
         3
+    }
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
+        PetersonLightLock::required_cxl_shared_state_cachelines_static()
     }
 }
 
@@ -411,10 +414,12 @@ pub struct TournamentPetersonLock {
 }
 
 impl CXLSharedState for TournamentPetersonLock {
+    fn required_cxl_shared_state_cachelines_static() -> usize {
+        0
+    }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         // Header + number of nodes on binary tree based on number of hosts
-        // TODO
-         1 + (3 * PetersonLightLock{prev_index:0, state: 0 as *mut Cacheline}.required_cxl_shared_state_cachelines())
+         1 + ((self.hosts + self.hosts /2) * PetersonLightLock::required_cxl_shared_state_cachelines_static())
     }
 }
 
