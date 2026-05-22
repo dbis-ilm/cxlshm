@@ -1,5 +1,5 @@
 use crate::cxl_write;
-use crate::l0_api::cxl_mutex::TournamentPetersonLock;
+use crate::l0_api::cxl_mutex::{TournamentPetersonLock,PetersonLightLock};
 use crate::l0_api::cxl_primitives::cxl_read_cacheline;
 use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline};
 use crate::l0_api::cxl_ring_buffer::{CXLRingBuffer, RingError};
@@ -188,7 +188,9 @@ impl NamedPipes {
 
 impl CXLSharedState for NamedPipes {
     fn required_cxl_shared_state_cachelines_static() -> usize {
-        unimplemented!()
+        //unimplemented!(); // returns worst-case storage for this use-case (we don't need sync for more than MAX_HOST!
+        let tlspace = 1 + ((MAX_HOSTS + MAX_HOSTS/2) * PetersonLightLock::required_cxl_shared_state_cachelines_static());
+        1+ tlspace + Pipe::required_cxl_shared_state_cachelines_static() * MAX_PIPES
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         // Header + lock + MAX_PIPES * Pipe
