@@ -1,7 +1,9 @@
-use shm_cxl::l0_api::cxl_mutex::TournamentPetersonLock;
+//use shm_cxl::l0_api::cxl_mutex::TournamentPetersonLock;
 use shm_cxl::l0_api::cxl_primitives::CXLSharedState;
 use shm_cxl::l0_api::host::MAX_HOSTS;
-use shm_cxl::l1_api::pipe::{get_or_create_pipe, init_named_pipe_structs};
+use shm_cxl::l1_api::pipe::{NamedPipes};
+use shm_cxl::l1_api::mm_alloc_cxl_llfree::CXLAlloc;
+use shm_cxl::l1_api::cxl::PersistantDataStructs;
 use shm_cxl::{l0_api::cxl_primitives::Cacheline, utils::open_test_cxl_dev};
 use std::{env, thread, time};
 
@@ -21,50 +23,50 @@ fn main() {
     }
 
     println!("Reset? {force_reset}");
+        let (dev, size) = open_test_cxl_dev();
 
-    let (base, _) = open_test_cxl_dev();
-    //let mut persist=PersistantDataStructs::load(base,force_reset);
-    let lock = match force_reset {
-        true => TournamentPetersonLock::init(base, MAX_HOSTS),
-        false => TournamentPetersonLock::from_cl(base),
-    };
-    println!("lock done");
-    let next_cl = unsafe { base.add(lock.required_cxl_shared_state_cachelines()) };
-    assert!(next_cl as usize % 64 == 0);
+        let os_alloc = OSAlloc::create();
 
-    let named_pipes_cl = next_cl;
-    if force_reset {
-        init_named_pipe_structs(named_pipes_cl);
-    }
+        let persist : PersistantDataStructs;
+        if force_reset {
+            persist = PersistantDataStructs::init(dev, size, os_alloc);
+        }
+        else
+        {
+            persist = PersistantDataStructs::from_cl(dev, os_alloc);
+        }
+
+
+
     println!("init done");
-    //Cacheline::print_hex(named_pipes_cl);
 
-    let hidden_namedpipe = named_pipes_cl as usize;
 
     let mut threads = vec![];
     for c in channels {
         //spawn thread + ping pong
         threads.push(thread::spawn(move || {
-            let named_pipes = hidden_namedpipe as *mut Cacheline;
-            //Cacheline::print_hex(named_pipes);
-            let mut myc = get_or_create_pipe(lock, named_pipes, c);
-
+            let mut myc = persist.named_pipes.get_or_create_pipe(c).unwrap();
             for n in 0..64 {
-                loop {
-                    if myc.try_push(&Cacheline::from_b0(c + n)).is_ok() {
-                        break;
-                    }
-                }
-                let r = loop {
-                    match myc.try_pop() {
-                        Ok(cl) => break cl,
-                        Err(_) => continue,
-                    }
-                };
+                myc.try_push(&Cacheline::from_b0(c + n));
+                let r=myc.try_pop().unwrap();
                 assert_eq!(c + n, r.d[0]);
             }
+            //for n in 0..64 {
+            //    loop {
+            //        if myc.try_push(&Cacheline::from_b0(c + n)).is_ok() {
+            //            break;
+            //        }
+            //    }
+            //    let r = loop {
+            //        match myc.try_pop() {
+            //            Ok(cl) => break cl,
+            //            Err(_) => continue,
+            //        }
+            //    };
+            //    assert_eq!(c + n, r.d[0]);
+            //}
         }));
-        thread::sleep(time::Duration::from_millis(100));
+        //thread::sleep(time::Duration::from_millis(100));
     }
 
     for i in threads {
