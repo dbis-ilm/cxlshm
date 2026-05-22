@@ -69,6 +69,13 @@ pub fn mmap_cxl_dev(
     Ok((ptr as *mut Cacheline, len))
 }
 
+pub fn now_nsec() -> u128 {
+    time::SystemTime::now()
+        .duration_since(time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+}
+
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
 pub fn two_host_sync_barrier(base_addr: *mut Cacheline) -> usize {
     let mut who_am_i: usize = 0;
@@ -117,19 +124,9 @@ pub fn two_host_sync_barrier(base_addr: *mut Cacheline) -> usize {
     return who_am_i;
 }
 
-pub fn now_nsec() -> u128 {
-    time::SystemTime::now()
-        .duration_since(time::SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
-}
-
-
-
-
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
 pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, timeout_ms : Option<u16>) -> u16 {
-    
+
     let machine_id_str = mid::get("mySecretKey").unwrap();
     println!("My machine_id_str: {machine_id_str}");
     let mut myid = Cacheline::empty();
@@ -151,24 +148,24 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
         field[i] = unsafe { base_addr.offset(i as isize) };
         cxl_write_cl(field[i], &Cacheline::from_b0(0));
     }
-    
+
     let start_syncdata = unsafe {base_addr.offset(field.len()as isize)};
     for n in 0..MAX_HOSTS {
         cxl_write_cl(unsafe {start_syncdata.offset(n as isize)}, &Cacheline::empty());
     }
-    
+
     let time_to_stabilize_ns = (timeout_ms.unwrap_or(match wait_num { None => 1000, Some(_) => 10}) as u128)*1000*1000;
-    
+
     println!("ns to stabilize {time_to_stabilize_ns}");
 
     let mut sync_end = now_nsec() + time_to_stabilize_ns;
 
     let mut myhostid = 0u16;
     let mut hostcnt : u32;
-    
+
     println!("Start the sorting");
 
-    loop 
+    loop
     {
         cxl_write_cl(field[(myhostid as usize)%field.len()], &myid);
         // "waste" some time so the likelyhood of others overwriting is greater
@@ -199,7 +196,7 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
                 println!("Prevailed"); // it can happen that both with same d[0] stay const. better would be to sort all d0 to d7 (TODO)
             }
         }
-        else if now_nsec() > sync_end 
+        else if now_nsec() > sync_end
         {
             if wait_num.is_some() && ((wait_num.unwrap() as u32) != hostcnt) {
                 sync_end = now_nsec() + time_to_stabilize_ns; //keep waiting for other hosts
@@ -212,16 +209,16 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
     }
 
     println!("Sorting done. I suspect {hostcnt} nodes participating.");
-    
+
     thread::sleep(time::Duration::from_millis(5*(myhostid as u64)));
 
     //sanity check
     cxl_write!((unsafe {start_syncdata.offset(myhostid as isize)} ,0, hostcnt));
 
     assert!(hostcnt>1,"it doesn't make sense to sync with only one host");
-    
+
     sync_end = now_nsec() + time_to_stabilize_ns;
-    loop  
+    loop
     {
         let mut cnt=0;
         for i in 0..hostcnt {
@@ -230,16 +227,16 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
 
             }
         }
-        if cnt == hostcnt 
+        if cnt == hostcnt
         {
             break;
         }
-        else if now_nsec() > sync_end 
+        else if now_nsec() > sync_end
         {
             assert!(true,"Unable to aggree on hostcnt");
         }
     }
-    
+
 
     if myhostid==0 {
         thread::sleep(time::Duration::from_millis(1)); //wait till all are polling
@@ -254,4 +251,22 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
 
 
     return myhostid;
+}
+
+
+pub fn align_up<T>(ptr: *const T, align: usize) -> *const T {
+    let align = align_of::<T>().max(align);
+    (ptr as usize).next_multiple_of(align) as *const T
+}
+pub fn align_down<T>(ptr: *const T, align: usize) -> *const T {
+    let align = align_of::<T>().max(align);
+    ((ptr as usize / align) * align) as *const T
+}
+pub fn align_up_mut<T>(ptr: *mut T, align: usize) -> *mut T {
+    let align = align_of::<T>().max(align);
+    (ptr as usize).next_multiple_of(align) as *mut T
+}
+pub fn align_down_mut<T>(ptr: *mut T, align: usize) -> *mut T {
+    let align = align_of::<T>().max(align);
+    ((ptr as usize / align) * align) as *mut T
 }

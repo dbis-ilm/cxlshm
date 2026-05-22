@@ -5,6 +5,9 @@ use crate::l0_api::cxl_primitives::cxl_read_cacheline;
 use crate::l0_api::cxl_primitives::cxl_write_cl;
 use crate::l0_api::host::MAX_HOSTS;
 use crate::l0_api::host::PeerID;
+use crate::utils::align_down_mut;
+use crate::utils::align_up_mut;
+
 use allocator_api2::alloc::Allocator;
 use allocator_api2::alloc::Layout;
 use llfree::frame::Frame;
@@ -31,14 +34,21 @@ pub struct CXLAlloc<'a> {
 
     // The allocator
     alloc: LLFree<'a>,
-    free_sapce_size: usize,           // How many cacheline we could alloacte
     free_space_start: *mut Cacheline, // First cacheline that can be allocated
+}
+
+struct CXLLayout {
+    header: *mut Cacheline,
+    lock: *mut Cacheline,
+    tree_start: *mut Cacheline,
+    free_space_start: *mut Cacheline,
+    pages: usize,
 }
 
 impl<'a> CXLAlloc<'a> {
     /// Returns amount of bytes this allocator manages
     pub fn get_owned_memory_size(&self) -> usize {
-        self.free_sapce_size
+        self.alloc.frames() * Frame::SIZE
     }
 
     fn node_policy() -> Tiering {
@@ -72,74 +82,103 @@ impl<'a> CXLAlloc<'a> {
         Tiering::new(&tiers, Tier(0), policy)
     }
 
-    pub fn from_cl(base: *mut Cacheline, os_alloc: impl Allocator) -> Self {
-        let header = cxl_read_cacheline(base);
+    fn calc_layout(base: *mut Cacheline, cxl_mem_size: usize) -> CXLLayout {
+        assert!(cxl_mem_size >= CXL_ALLOC_MIN_SIZE);
+        let end = unsafe { base.add(cxl_mem_size / size_of::<Cacheline>()) };
+        // Align down to CXL_ALLOC_MIN_SIZE
+        let end = align_down_mut(end, CXL_ALLOC_MIN_SIZE);
+        assert!((end as usize).is_multiple_of(CXL_ALLOC_MIN_SIZE));
+
+        // Header for metadata
         let mut next_cl = unsafe { base.add(1) };
-        let cxl_mem_size = header.d[0] as usize;
 
+        // Lock
         let cl_tpl = next_cl;
-        let tpl = Box::new(TournamentPetersonLock::from_cl(cl_tpl));
-        next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
-        let remaining_size = cxl_mem_size - (next_cl as usize - cxl_mem_size as usize);
-
-        let tiering = CXLAlloc::node_policy();
+        let lock_cachelines = TournamentPetersonLock::calc_size(MAX_HOSTS);
+        next_cl = unsafe { next_cl.add(lock_cachelines) };
 
         // Cast all required pointers for metadata management
-        let pages = remaining_size.div_ceil(Frame::SIZE);
-        debug!("pages: {pages}");
-        let m = LLFree::metadata_size(&tiering, pages);
+        // We manage multiples of CXL_ALLOC_MIN_SIZE so we skip all cachelines that dont fit
+        let next_cl = align_up_mut(next_cl, CXL_ALLOC_MIN_SIZE);
+        assert!((next_cl as usize).is_multiple_of(CXL_ALLOC_MIN_SIZE));
+        let remaining_size_bytes = unsafe { end.byte_offset_from(next_cl) };
+        assert!(remaining_size_bytes >= 0);
+        let pages = remaining_size_bytes as usize / Frame::SIZE;
+
+        debug!("max pages: {pages}");
+        let tiering = CXLAlloc::node_policy();
+        let meta = LLFree::metadata_size(&tiering, pages);
+
         // we need to skip the tree itself for the actual free space
-        let actual_sizes = LLFree::metadata_size(&tiering, remaining_size - m.trees);
-        let trees =
-            unsafe { std::slice::from_raw_parts_mut(next_cl as *mut u8, actual_sizes.trees) };
+        let trees_start = next_cl;
+        let next_cl = unsafe { next_cl.add(meta.trees.div_ceil(size_of::<Cacheline>())) };
+        let next_cl = align_up_mut(next_cl, CXL_ALLOC_MIN_SIZE);
+        let remaining_size_bytes = unsafe { end.byte_offset_from(next_cl) };
+        assert!(remaining_size_bytes >= 0);
+        let pages = remaining_size_bytes as usize / Frame::SIZE;
+
+        debug!("actual pages: {pages}");
+
+        CXLLayout {
+            header: base,
+            lock: cl_tpl,
+            tree_start: trees_start,
+            free_space_start: next_cl,
+            pages,
+        }
+    }
+
+    pub fn from_cl(base: *mut Cacheline, os_alloc: impl Allocator) -> Self {
+        let header = cxl_read_cacheline(base);
+        let cxl_mem_size = header.d[0] as usize;
+        let CXLLayout {
+            header,
+            lock,
+            tree_start,
+            free_space_start,
+            pages,
+        } = Self::calc_layout(base, cxl_mem_size);
+
+        let tpl = Box::new(TournamentPetersonLock::from_cl(lock));
+
+        let tiering = CXLAlloc::node_policy();
+        let meta = LLFree::metadata_size(&tiering, pages);
+        let trees = unsafe { std::slice::from_raw_parts_mut(tree_start as *mut u8, meta.trees) };
         let lower = unsafe {
-            std::slice::from_raw_parts_mut(
-                os_alloc
-                    .allocate(Layout::from_size_align(m.lower, 64).unwrap())
-                    .unwrap()
-                    .as_ptr() as *mut u8,
-                m.lower,
-            )
+            os_alloc
+                .allocate(Layout::from_size_align(meta.lower, 64).unwrap())
+                .unwrap()
+                .as_mut()
         };
         let local = unsafe {
-            std::slice::from_raw_parts_mut(
-                os_alloc
-                    .allocate(Layout::from_size_align(m.local, 64).unwrap())
-                    .unwrap()
-                    .as_ptr() as *mut u8,
-                m.local,
-            )
+            os_alloc
+                .allocate(Layout::from_size_align(meta.local, 64).unwrap())
+                .unwrap()
+                .as_mut()
         };
         let metadata = MetaData {
             local,
             trees,
             lower,
         };
-        let next_cl = unsafe { next_cl.add(m.trees / 64) };
-
-        // TODO does this make sense at all???
-        let tree_struct_size = unsafe { next_cl.offset_from(base.cast()) };
-        assert!(tree_struct_size > 0);
-        let remaining_pages = pages - (tree_struct_size as usize).div_ceil(Frame::SIZE);
 
         // ............ FIX (later)
         let cxl_global_lock: Box<dyn TreesLock> = tpl;
         let lock_ptr = cxl_global_lock.as_ref() as &dyn TreesLock as *const dyn TreesLock;
         let alloc = LLFree::new(
-            remaining_pages,
-            Init::FreeAll,
+            pages,
+            Init::VerifyTrees,
             &tiering,
             unsafe { &*lock_ptr },
             metadata,
         )
         .unwrap();
         Self {
-            header: base,
+            header,
             alloc,
-            cl_mutex: cl_tpl,
+            cl_mutex: lock,
             mutex: cxl_global_lock,
-            free_sapce_size: cxl_mem_size - tree_struct_size as usize,
-            free_space_start: next_cl,
+            free_space_start,
         }
     }
 
@@ -148,73 +187,48 @@ impl<'a> CXLAlloc<'a> {
     /// `cxl_global_lock` is used to coordinate concurrent shared state updates
     /// `os_alloc`
     pub fn init(base: *mut Cacheline, cxl_mem_size: usize, os_alloc: impl Allocator) -> Self {
-        assert!(cxl_mem_size >= CXL_ALLOC_MIN_SIZE);
-        assert!(cxl_mem_size % CXL_ALLOC_MIN_SIZE == 0);
-        assert!(base.align_offset(CXL_ALLOC_MIN_SIZE) == 0);
+        let CXLLayout {
+            header,
+            lock,
+            tree_start,
+            free_space_start,
+            pages,
+        } = Self::calc_layout(base, cxl_mem_size);
 
         // Header for metadata
         let mut init_data = Cacheline::empty();
         init_data.d[0] = cxl_mem_size as u64;
-        let mut next_cl = unsafe { base.add(1) };
 
         // Lock
-        let cl_tpl = next_cl;
-        let tpl = Box::new(TournamentPetersonLock::init(cl_tpl, MAX_HOSTS));
-        next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
-        let remaining_size = cxl_mem_size - (next_cl as usize - cxl_mem_size as usize);
+        let tpl = Box::new(TournamentPetersonLock::init(lock, MAX_HOSTS));
 
-        //
         let tiering = CXLAlloc::node_policy();
-
-        // Cast all required pointers for metadata management
-        let pages = remaining_size.div_ceil(Frame::SIZE);
-        debug!("pages: {pages}");
-        let m = LLFree::metadata_size(&tiering, pages);
-        // we need to skip the tree itself for the actual free space
-        let actual_sizes = LLFree::metadata_size(&tiering, remaining_size - m.trees);
-        init_data.d[1] = actual_sizes.trees as u64;
-        let trees =
-            unsafe { std::slice::from_raw_parts_mut(next_cl as *mut u8, actual_sizes.trees) };
+        let meta = LLFree::metadata_size(&tiering, pages);
+        init_data.d[1] = meta.trees as u64;
+        let trees = unsafe { std::slice::from_raw_parts_mut(tree_start as *mut u8, meta.trees) };
         let lower = unsafe {
-            std::slice::from_raw_parts_mut(
-                os_alloc
-                    .allocate(Layout::from_size_align(m.lower, 64).unwrap())
-                    .unwrap()
-                    .as_ptr() as *mut u8,
-                m.lower,
-            )
+            os_alloc
+                .allocate(Layout::from_size_align(meta.lower, 64).unwrap())
+                .unwrap()
+                .as_mut()
         };
         let local = unsafe {
-            std::slice::from_raw_parts_mut(
-                os_alloc
-                    .allocate(Layout::from_size_align(m.local, 64).unwrap())
-                    .unwrap()
-                    .as_ptr() as *mut u8,
-                m.local,
-            )
+            os_alloc
+                .allocate(Layout::from_size_align(meta.local, 64).unwrap())
+                .unwrap()
+                .as_mut()
         };
         let metadata = MetaData {
             local,
             trees,
             lower,
         };
-        let next_cl = unsafe { next_cl.add(m.trees / 64) };
-
-        // TODO does this make sense at all???
-        let tree_struct_size = unsafe { next_cl.offset_from(base.cast()) };
-        assert!(tree_struct_size > 0);
-        let remaining_pages = pages - (tree_struct_size as usize).div_ceil(Frame::SIZE);
-
-        // TODO Reset trees
-        //for i in 0..m.trees / 64 {
-        //    cl_set_zero(unsafe { next_cl.add(i) });
-        //}
 
         // ............ FIX (later)
         let cxl_global_lock: Box<dyn TreesLock> = tpl;
         let lock_ptr = cxl_global_lock.as_ref() as &dyn TreesLock as *const dyn TreesLock;
         let alloc = LLFree::new(
-            remaining_pages,
+            pages,
             Init::FreeAll,
             &tiering,
             unsafe { &*lock_ptr },
@@ -224,15 +238,14 @@ impl<'a> CXLAlloc<'a> {
         debug!("{alloc:?}");
 
         // Write header
-        cxl_write_cl(base, &init_data);
+        cxl_write_cl(header, &init_data);
 
         Self {
-            header: base,
+            header,
             alloc,
-            cl_mutex: cl_tpl,
+            cl_mutex: lock,
             mutex: cxl_global_lock,
-            free_sapce_size: cxl_mem_size - tree_struct_size as usize,
-            free_space_start: next_cl,
+            free_space_start,
         }
     }
 }
