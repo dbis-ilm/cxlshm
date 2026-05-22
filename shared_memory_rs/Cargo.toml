@@ -1,5 +1,5 @@
 [workspace]
-members = ["shm-cxl", "playground/locktest", "playground/datafusion/query-driven-index", "playground/datafusion/distributed_hash_join",  "playground/ipctest", "playground/pipetest", "bench"]
+members = ["shm-cxl", "playground/locktest", "playground/datafusion/query-driven-index", "playground/datafusion/distributed_hash_join",  "playground/pipetest", "bench"]
 resolver = "2"
 
 [patch."https://codeberg.org/Laur1n/cxl-llfree-rs.git"]
