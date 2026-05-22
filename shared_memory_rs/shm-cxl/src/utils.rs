@@ -131,6 +131,7 @@ pub fn now_nsec() -> u128 {
 pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, timeout_ms : Option<u16>) -> u16 {
     
     let machine_id_str = mid::get("mySecretKey").unwrap();
+    println!("My machine_id_str: {machine_id_str}");
     let mut myid = Cacheline::empty();
     assert!(machine_id_str.chars().count()<8*16);
     for i in 0..machine_id_str.chars().count()/16 {
@@ -140,6 +141,9 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
     {
         myid.d[0]=(myid.d[7] ^ myid.d[6])|1; // "random but not 0"
     }
+    Cacheline::print_hex(& mut myid);
+    let d=myid.d[0];
+    println!("id[0]: {d}");
 
     // We need three cachelines
     let mut field = [0usize as *mut Cacheline; MAX_HOSTS];
@@ -154,11 +158,15 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
     }
     
     let time_to_stabilize_ns = (timeout_ms.unwrap_or(match wait_num { None => 1000, Some(_) => 10}) as u128)*1000*1000;
+    
+    println!("ns to stabilize {time_to_stabilize_ns}");
 
     let mut sync_end = now_nsec() + time_to_stabilize_ns;
 
     let mut myhostid = 0u16;
     let mut hostcnt : u32;
+    
+    println!("Start the sorting");
 
     loop 
     {
@@ -173,7 +181,7 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
         }
         let t = cxl_read_cacheline(field[(myhostid as usize)%field.len()]);
         if t.d[0]==0 {
-            print!("A new member joined: Next round new luck ...");
+            println!("A new member joined: Next round new luck ...");
             sync_end = now_nsec() + time_to_stabilize_ns;
             continue;
         }
@@ -182,13 +190,13 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
             sync_end = now_nsec() + time_to_stabilize_ns;
             if t.d[0] < myid.d[0] // sort based on first byte
             {
-                print!("Got evicted");
+                println!("Got evicted");
                 myhostid=myhostid.wrapping_add(1);
                 assert!((myhostid as usize)<field.len())
             }
             else
             {
-                print!("Prevailed"); // it can happen that both with same d[0] stay const. better would be to sort all d0 to d7 (TODO)
+                println!("Prevailed"); // it can happen that both with same d[0] stay const. better would be to sort all d0 to d7 (TODO)
             }
         }
         else if now_nsec() > sync_end 
@@ -203,11 +211,12 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
         }
     }
 
+    println!("Sorting done. I suspect {hostcnt} nodes participating.");
     
     thread::sleep(time::Duration::from_millis(5*(myhostid as u64)));
 
     //sanity check
-    cxl_write!((start_syncdata ,0, hostcnt));
+    cxl_write!((unsafe {start_syncdata.offset(myhostid as isize)} ,0, hostcnt));
 
     assert!(hostcnt>1,"it doesn't make sense to sync with only one host");
     
@@ -241,7 +250,7 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
         while cxl_read_cacheline(start_syncdata).d[0] != 0xACE0FBA5Eu64 {} // wait
     }
 
-    print!("Sync complete I'm {myhostid}\n");
+    println!("Sync complete I'm {myhostid}");
 
 
     return myhostid;

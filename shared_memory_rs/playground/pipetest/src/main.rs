@@ -1,28 +1,39 @@
 use shm_cxl::l0_api::cxl_primitives::CXLSharedState;
+use shm_cxl::l0_api::cxl_primitives::Cacheline;
 use shm_cxl::l0_api::host::MAX_HOSTS;
 use shm_cxl::l1_api::pipe::{NamedPipes};
 use shm_cxl::l1_api::cxl::PersistantDataStructs;
 use shm_cxl::l1_api::mm_alloc_os::OSAlloc;
-use shm_cxl::{l0_api::cxl_primitives::Cacheline, utils::open_test_cxl_dev};
 use std::{env, thread, time};
 
+use shm_cxl::utils::{now_nsec, open_test_cxl_dev, n_host_sync_barrier};
+
 fn main() {
+
     let mut force_reset = false;
     let mut channels = Vec::new();
 
     let mut it = env::args().skip(1);
+    let mut num_hosts: Option<u16> = None;
     while let Some(a) = it.next() {
         if let Some(r) = a.strip_prefix("id=") {
-            let id = Some(r.to_string()).unwrap().parse::<u64>().unwrap();
+            let id = r.to_string().parse::<u64>().unwrap();
             channels.push(id);
             println!("got id {id}");
-        } else if a == "reset" {
+        } 
+        else if let Some(r) = a.strip_prefix("num_hosts=") {
+            num_hosts = Some( r.to_string().parse::<u16>().unwrap());
+            println!("using num_hosts={num_hosts:?}");
+        } 
+        else if a == "reset" {
             force_reset = true;
         }
     }
-
     println!("Reset? {force_reset}");
+    
+
     let (dev, size) = open_test_cxl_dev();
+    let myid=n_host_sync_barrier(dev,num_hosts,Some(10000));
 
     let os_alloc = OSAlloc::create();
 
