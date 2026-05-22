@@ -1,7 +1,8 @@
-use crate::cxl_write;
 use crate::l0_api::cxl_mutex::TournamentPetersonLock;
 use crate::l0_api::cxl_primitives::CXLSharedState;
 use crate::l0_api::cxl_primitives::Cacheline;
+use crate::l0_api::cxl_primitives::cxl_read_cacheline;
+use crate::l0_api::cxl_primitives::cxl_write_cl;
 use crate::l0_api::host::MAX_HOSTS;
 use crate::l0_api::host::PeerID;
 use allocator_api2::alloc::Allocator;
@@ -10,7 +11,7 @@ use llfree::frame::Frame;
 use llfree::{
     Alloc, FrameId, Init, LLFree, MetaData, Policy, Request, TREE_FRAMES, Tier, Tiering, TreesLock,
 };
-use log::{error, info, warn};
+use log::{debug, error, warn};
 use std::slice;
 
 // ------------------
@@ -71,11 +72,75 @@ impl<'a> CXLAlloc<'a> {
         Tiering::new(&tiers, Tier(0), policy)
     }
 
-    pub fn from_cl(cl: *mut Cacheline, os_alloc: impl Allocator) -> Self {
-        unimplemented!();
-        //Self {
-        //    header: cl,
-        //}
+    pub fn from_cl(base: *mut Cacheline, os_alloc: impl Allocator) -> Self {
+        let header = cxl_read_cacheline(base);
+        let mut next_cl = unsafe { base.add(1) };
+        let cxl_mem_size = header.d[0] as usize;
+
+        let cl_tpl = next_cl;
+        let tpl = Box::new(TournamentPetersonLock::from_cl(cl_tpl));
+        next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
+        let remaining_size = cxl_mem_size - (next_cl as usize - cxl_mem_size as usize);
+
+        let tiering = CXLAlloc::node_policy();
+
+        // Cast all required pointers for metadata management
+        let pages = remaining_size.div_ceil(Frame::SIZE);
+        debug!("pages: {pages}");
+        let m = LLFree::metadata_size(&tiering, pages);
+        // we need to skip the tree itself for the actual free space
+        let actual_sizes = LLFree::metadata_size(&tiering, remaining_size - m.trees);
+        let trees =
+            unsafe { std::slice::from_raw_parts_mut(next_cl as *mut u8, actual_sizes.trees) };
+        let lower = unsafe {
+            std::slice::from_raw_parts_mut(
+                os_alloc
+                    .allocate(Layout::from_size_align(m.lower, 64).unwrap())
+                    .unwrap()
+                    .as_ptr() as *mut u8,
+                m.lower,
+            )
+        };
+        let local = unsafe {
+            std::slice::from_raw_parts_mut(
+                os_alloc
+                    .allocate(Layout::from_size_align(m.local, 64).unwrap())
+                    .unwrap()
+                    .as_ptr() as *mut u8,
+                m.local,
+            )
+        };
+        let metadata = MetaData {
+            local,
+            trees,
+            lower,
+        };
+        let next_cl = unsafe { next_cl.add(m.trees / 64) };
+
+        // TODO does this make sense at all???
+        let tree_struct_size = unsafe { next_cl.offset_from(base.cast()) };
+        assert!(tree_struct_size > 0);
+        let remaining_pages = pages - (tree_struct_size as usize).div_ceil(Frame::SIZE);
+
+        // ............ FIX (later)
+        let cxl_global_lock: Box<dyn TreesLock> = tpl;
+        let lock_ptr = cxl_global_lock.as_ref() as &dyn TreesLock as *const dyn TreesLock;
+        let alloc = LLFree::new(
+            remaining_pages,
+            Init::FreeAll,
+            &tiering,
+            unsafe { &*lock_ptr },
+            metadata,
+        )
+        .unwrap();
+        Self {
+            header: base,
+            alloc,
+            cl_mutex: cl_tpl,
+            mutex: cxl_global_lock,
+            free_sapce_size: cxl_mem_size - tree_struct_size as usize,
+            free_space_start: next_cl,
+        }
     }
 
     /// `base` is the base addresss within the CXL shared memory where we place our structures.
@@ -88,6 +153,8 @@ impl<'a> CXLAlloc<'a> {
         assert!(base.align_offset(CXL_ALLOC_MIN_SIZE) == 0);
 
         // Header for metadata
+        let mut init_data = Cacheline::empty();
+        init_data.d[0] = cxl_mem_size as u64;
         let mut next_cl = unsafe { base.add(1) };
 
         // Lock
@@ -101,11 +168,11 @@ impl<'a> CXLAlloc<'a> {
 
         // Cast all required pointers for metadata management
         let pages = remaining_size.div_ceil(Frame::SIZE);
-        info!("pages: {pages}");
+        debug!("pages: {pages}");
         let m = LLFree::metadata_size(&tiering, pages);
         // we need to skip the tree itself for the actual free space
         let actual_sizes = LLFree::metadata_size(&tiering, remaining_size - m.trees);
-
+        init_data.d[1] = actual_sizes.trees as u64;
         let trees =
             unsafe { std::slice::from_raw_parts_mut(next_cl as *mut u8, actual_sizes.trees) };
         let lower = unsafe {
@@ -154,10 +221,10 @@ impl<'a> CXLAlloc<'a> {
             metadata,
         )
         .unwrap();
-        info!("{alloc:?}");
+        debug!("{alloc:?}");
 
         // Write header
-        cxl_write!((base, cxl_mem_size as u64));
+        cxl_write_cl(base, &init_data);
 
         Self {
             header: base,
@@ -192,7 +259,7 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
         let node = PeerID::whoami().machine_id;
 
         let request = Request::new(order, Tier(node as _), Some(0)); // was Some(0) -> Fails
-        info!("get {request:?}");
+        debug!("get {request:?}");
 
         let (page, tier) = self
             .alloc
@@ -230,7 +297,7 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
         let node = PeerID::whoami().machine_id;
 
         let request = Request::new(order, Tier(node as _), Some(0));
-        info!("put {request:?}");
+        debug!("put {request:?}");
 
         if let Err(e) = self.alloc.put(FrameId(frame), request) {
             error!("Free failed {e:?}");
@@ -257,11 +324,8 @@ mod tests {
         let (cxl_dev, cxl_mem_size) = crate::utils::open_test_cxl_dev();
 
         let os_alloc = crate::l1_api::mm_alloc_os::OSAlloc::create();
-        let cxl_alloc = crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc::init(
-            cxl_dev,
-            cxl_mem_size,
-            os_alloc,
-        );
+        let cxl_alloc =
+            crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc::init(cxl_dev, cxl_mem_size, os_alloc);
         info!("CXLAlloc::create");
 
         assert_eq!(
