@@ -115,7 +115,6 @@ impl CXLSharedState for CXLSharedStateHeader {
 /// | < Free Space > (Managed by Alloc)
 /// |-------------------------------
 ///
-#[derive(Debug)]
 pub struct PersistantDataStructs<'a> {
     // Header
     base: *mut Cacheline,
