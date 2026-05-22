@@ -415,7 +415,7 @@ pub struct TournamentPetersonLock {
 
 impl CXLSharedState for TournamentPetersonLock {
     fn required_cxl_shared_state_cachelines_static() -> usize {
-        0
+        unimplemented!()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         // Header + number of nodes on binary tree based on number of hosts

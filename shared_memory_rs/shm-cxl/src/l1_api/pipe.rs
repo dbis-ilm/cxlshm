@@ -176,7 +176,10 @@ impl NamedPipes {
             return None;
         }
 
-        debug!("using free slot @ {}", free / Pipe::required_cxl_shared_state_cachelines_static());
+        debug!(
+            "using free slot @ {}",
+            free / Pipe::required_cxl_shared_state_cachelines_static()
+        );
         let p = Pipe::init(unsafe { self.cl_pipes.add(free) }, id);
         self.lock.unlock();
         Some(p)
@@ -185,12 +188,14 @@ impl NamedPipes {
 
 impl CXLSharedState for NamedPipes {
     fn required_cxl_shared_state_cachelines_static() -> usize {
-
+        //unimplemented!(); // returns worst-case storage for this use-case (we don't need sync for more than MAX_HOST!
         let tlspace = 1 + ((MAX_HOSTS + MAX_HOSTS/2) * PetersonLightLock::required_cxl_shared_state_cachelines_static());
         1+ tlspace + Pipe::required_cxl_shared_state_cachelines_static() * MAX_PIPES
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        NamedPipes::required_cxl_shared_state_cachelines_static()
+        // Header + lock + MAX_PIPES * Pipe
+        1 + self.lock.required_cxl_shared_state_cachelines()
+            + Pipe::required_cxl_shared_state_cachelines_static() * MAX_PIPES
     }
 }
 
