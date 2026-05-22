@@ -275,7 +275,7 @@ unsafe impl Send for IpcEndpoint {}
 
 impl CXLSharedState for IpcEndpoint {
     fn required_cxl_shared_state_cachelines_static() -> usize {
-        0
+        unimplemented!()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         // Header + (N * (N-1)) / 2 Ringbuffer for full mesh of N hosts
