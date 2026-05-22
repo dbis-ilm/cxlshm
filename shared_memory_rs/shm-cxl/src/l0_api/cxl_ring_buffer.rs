@@ -40,43 +40,74 @@ impl CXLRingBuffer {
     }
 
     pub fn from_cl(base_cl: *mut Cacheline) -> Self {
-       let mut rb = CXLRingBuffer { base: base_cl, local_tail_counter: 0, local_head_counter: 0 };
-       rb.local_head_counter = cxl_read_cacheline(rb.head_cl()).d[0];
-       rb.local_tail_counter = cxl_read_cacheline(rb.tail_cl()).d[0];
-       rb
+        let mut rb = CXLRingBuffer {
+            base: base_cl,
+            local_tail_counter: 0,
+            local_head_counter: 0,
+        };
+        rb.local_head_counter = cxl_read_cacheline(rb.head_cl()).d[0];
+        rb.local_tail_counter = cxl_read_cacheline(rb.tail_cl()).d[0];
+        rb
     }
 
     /// Create a ringbuffer structue at `base_cl`.
     pub fn init(base_cl: *mut Cacheline) -> Self {
         trace!("init({base_cl:?})");
 
-        let l = CXLRingBuffer::from_cl(base_cl);
+        let rb = CXLRingBuffer {
+            base: base_cl,
+            local_tail_counter: 0,
+            local_head_counter: 0,
+        };
 
         // Clear head and tail cachelines
-        cl_set_zero(l.head_cl());
-        cl_set_zero(l.tail_cl());
+        cl_set_zero(rb.head_cl());
+        cl_set_zero(rb.tail_cl());
 
-        l
+        rb
     }
 
-    pub fn clear(base_cl: *mut Cacheline)
-    {
+    pub fn clear(base_cl: *mut Cacheline) {
         // clear head
-        cxl_write!((base_cl, 0,0));
+        cxl_write!((base_cl, 0, 0));
         // clear tail
-        cxl_write!((base_cl.add(1), 0,0));
+        cxl_write!((base_cl.add(1), 0, 0));
+    }
+
+    fn is_empty(&mut self) -> bool {
+        if self.local_tail_counter == self.local_head_counter {
+            let counter = cxl_read_cacheline(self.tail_cl()).d[0];
+            self.local_tail_counter = counter;
+            if counter == self.local_head_counter {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn is_full(&mut self) -> bool {
+        if (self
+            .local_tail_counter
+            .wrapping_sub(self.local_head_counter)) as usize
+            >= RING_CAPACITY
+        {
+            self.local_head_counter = cxl_read_cacheline(self.head_cl()).d[0];
+            if (self
+                .local_tail_counter
+                .wrapping_sub(self.local_head_counter)) as usize
+                >= RING_CAPACITY
+            {
+                return true;
+            }
+        }
+        false
     }
 
     ///
     pub fn try_push(&mut self, entry: &Cacheline) -> Result<(), RingError> {
         trace!("try_push");
-        // TODO check if allowed to put
-
-        if (self.local_tail_counter.wrapping_sub(self.local_head_counter)) as usize >= RING_CAPACITY {
-            self.local_head_counter = cxl_read_cacheline(self.head_cl()).d[0];
-            if (self.local_tail_counter.wrapping_sub(self.local_head_counter)) as usize >= RING_CAPACITY {
-                return Err(RingError::Full);
-            }
+        if self.is_full() {
+            return Err(RingError::Full);
         }
 
         let idx = (self.local_tail_counter as usize) % RING_CAPACITY;
@@ -85,23 +116,15 @@ impl CXLRingBuffer {
 
         // Update state
         self.local_tail_counter = self.local_tail_counter.wrapping_add(1);
-        cxl_write!(
-            (self.tail_cl(), self.local_tail_counter)
-        );
+        cxl_write!((self.tail_cl(), self.local_tail_counter));
 
         Ok(())
     }
 
     pub fn try_pop(&mut self) -> Result<Cacheline, RingError> {
         trace!("try_pop");
-        // TODO check if allowed to pop
-
-        if self.local_tail_counter == self.local_head_counter {
-            let counter = cxl_read_cacheline(self.tail_cl()).d[0];
-            self.local_tail_counter = counter;
-            if counter == self.local_head_counter {
-                return Err(RingError::Empty);
-            }
+        if self.is_empty() {
+            return Err(RingError::Empty);
         }
 
         let idx = self.local_head_counter as usize % RING_CAPACITY;
@@ -111,9 +134,7 @@ impl CXLRingBuffer {
 
         // Update state
         self.local_head_counter = self.local_head_counter.wrapping_add(1);
-        cxl_write!(
-            (self.head_cl(), self.local_head_counter)
-        );
+        cxl_write!((self.head_cl(), self.local_head_counter));
 
         Ok(cl)
     }
@@ -132,35 +153,15 @@ impl CXLSharedState for CXLRingBuffer {
 #[cfg(test)]
 mod test {
     use crate::{
+        cxl_write,
         l0_api::{
-            cxl_primitives::{Cacheline, cxl_read_cacheline},
+            cxl_primitives::Cacheline,
             cxl_ring_buffer::{CXLRingBuffer, RING_CAPACITY, RingError},
         },
         utils::open_test_cxl_dev,
     };
     use std::thread;
     use std::time::SystemTime;
-
-    fn rb_is_empty(rb: &mut CXLRingBuffer) -> bool {
-        if rb.local_tail_counter == rb.local_head_counter {
-            let head_counter = cxl_read_cacheline(rb.tail_cl()).d[0];
-            rb.local_tail_counter = head_counter;
-            if head_counter == rb.local_head_counter {
-                return true;
-            }
-        }
-        false
-    }
-
-    fn rb_is_full(rb: &mut CXLRingBuffer) -> bool {
-        if (rb.local_tail_counter.wrapping_sub(rb.local_head_counter)) as usize >= RING_CAPACITY {
-            rb.local_head_counter = cxl_read_cacheline(rb.head_cl()).d[0];
-            if (rb.local_tail_counter.wrapping_sub(rb.local_head_counter)) as usize >= RING_CAPACITY {
-                return true;
-            }
-        }
-        false
-    }
 
     #[test]
     fn base() {
@@ -172,17 +173,17 @@ mod test {
             d: [1, 2, 3, 4, 5, 6, 7, 8],
         };
 
-        assert!(rb_is_empty(&mut rb));
+        assert!(rb.is_empty());
 
         rb.try_push(&dummy_data).unwrap();
 
-        assert!(!rb_is_empty(&mut rb));
+        assert!(!rb.is_empty());
 
         let res = rb.try_pop().unwrap();
 
         assert_eq!(dummy_data, res);
 
-        assert!(rb_is_empty(&mut rb));
+        assert!(rb.is_empty());
 
         // Fill
         let start_val = 10;
@@ -190,8 +191,8 @@ mod test {
             dummy_data.d[0] = (start_val + i) as u64;
             rb.try_push(&dummy_data).unwrap();
         }
-        assert!(!rb_is_empty(&mut rb));
-        assert!(rb_is_full(&mut rb));
+        assert!(!rb.is_empty());
+        assert!(rb.is_full());
         let should_fail = rb.try_push(&dummy_data);
         assert!(should_fail.is_err());
         let err = should_fail.unwrap_err();
@@ -202,7 +203,7 @@ mod test {
             let res = rb.try_pop().unwrap();
             assert_eq!(res.d[0], (start_val + i) as u64);
         }
-        assert!(rb_is_empty(&mut rb));
+        assert!(rb.is_empty());
         let res = rb.try_pop();
         assert!(res.is_err());
         let err = res.unwrap_err();
@@ -215,32 +216,45 @@ mod test {
 
         let mut rb = CXLRingBuffer::init(mem);
 
-        assert!(rb_is_empty(&mut rb));
+        assert!(rb.is_empty());
 
         rb.local_head_counter = u64::MAX - 1;
         rb.local_tail_counter = u64::MAX - 1;
+        cxl_write!(
+            (rb.head_cl(), rb.local_head_counter),
+            (rb.tail_cl(), rb.local_tail_counter)
+        );
+        assert!(rb.is_empty());
 
-        //assert!(rb_is_empty(&mut rb));
-
-        let d = Cacheline::from_b0(1);
+        let mut d = Cacheline::from_b0(1);
         rb.try_push(&d).unwrap();
-        assert!(!rb_is_full(&mut rb));
-        assert!(!rb_is_empty(&mut rb));
+        println!("{rb:?} <- {d:?}");
+        assert!(!rb.is_full());
+        assert!(!rb.is_empty());
 
-        d.d[2];
+        d.d[0] = 2;
         rb.try_push(&d).unwrap();
-        assert!(!rb_is_full(&mut rb));
-        assert!(!rb_is_empty(&mut rb));
+        println!("{rb:?} <- {d:?}");
+        assert!(!rb.is_full());
+        assert!(!rb.is_empty());
 
         let d_res = rb.try_pop().unwrap();
+        println!("{rb:?} -> {d_res:?}");
         assert_eq!(d_res.d[0], 1);
-        assert!(!rb_is_full(&mut rb));
-        assert!(!rb_is_empty(&mut rb));
+        assert!(!rb.is_full());
+        assert!(!rb.is_empty());
 
         let d_res2 = rb.try_pop().unwrap();
+        println!("{rb:?} -> {d_res2:?}");
         assert_eq!(d_res2.d[0], 2);
-        assert!(!rb_is_full(&mut rb));
-        assert!(rb_is_empty(&mut rb));
+        assert!(!rb.is_full());
+        assert!(rb.is_empty());
+
+        let d_res3 = rb.try_pop();
+        println!("{rb:?} -> {d_res3:?}");
+        assert!(d_res3.is_err());
+        assert!(!rb.is_full());
+        assert!(rb.is_empty());
     }
 
     #[test]
@@ -263,13 +277,17 @@ mod test {
                 loop {
                     let res = rb.try_push(&dummy_data);
                     if res.is_ok() {
-                        break
+                        break;
                     }
                     stalled = stalled + 1;
                 }
             }
             let dur = start.elapsed().unwrap();
-            println!("Producer took {:?} -> {:?}/msg for {target} messages (stalls: {stalled})", dur, dur / target as u32);
+            println!(
+                "Producer took {:?} -> {:?}/msg for {target} messages (stalls: {stalled})",
+                dur,
+                dur / target as u32
+            );
         });
         let con = thread::spawn(move || {
             let mut rb = CXLRingBuffer::from_cl(mem_ptr as *mut Cacheline);
@@ -279,13 +297,17 @@ mod test {
                 loop {
                     let res = rb.try_pop();
                     if res.is_ok() {
-                        break
+                        break;
                     }
                     stalled = stalled + 1;
                 }
             }
             let dur = start.elapsed().unwrap();
-            println!("Consumer took {:?} -> {:?}/msg for {target} messages (stalls: {stalled})", dur, dur / target as u32);
+            println!(
+                "Consumer took {:?} -> {:?}/msg for {target} messages (stalls: {stalled})",
+                dur,
+                dur / target as u32
+            );
         });
 
         prod.join().unwrap();
