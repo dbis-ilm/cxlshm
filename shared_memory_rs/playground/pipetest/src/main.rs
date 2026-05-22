@@ -1,9 +1,8 @@
-//use shm_cxl::l0_api::cxl_mutex::TournamentPetersonLock;
 use shm_cxl::l0_api::cxl_primitives::CXLSharedState;
 use shm_cxl::l0_api::host::MAX_HOSTS;
 use shm_cxl::l1_api::pipe::{NamedPipes};
-use shm_cxl::l1_api::mm_alloc_cxl_llfree::CXLAlloc;
 use shm_cxl::l1_api::cxl::PersistantDataStructs;
+use shm_cxl::l1_api::mm_alloc_os::OSAlloc;
 use shm_cxl::{l0_api::cxl_primitives::Cacheline, utils::open_test_cxl_dev};
 use std::{env, thread, time};
 
@@ -23,20 +22,20 @@ fn main() {
     }
 
     println!("Reset? {force_reset}");
-        let (dev, size) = open_test_cxl_dev();
+    let (dev, size) = open_test_cxl_dev();
 
-        let os_alloc = OSAlloc::create();
+    let os_alloc = OSAlloc::create();
 
-        let persist : PersistantDataStructs;
-        if force_reset {
-            persist = PersistantDataStructs::init(dev, size, os_alloc);
-        }
-        else
-        {
-            persist = PersistantDataStructs::from_cl(dev, os_alloc);
-        }
+    let persist : PersistantDataStructs;
+    if force_reset {
+        persist = PersistantDataStructs::init(dev, size, os_alloc);
+    }
+    else
+    {
+        persist = PersistantDataStructs::from_cl(dev, os_alloc);
+    }
 
-
+    let named_pipes=persist.named_pipes;
 
     println!("init done");
 
@@ -45,26 +44,31 @@ fn main() {
     for c in channels {
         //spawn thread + ping pong
         threads.push(thread::spawn(move || {
-            let mut myc = persist.named_pipes.get_or_create_pipe(c).unwrap();
+            // CASE A (static shm_cxl::Communication::get_or_create....
+            //let mut myc = shm_cxl::Communication::get_or_create_pipe(c).unwrap()
+            
+            //Case B  
+            let mut myc = named_pipes.get_or_create_pipe(c).unwrap();
+
             for n in 0..64 {
                 myc.try_push(&Cacheline::from_b0(c + n));
                 let r=myc.try_pop().unwrap();
                 assert_eq!(c + n, r.d[0]);
             }
-            //for n in 0..64 {
-            //    loop {
-            //        if myc.try_push(&Cacheline::from_b0(c + n)).is_ok() {
-            //            break;
-            //        }
-            //    }
-            //    let r = loop {
-            //        match myc.try_pop() {
-            //            Ok(cl) => break cl,
-            //            Err(_) => continue,
-            //        }
-            //    };
-            //    assert_eq!(c + n, r.d[0]);
-            //}
+            for n in 0..64 {
+                loop {
+                    if myc.try_push(&Cacheline::from_b0(c + n)).is_ok() {
+                        break;
+                    }
+                }
+                let r = loop {
+                    match myc.try_pop() {
+                        Ok(cl) => break cl,
+                        Err(_) => continue,
+                    }
+                };
+                assert_eq!(c + n, r.d[0]);
+            }
         }));
         //thread::sleep(time::Duration::from_millis(100));
     }

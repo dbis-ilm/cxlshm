@@ -199,6 +199,9 @@ impl CXLSharedState for NamedPipes {
     }
 }
 
+unsafe impl Send for NamedPipes {}
+unsafe impl Sync for NamedPipes {}
+
 #[cfg(test)]
 mod test {
     use super::*;
