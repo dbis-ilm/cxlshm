@@ -222,6 +222,7 @@ pub fn pin_to_core(core: usize) {
         libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
     }
 }
+#[cfg(not(target_arch = "x86_64"))]
 pub fn pin_to_core(_core: usize) {}
 
 /// Poison pill: Cacheline.d[0] == POISON marks the end of the current round
