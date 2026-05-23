@@ -10,11 +10,17 @@ use std::time::{Duration, Instant};
 // TSC
 // ═══════════════════════════════════════════════════════════════
 
+
+#[cfg(target_arch = "x86_64")]
 #[inline(always)]
 pub fn rdtsc() -> u64 {
     let lo: u32; let hi: u32;
     unsafe { std::arch::asm!("rdtsc", out("eax") lo, out("edx") hi, options(nomem, nostack)); }
     ((hi as u64) << 32) | (lo as u64)
+}
+#[cfg(not(target_arch = "x86_64"))]
+pub fn rdtsc()-> u64{
+    0
 }
 
 pub fn calibrate_tsc() -> f64 {
@@ -207,6 +213,7 @@ impl StartGate {
 // CPU affinity (pin to core)
 // ═══════════════════════════════════════════════════════════════
 
+#[cfg(target_arch = "x86_64")]
 pub fn pin_to_core(core: usize) {
     unsafe {
         let mut set: libc::cpu_set_t = std::mem::zeroed();
@@ -215,6 +222,7 @@ pub fn pin_to_core(core: usize) {
         libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set);
     }
 }
+pub fn pin_to_core(_core: usize) {}
 
 /// Poison pill: Cacheline.d[0] == POISON marks the end of the current round
 pub const POISON: u64 = u64::MAX;
