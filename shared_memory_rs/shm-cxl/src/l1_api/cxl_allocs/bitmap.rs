@@ -1,10 +1,17 @@
+use allocator_api2::alloc::Allocator;
 use llfree::TreesLock;
 
 use crate::{
     cxl_write,
-    l0_api::{cxl_mutex::TournamentPetersonLock, cxl_primitives::{CXLSharedState, Cacheline, cxl_read_cacheline, cxl_write_cl}},
+    l0_api::{
+        cxl_mutex::TournamentPetersonLock,
+        cxl_primitives::{CXLSharedState, Cacheline, cxl_read_cacheline, cxl_write_cl},
+    },
 };
-use std::ops::{BitAnd, BitOr};
+use std::{
+    ops::{BitAnd, BitOr},
+    ptr::NonNull,
+};
 
 /// A CXL global Block allocator
 /// Bitmap of free blocks.
@@ -24,7 +31,6 @@ pub struct CXLBitMapAlloc {
 
     // Remote state
     // ------------
-
     lock: TournamentPetersonLock,
 
     //
@@ -73,14 +79,14 @@ impl CXLBitMapAlloc {
         })
     }
 
-    pub fn from_cl(base: *mut Cacheline) -> Self{
+    pub fn from_cl(base: *mut Cacheline) -> Self {
         let meta = cxl_read_cacheline(base);
-        let mut next_cl = unsafe {base.add(1)};
+        let mut next_cl = unsafe { base.add(1) };
         let block_size = meta.d[0] as usize;
-        let memory_size =  meta.d[1] as usize;
+        let memory_size = meta.d[1] as usize;
         let bit_map_cls = memory_size.div_ceil(block_size).div_ceil((64 * 8) - 1);
         let lock = TournamentPetersonLock::from_cl(next_cl);
-        next_cl = unsafe{next_cl.add(lock.required_cxl_shared_state_cachelines())};
+        next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
         let free_memory_start = unsafe { next_cl.add(bit_map_cls) };
         CXLBitMapAlloc {
             block_size,
@@ -102,7 +108,7 @@ impl CXLBitMapAlloc {
 
     //
     fn reserve_blocks(
-        &mut self,
+        &self,
         cl: *mut Cacheline,
         cl_v: &mut Cacheline,
         cl_idx: usize,
@@ -136,10 +142,7 @@ impl CXLBitMapAlloc {
 
     /// Tries to Allocate at least `bytes` amount of consecutive memory.
     /// Overfits allocation based on the configured block size.
-    pub fn try_alloc(
-        &mut self,
-        bytes: usize,
-    ) -> Result<*mut [u8], allocator_api2::alloc::AllocError> {
+    pub fn try_alloc(&self, bytes: usize) -> Result<*mut [u8], allocator_api2::alloc::AllocError> {
         self.lock.lock();
 
         // This is equal to the number of consecutive bits we need for the alloc
@@ -178,7 +181,7 @@ impl CXLBitMapAlloc {
                                 0,
                                 requested_blocks,
                             );
-                            self.last_bit_map_cl_idx = cl_idx;
+                            //self.last_bit_map_cl_idx = cl_idx;
                             self.lock.unlock();
                             return Ok(std::ptr::slice_from_raw_parts_mut(
                                 mem_addr as *mut u8,
@@ -206,7 +209,7 @@ impl CXLBitMapAlloc {
                                         local_consec_counter,
                                         requested_blocks,
                                     );
-                                    self.last_bit_map_cl_idx = cl_idx;
+                                    //self.last_bit_map_cl_idx = cl_idx;
                                     self.lock.unlock();
                                     return Ok(std::ptr::slice_from_raw_parts_mut(
                                         mem_addr as *mut u8,
@@ -266,6 +269,24 @@ impl CXLSharedState for CXLBitMapAlloc {
     }
 }
 
+unsafe impl Allocator for CXLBitMapAlloc {
+    fn allocate(
+        &self,
+        layout: std::alloc::Layout,
+    ) -> Result<std::ptr::NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+        match self.try_alloc(layout.size()) {
+            Err(e) => Err(e),
+            Ok(v) => Ok(NonNull::new(v).unwrap()),
+        }
+    }
+    unsafe fn deallocate(&self, ptr: std::ptr::NonNull<u8>, layout: std::alloc::Layout) {
+        self.free_blocks(std::ptr::slice_from_raw_parts_mut::<u8>(
+            ptr.as_ptr(),
+            layout.size(),
+        ));
+    }
+}
+
 //##########################
 //  Tests
 //#########################
@@ -300,8 +321,7 @@ mod tests {
         let mem = unsafe { std::alloc::alloc(Layout::from_size_align(mem_size, 64).unwrap()) };
         info!("{mem:?}");
 
-        let mut alloc =
-            CXLBitMapAlloc::new(mem as *mut Cacheline, block_size, mem_size, 4).unwrap();
+        let alloc = CXLBitMapAlloc::new(mem as *mut Cacheline, block_size, mem_size, 4).unwrap();
         info!("{alloc:?}");
 
         let first_8_bytes = alloc.try_alloc(8).unwrap();

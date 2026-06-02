@@ -404,6 +404,7 @@ impl TreesLock for PetersonLightLock {
 }
 
 // https://metafunctor.com/post/2012-03-05-tournament-lock/tournament_lock/
+// TODO maybe just make this a thin wrapper around *mut Cacheline?
 #[derive(Copy, Clone, Debug)]
 pub struct TournamentPetersonLock {
     /// number of participants in the tournament

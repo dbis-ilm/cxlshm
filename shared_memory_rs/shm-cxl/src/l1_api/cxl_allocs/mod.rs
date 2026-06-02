@@ -1,2 +1,2 @@
 pub mod llfree;
-pub mod block;
+pub mod bitmap;
