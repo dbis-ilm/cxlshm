@@ -92,8 +92,8 @@ impl Pipe {
 
 impl CXLSharedState for Pipe {
     fn required_cxl_shared_state_cachelines_static() -> usize {
-        // ID + 2* ringbuffer
-        1 + 2 * CXLRingBuffer::required_cxl_shared_state_cachelines_static()
+        // ID + (2 * cacheline of a ringbuffer)
+        1 + (2 * CXLRingBuffer::required_cxl_shared_state_cachelines_static())
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         Pipe::required_cxl_shared_state_cachelines_static()

@@ -1,9 +1,8 @@
-use std::ops::{BitAnd, BitOr};
-
 use crate::{
     cxl_write,
-    l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline, cxl_write_cl},
+    l0_api::cxl_primitives::{CXLSharedState, Cacheline, cxl_read_cacheline, cxl_write_cl},
 };
+use std::ops::{BitAnd, BitOr};
 
 /// A CXL global Block allocator
 /// Bitmap of free blocks.
@@ -113,7 +112,10 @@ impl CXLBitMapAlloc {
 
     /// Tries to Allocate at least `bytes` amount of consecutive memory.
     /// Overfits allocation based on the configured block size.
-    pub fn try_alloc(&mut self, bytes: usize) -> Result<*mut [u8], allocator_api2::alloc::AllocError> {
+    pub fn try_alloc(
+        &mut self,
+        bytes: usize,
+    ) -> Result<*mut [u8], allocator_api2::alloc::AllocError> {
         // This is equal to the number of consecutive bits we need for the alloc
         let requested_blocks = bytes.div_ceil(self.block_size);
 
@@ -197,24 +199,37 @@ impl CXLBitMapAlloc {
     }
 
     pub fn free_blocks(&self, ptr: *mut [u8]) {
-        let offset = unsafe {(ptr.as_ref().unwrap().as_ptr() as usize) - (self.free_memory_start as usize)};
+        let offset = unsafe {
+            (ptr.as_ref().unwrap().as_ptr() as usize) - (self.free_memory_start as usize)
+        };
         let start_bit_idx = offset / self.block_size;
         let consecutive_bits = ptr.len() / self.block_size;
         let cl_offset = start_bit_idx / 512;
         let u64_offset = start_bit_idx % 512 / 64;
-        log::info!("free({ptr:p}) {offset} -> global_bit_idx:{start_bit_idx} for {consecutive_bits} at cl:{cl_offset}[{u64_offset}]");
+        log::info!(
+            "free({ptr:p}) {offset} -> global_bit_idx:{start_bit_idx} for {consecutive_bits} at cl:{cl_offset}[{u64_offset}]"
+        );
 
         let mask = CXLBitMapAlloc::create_alloc_mask(start_bit_idx, consecutive_bits);
         let mask_flipped = mask ^ u64::MAX;
 
         log::info!("free({ptr:p}) {mask:#b}");
 
-        let cl_addr = unsafe {self.free_memory_start.add(cl_offset)};
+        let cl_addr = unsafe { self.free_memory_start.add(cl_offset) };
         let mut cl = cxl_read_cacheline(cl_addr);
         for i in u64_offset..8 {
             cl.d[i] = cl.d[i].bitand(mask_flipped);
         }
         cxl_write_cl(cl_addr, &cl);
+    }
+}
+
+impl CXLSharedState for CXLBitMapAlloc {
+    fn required_cxl_shared_state_cachelines_static() -> usize {
+        unimplemented!()
+    }
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
+        (self.free_memory_start as usize - self.bit_map_start as usize) / 64
     }
 }
 
@@ -276,7 +291,6 @@ mod tests {
         alloc.free_blocks(next_32_bytes);
 
         alloc.free_blocks(first_8_bytes);
-
 
         let first_8_bytes_again = alloc.try_alloc(8).unwrap();
         info!("{first_8_bytes_again:?}");
