@@ -26,7 +26,6 @@ where
 {
     offset_base: *mut Cacheline,
     alloc: Arc<A>,
-    hasher: DefaultHasher,
     buckets: u64,
 
     // Remote state
@@ -81,7 +80,6 @@ where
             buckets: buckets as u64,
             offset_base,
             alloc,
-            hasher: DefaultHasher::new(),
             base,
             cl_bucket_offsets,
             cl_bucket_locks,
@@ -96,15 +94,20 @@ where
         unimplemented!()
     }
 
-    /// Adds ``
-    pub fn insert(&mut self, value: V) {
-        value.hash(&mut self.hasher);
-        let bucket_idx = (self.hasher.finish() % self.buckets) as usize;
+    pub fn calc_bucket_idx(&self, value: &V) -> usize {
+        let mut hasher = DefaultHasher::new(); // TODO there is a trait that does this better?
+        value.hash(&mut hasher);
+        (hasher.finish() % self.buckets) as usize
+    }
 
+    /// Adds ``
+    pub fn insert(& self, value: V) {
+        let bucket_idx = self.calc_bucket_idx(&value);
         let cl_idx = bucket_idx / OFFSETS_PER_CL;
 
         let lock_cl = unsafe { self.cl_bucket_locks.add(bucket_idx) };
         let lock = TournamentPetersonLock::from_cl(lock_cl);
+
         lock.lock();
 
         let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
@@ -133,17 +136,16 @@ where
 
     /// Checks wether `value` is present in the hashmap
     pub fn contains_value(&self, value: V) -> bool {
-        value.hash(&mut self.hasher);
-        let bucket_idx = (self.hasher.finish() % self.buckets) as usize;
-
+        let bucket_idx = self.calc_bucket_idx(&value);
         let cl_idx = bucket_idx / OFFSETS_PER_CL;
 
         let lock_cl = unsafe { self.cl_bucket_locks.add(bucket_idx) };
         let lock = TournamentPetersonLock::from_cl(lock_cl);
+
         lock.lock();
 
         let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
-        let mut cl = cxl_read_cacheline(bucket_cl);
+        let cl = cxl_read_cacheline(bucket_cl);
         let u64_idx = bucket_idx % OFFSETS_PER_CL;
         let bucket_offset = cl.d[u64_idx];
 
@@ -153,15 +155,39 @@ where
                 self.bucket_offset_to_addr(bucket_offset),
                 self.alloc.clone(),
             )
-            .contains_key()
+            .contains_key(value)
         };
 
         lock.unlock();
 
         result
     }
-    pub fn remove(&mut self) {
-        unimplemented!()
+
+
+    pub fn remove(&self, value: V) {
+        let bucket_idx = self.calc_bucket_idx(&value);
+        let cl_idx = bucket_idx / OFFSETS_PER_CL;
+
+        let lock_cl = unsafe { self.cl_bucket_locks.add(bucket_idx) };
+        let lock = TournamentPetersonLock::from_cl(lock_cl);
+
+        lock.lock();
+
+        let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
+        let cl = cxl_read_cacheline(bucket_cl);
+        let u64_idx = bucket_idx % OFFSETS_PER_CL;
+        let bucket_offset = cl.d[u64_idx];
+
+        match bucket_offset == 0 {
+            true => {},
+            false => CXLHashMapBucket::from_cl(
+                self.bucket_offset_to_addr(bucket_offset),
+                self.alloc.clone(),
+            )
+            .remove(value)
+        };
+
+        lock.unlock();
     }
 }
 
@@ -253,7 +279,7 @@ where
 
     }
 
-    pub fn contains_key(&self) -> bool {
+    pub fn contains_key(&self, v: V) -> bool {
         false
     }
 
