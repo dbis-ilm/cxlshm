@@ -7,6 +7,7 @@ use crate::l0_api::host::MAX_HOSTS;
 use crate::l0_api::host::PeerID;
 use crate::utils::align_down_mut;
 use crate::utils::align_up_mut;
+use crate::l1_api::mm_alloc_cxl::CXL_ALLOC_MIN_SIZE;
 
 use allocator_api2::alloc::Allocator;
 use allocator_api2::alloc::Layout;
@@ -17,11 +18,6 @@ use llfree::{
 use log::{debug, error, warn};
 use std::slice;
 
-// ------------------
-// Process Local Allocator
-// ------------------
-
-pub const CXL_ALLOC_MIN_SIZE: usize = 2 << 20;
 
 /// Based on the NvmAlloc which is a Persistent memory allocator, that is able to recover its state from the memory it manages.
 /// Adapted to work on CXL shared memory.
@@ -331,6 +327,7 @@ mod tests {
     use log::{debug, error, info};
     use std::os::fd::IntoRawFd;
     use std::ptr::NonNull;
+    use super::*;
 
     #[test]
     fn base() {
@@ -338,7 +335,7 @@ mod tests {
 
         let os_alloc = crate::l1_api::mm_alloc_os::OSAlloc::create();
         let cxl_alloc =
-            crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc::init(cxl_dev, cxl_mem_size, os_alloc);
+            CXLAlloc::init(cxl_dev, cxl_mem_size, os_alloc);
         info!("CXLAlloc::create");
 
         assert_eq!(

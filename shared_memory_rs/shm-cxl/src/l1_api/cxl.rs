@@ -6,7 +6,7 @@ use crate::l0_api::host::MACHINE_ID_INVALID;
 use crate::l0_api::host::MAX_HOSTS;
 use crate::l0_api::host::PeerMachineID;
 use crate::l1_api::ipc::IpcEndpoint;
-use crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc;
+use crate::l1_api::cxl_allocs::llfree::CXLAlloc;
 use crate::l1_api::pipe::NamedPipes;
 use allocator_api2::alloc::Allocator;
 use log::debug;
