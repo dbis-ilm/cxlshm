@@ -1,6 +1,8 @@
+use llfree::TreesLock;
+
 use crate::{
     cxl_write,
-    l0_api::cxl_primitives::{CXLSharedState, Cacheline, cxl_read_cacheline, cxl_write_cl},
+    l0_api::{cxl_mutex::TournamentPetersonLock, cxl_primitives::{CXLSharedState, Cacheline, cxl_read_cacheline, cxl_write_cl}},
 };
 use std::ops::{BitAnd, BitOr};
 
@@ -23,6 +25,8 @@ pub struct CXLBitMapAlloc {
     // Remote state
     // ------------
 
+    lock: TournamentPetersonLock,
+
     //
     bit_map_start: *mut Cacheline,
 
@@ -39,11 +43,11 @@ impl CXLBitMapAlloc {
         hosts: usize,
     ) -> Result<Self, allocator_api2::alloc::AllocError> {
         // Meta
-        cxl_write!( (addr=>[(0, block_size), ( 1, memory_size), ( 2, hosts)]) );
+        cxl_write!( (addr=>[(0, block_size), (1, memory_size), (2, hosts)]) );
         let mut next_cl = unsafe { addr.add(1) };
         // Locks
-        //let lock = TournamentPetersonLock::init(next_cl, hosts);
-        //next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
+        let lock = TournamentPetersonLock::init(next_cl, hosts);
+        next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
 
         let bit_map_start_cl = next_cl;
         // How many blocks we could alloc
@@ -62,11 +66,31 @@ impl CXLBitMapAlloc {
             block_size,
             memory_size,
             bit_map_cls,
-            //lock,
+            lock,
             last_bit_map_cl_idx: 0,
             bit_map_start: bit_map_start_cl,
             free_memory_start: next_cl,
         })
+    }
+
+    pub fn from_cl(base: *mut Cacheline) -> Self{
+        let meta = cxl_read_cacheline(base);
+        let mut next_cl = unsafe {base.add(1)};
+        let block_size = meta.d[0] as usize;
+        let memory_size =  meta.d[1] as usize;
+        let bit_map_cls = memory_size.div_ceil(block_size).div_ceil((64 * 8) - 1);
+        let lock = TournamentPetersonLock::from_cl(next_cl);
+        next_cl = unsafe{next_cl.add(lock.required_cxl_shared_state_cachelines())};
+        let free_memory_start = unsafe { next_cl.add(bit_map_cls) };
+        CXLBitMapAlloc {
+            block_size,
+            memory_size,
+            bit_map_cls,
+            last_bit_map_cl_idx: 0,
+            lock,
+            bit_map_start: next_cl,
+            free_memory_start,
+        }
     }
 
     fn create_alloc_mask(start_bit_idx: usize, bit_count: usize) -> u64 {
@@ -116,6 +140,8 @@ impl CXLBitMapAlloc {
         &mut self,
         bytes: usize,
     ) -> Result<*mut [u8], allocator_api2::alloc::AllocError> {
+        self.lock.lock();
+
         // This is equal to the number of consecutive bits we need for the alloc
         let requested_blocks = bytes.div_ceil(self.block_size);
 
@@ -153,6 +179,7 @@ impl CXLBitMapAlloc {
                                 requested_blocks,
                             );
                             self.last_bit_map_cl_idx = cl_idx;
+                            self.lock.unlock();
                             return Ok(std::ptr::slice_from_raw_parts_mut(
                                 mem_addr as *mut u8,
                                 requested_blocks * self.block_size,
@@ -180,6 +207,7 @@ impl CXLBitMapAlloc {
                                         requested_blocks,
                                     );
                                     self.last_bit_map_cl_idx = cl_idx;
+                                    self.lock.unlock();
                                     return Ok(std::ptr::slice_from_raw_parts_mut(
                                         mem_addr as *mut u8,
                                         requested_blocks * self.block_size,
@@ -195,10 +223,13 @@ impl CXLBitMapAlloc {
             }
         }
 
+        self.lock.unlock();
         Err(allocator_api2::alloc::AllocError)
     }
 
     pub fn free_blocks(&self, ptr: *mut [u8]) {
+        self.lock.lock();
+
         let offset = unsafe {
             (ptr.as_ref().unwrap().as_ptr() as usize) - (self.free_memory_start as usize)
         };
@@ -221,6 +252,8 @@ impl CXLBitMapAlloc {
             cl.d[i] = cl.d[i].bitand(mask_flipped);
         }
         cxl_write_cl(cl_addr, &cl);
+
+        self.lock.unlock();
     }
 }
 
