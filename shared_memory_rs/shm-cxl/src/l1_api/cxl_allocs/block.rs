@@ -91,7 +91,7 @@ impl CXLSlabAlloc {
         // Create Mask & combine with current cl then store that change
         let mask = CXLSlabAlloc::create_alloc_mask(start_bit_idx, requested_blocks);
         log::info!("reserve_blocks: mask => {mask:#64b}");
-        cl_v.d[u64_idx] = cl_v.d[u64_idx] & mask;
+        cl_v.d[u64_idx] = cl_v.d[u64_idx] | mask;
         cxl_write_cl(cl, cl_v);
 
         let reserved_blocks = mask.count_ones() as usize;
