@@ -6,7 +6,7 @@ use shm_cxl::l1_api::cxl::PersistantDataStructs;
 use shm_cxl::l1_api::mm_alloc_os::OSAlloc;
 use std::{env, thread, time};
 
-use shm_cxl::utils::{now_nsec, open_test_cxl_dev, n_host_sync_barrier};
+use shm_cxl::utils::{now_nsec, open_test_cxl_dev,  init_n_host_ids};
 
 fn main() {
 
@@ -33,7 +33,7 @@ fn main() {
     
 
     let (dev, size) = open_test_cxl_dev();
-    let myid=n_host_sync_barrier(dev,num_hosts,Some(10000));
+    let myid=init_n_host_ids(dev,num_hosts,Some(10000));
 
     let os_alloc = OSAlloc::create();
 
@@ -47,6 +47,8 @@ fn main() {
     }
 
     let named_pipes=persist.named_pipes;
+
+    let barrier=persist.barrier;
 
     println!("init done");
 

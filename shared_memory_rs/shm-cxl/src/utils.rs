@@ -1,6 +1,6 @@
 use crate::header::AllocatorHeader;
-use crate::l0_api::cxl_primitives::Cacheline;
-use crate::l0_api::cxl_primitives::{cxl_read_cacheline,cxl_write_cl};
+use crate::l0_api::host::{set_machine_id,get_hostname};
+use crate::l0_api::cxl_primitives::{Cacheline,cxl_read_cacheline,cxl_write_cl};
 use crate::{ShmError, cxl_write};
 use crate::l0_api::host::MAX_HOSTS;
 use std::fs::File;
@@ -10,12 +10,117 @@ use std::os::fd::IntoRawFd;
 use std::path::Path;
 use std::thread;
 use std::time;
-//use std::time::Duration;
-//use mid::get;
+use std::env;
+use std::hash::{Hash, Hasher};
+use std::collections::hash_map::DefaultHasher;
+
 use mid;
+
+use linux_stat;
+use std::io::prelude::*;
+use std::io::BufReader;
+use std::io::{Error,ErrorKind};
+use std::process;
 
 pub const DEFAULT_DEVDAX_PATH: &str = "/dev/dax0.0";
 pub const DEFAULT_DEVDAX_MEM_SIZE: usize = 256 << 30;
+
+
+pub fn get_daxdev_size(fname : &str) -> Result<usize,std::io::Error> {
+    let s=linux_stat::stat(fname);
+    if s.is_err() {
+        return Err(std::io::Error::new( std::io::ErrorKind::Other , s.err().unwrap().description().unwrap()));
+    }
+    let major=s.unwrap().rdev_major();
+    let minor=s.unwrap().rdev_minor();
+    let sp=format!("/sys/dev/char/{}:{}/size",major,minor);
+    println!("looking at {sp}");
+
+    let file = File::open(sp)?;
+
+    let mut size_str = String::new();
+    let r=BufReader::new(file).read_line(&mut size_str);
+    if r.is_err() {
+        return Err(std::io::Error::new( std::io::ErrorKind::Other , "Unable to read of daxdev"));
+    }
+    //Ok(size)
+    let size=size_str.parse::<usize>();
+    match size {
+        Err(_) => Err(std::io::Error::new( std::io::ErrorKind::Other , "Unable to parse size of daxdev")),
+        Ok(size) => Ok(size)
+    }
+}
+
+
+
+pub fn get_host_signature() -> [u64;8] {
+
+    let mut sig = [0u64;8];
+    
+    let hn = get_hostname();
+    let mut s= DefaultHasher::new();
+    hn.hash(&mut s);
+    sig[0] = s.finish();
+    ////let machine_id_str = mid::get("mySecretKey").unwrap();
+    //println!("My machine_id_str: {machine_id_str}");
+    //assert!(machine_id_str.chars().count()<=8*16);
+    //for i in 0..machine_id_str.chars().count()/16 {
+    //   sig[i]=u64::from_str_radix(&machine_id_str[i*16..i*16+16], 16).unwrap();
+    //}
+    if sig[0]==0
+    {
+        sig[0]=(sig[0] ^ sig[3])|1; // "make random but not 0"
+    }
+    for i in 0..sig.len()
+    {
+        print!("sig[{i}] = {}",sig[i]);
+    }
+
+    sig
+}
+
+pub fn get_process_signature() -> [u64;8] {
+    let mut sig = get_host_signature();
+    sig.rotate_right(1);
+    //sig[1..8]=sig[0..7];
+    sig[0]=process::id() as u64;
+    sig
+}
+
+pub fn append_alivetimestamp(mut sig: [u64;8]) -> [u64;8] 
+{
+    sig.rotate_right(1);
+    sig[0]=alive_timestamp();
+    sig
+}
+
+pub fn alive_timestamp() -> u64 {
+    (time::SystemTime::now()
+        .duration_since(time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() / 100) as u64
+}
+
+
+pub fn parse_size(sizestring:&String) -> usize {
+    let mut scale=1usize;
+    let mut trimmed=sizestring.trim();
+    if sizestring.len()>0 
+    {
+        scale = match trimmed.to_lowercase().chars().last().unwrap() { 
+            'k' => 1<<10,
+            'm' => 11<<20,
+            'g' => 11<<30,
+            't' => 11<<40,
+            _ => panic!("Supported sizes are k,K,m,M,g,G,t,T"),
+        };
+        //trimmed=trimmed.chars().next_back().unwrap(); //remove last
+        trimmed=&trimmed[0..trimmed.len()-1]; //remove last
+    }
+
+    let number = trimmed.parse::<usize>().expect("Sizes have to be numbers");
+    return number * scale
+}
 
 pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
     let _ = env_logger::try_init();
@@ -23,8 +128,12 @@ pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
     // open
     let fd = open_cxl_daxdev(DEFAULT_DEVDAX_PATH).unwrap();
 
+    let mapsize=parse_size(&env::var("CXL_MAPSIZE").unwrap_or(get_daxdev_size(DEFAULT_DEVDAX_PATH).unwrap_or(32<<30).to_string()));
+    let mapoffset=parse_size(&env::var("CXL_MAPOFFSET").unwrap_or("0x0".to_string()));
+    println!("MMAP: size {mapsize}, offset{mapoffset}");
+
     // mmap
-    let region = match mmap_cxl_dev(fd, DEFAULT_DEVDAX_MEM_SIZE) {
+    let region = match mmap_cxl_dev(fd, DEFAULT_DEVDAX_MEM_SIZE,mapoffset) {
         Ok(v) => v,
         Err(e) => panic!("ShmRegion::open failed with {e}"),
     };
@@ -44,6 +153,7 @@ pub fn open_cxl_daxdev(path: impl AsRef<Path>) -> io::Result<File> {
 pub fn mmap_cxl_dev(
     fd: File,
     len: usize,
+    offset: usize,
 ) -> Result<(*mut Cacheline, usize), Box<dyn std::error::Error>> {
     if len < AllocatorHeader::MIN_SIZE {
         return Err(
@@ -58,7 +168,7 @@ pub fn mmap_cxl_dev(
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_SHARED,
             fd.into_raw_fd(),
-            0,
+            0, // TODO usize
         )
     };
 
@@ -67,6 +177,23 @@ pub fn mmap_cxl_dev(
     }
 
     Ok((ptr as *mut Cacheline, len))
+}
+
+
+
+pub fn now_nsec() -> u128 {
+    time::SystemTime::now()
+        .duration_since(time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+}
+
+
+pub fn now_sec() -> u64 {
+    time::SystemTime::now()
+        .duration_since(time::SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
 }
 
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
@@ -117,18 +244,8 @@ pub fn two_host_sync_barrier(base_addr: *mut Cacheline) -> usize {
     return who_am_i;
 }
 
-pub fn now_nsec() -> u128 {
-    time::SystemTime::now()
-        .duration_since(time::SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos()
-}
-
-
-
-
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
-pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, timeout_ms : Option<u16>) -> u16 {
+pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num : Option<u16>, timeout_ms : Option<u16>) -> u16 {
     
     let machine_id_str = mid::get("mySecretKey").unwrap();
     println!("My machine_id_str: {machine_id_str}");
@@ -251,7 +368,9 @@ pub fn n_host_sync_barrier(base_addr: *mut Cacheline, wait_num : Option<u16>, ti
     }
 
     println!("Sync complete I'm {myhostid}");
-
+    set_machine_id(myhostid);
+    println!("machine id set");
 
     return myhostid;
 }
+

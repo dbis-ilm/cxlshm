@@ -3,7 +3,7 @@ use shm_cxl::{
     cxl_write,
     l0_api::cxl_mutex::PetersonLock,
     l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline},
-    utils::{now_nsec, open_test_cxl_dev, two_host_sync_barrier},
+    utils::{now_nsec, open_test_cxl_dev, init_n_host_ids},
 };
 use std::{thread, time};
 
@@ -17,7 +17,9 @@ fn main() {
     cxl_write!((mem, 0));
 
     // Acts as a barrier until both participants have agreed on their IDs
-    two_host_sync_barrier(mem);
+    //two_host_sync_barrier(mem);
+    let num_hosts=3;
+    let myid=init_n_host_ids(mem,Some(num_hosts),Some(10000));
 
     let l = PetersonLock::init(cxl_mem.0 as *mut Cacheline).unwrap();
 
@@ -34,7 +36,7 @@ fn main() {
 
         l.unlock();
     }
-    let te = (now_nsec() - ts) / 100;
+    let te = (now_nsec() - ts) / (n as u128);
     // End of Bench
     //
     println!("Finished in {te}ns/step");
