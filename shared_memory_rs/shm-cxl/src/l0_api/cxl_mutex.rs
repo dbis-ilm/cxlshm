@@ -462,7 +462,7 @@ impl TournamentPetersonLock {
 
     fn init_locks(&self, index: usize, less_than: usize, mut size: usize) {
         if index < self.hosts {
-            debug!("init_locks(index: {index}, {less_than}, {size})");
+            debug!("[{:p}] init_locks(index: {index}, {less_than}, {size})", self.state);
             // init Peterson lock at specified node
             let l = PetersonLightLock::init(unsafe { self.state.add(3 * index) }).unwrap();
             // Set intended PeerIDs for flags of leaf nodes

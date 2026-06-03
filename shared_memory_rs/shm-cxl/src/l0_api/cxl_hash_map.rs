@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use allocator_api2::alloc::Allocator;
 use llfree::TreesLock;
+use log::debug;
 
 use crate::cxl_write;
 use crate::l0_api::cxl_mutex::TournamentPetersonLock;
@@ -20,6 +21,7 @@ const OFFSETS_PER_CL: usize = 8;
 /// | Offset to bucket 0 | Offset |
 /// --------------------------------
 
+#[derive(Debug)]
 pub struct CXLHashMap<A>
 where
     A: Allocator,
@@ -28,6 +30,7 @@ where
 
     buckets: u64,
     bucket_value_size: usize,
+    lock_size_in_cls: usize,
 
     alloc: Arc<A>,
 
@@ -49,6 +52,7 @@ where
         unsafe { self.offset_base.add(offset as usize / 64) }
     }
     fn bucket_addr_to_offset(&self, addr: *mut Cacheline) -> u64 {
+        debug!("self.offset_base {:p} base: {addr:p}", self.offset_base);
         (addr as usize - self.offset_base as usize) as u64
     }
 
@@ -71,15 +75,22 @@ where
         let cl_bucket_offsets = unsafe { base.add(1) };
 
         // Determine required cachelines for amount of buckets
-        let required_cl_for_buckets = buckets / OFFSETS_PER_CL;
+        let required_cls_for_buckets = buckets / OFFSETS_PER_CL;
 
         // Init all the locks
-        let cl_bucket_locks = unsafe { cl_bucket_offsets.add(required_cl_for_buckets) };
+        let cl_bucket_locks = unsafe { cl_bucket_offsets.add(required_cls_for_buckets) };
         let mut next_cl = cl_bucket_locks;
+        let mut lock_size = 0;
         for i in 0..buckets {
+            debug!("TPL {i} at {next_cl:p}");
             let l = TournamentPetersonLock::init(next_cl, hosts);
-            next_cl = unsafe { next_cl.add(l.required_cxl_shared_state_cachelines() * i) };
+            lock_size = l.required_cxl_shared_state_cachelines();
+            next_cl = unsafe { next_cl.add(lock_size) };
         }
+
+        debug!(
+            "try_new({offset_base:p}, {bucket_value_size}) -> {base:p} {cl_bucket_offsets:p} {cl_bucket_locks:p}"
+        );
 
         Ok(CXLHashMap {
             buckets: buckets as u64,
@@ -89,26 +100,22 @@ where
             base,
             cl_bucket_offsets,
             cl_bucket_locks,
+            lock_size_in_cls: lock_size,
         })
     }
 
     pub fn form_cl(offset_base: *mut Cacheline, addr: *mut Cacheline, alloc: Arc<A>) -> Self {
-
         let cl = cxl_read_cacheline(addr);
         let buckets = cl.d[0] as usize;
         let bucket_value_size = cl.d[1];
 
         let cl_bucket_offsets = unsafe { addr.add(1) };
-
         let required_cl_for_buckets = buckets / OFFSETS_PER_CL;
-
-        // Init all the locks
         let cl_bucket_locks = unsafe { cl_bucket_offsets.add(required_cl_for_buckets) };
-        let mut next_cl = cl_bucket_locks;
-        for i in 0..buckets {
-            let l = TournamentPetersonLock::from_cl(next_cl);
-            next_cl = unsafe { next_cl.add(l.required_cxl_shared_state_cachelines() * i) };
-        }
+
+        let next_cl = cl_bucket_locks;
+        let lock_at_idx_1 = TournamentPetersonLock::from_cl(next_cl);
+        let lock_size_in_cls = lock_at_idx_1.required_cxl_shared_state_cachelines();
 
         CXLHashMap {
             buckets: buckets as u64,
@@ -118,25 +125,29 @@ where
             base: addr,
             cl_bucket_offsets,
             cl_bucket_locks,
+            lock_size_in_cls,
         }
     }
 
     pub fn calc_bucket_idx(&self, key: u64) -> usize {
-        let mut hasher = DefaultHasher::new(); // TODO there is a trait that does this better?
+        let mut hasher = DefaultHasher::new();
         key.hash(&mut hasher);
-        (hasher.finish() % self.buckets) as usize
+        let idx = (hasher.finish() % self.buckets) as usize;
+        debug!("calc_bucket_idx({key}) -> {idx}");
+        idx
     }
 
-    /// Adds ``
+    ///
     pub fn insert(&self, key: u64, value: *const u8) {
         let bucket_idx = self.calc_bucket_idx(key);
-        let cl_idx = bucket_idx / OFFSETS_PER_CL;
 
-        let lock_cl = unsafe { self.cl_bucket_locks.add(bucket_idx) };
+        let lock_cl = unsafe { self.cl_bucket_locks.add(self.lock_size_in_cls * bucket_idx) };
+        debug!("insert(key:{key}, value:{value:p}) -> expecting lock at {lock_cl:p}");
         let lock = TournamentPetersonLock::from_cl(lock_cl);
 
         lock.lock();
 
+        let cl_idx = bucket_idx / OFFSETS_PER_CL;
         let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
         let mut cl = cxl_read_cacheline(bucket_cl);
         let u64_idx = bucket_idx % OFFSETS_PER_CL;
@@ -163,14 +174,13 @@ where
 
     ///
     pub fn get_values(&self, key: u64) -> Vec<*const u8> {
-        let bucket_idx = self.calc_bucket_idx(key);
-        let cl_idx = bucket_idx / OFFSETS_PER_CL;
-
+        let bucket_idx = self.calc_bucket_idx(key) * self.lock_size_in_cls;
         let lock_cl = unsafe { self.cl_bucket_locks.add(bucket_idx) };
         let lock = TournamentPetersonLock::from_cl(lock_cl);
 
         lock.lock();
 
+        let cl_idx = bucket_idx / OFFSETS_PER_CL;
         let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
         let cl = cxl_read_cacheline(bucket_cl);
         let u64_idx = bucket_idx % OFFSETS_PER_CL;
@@ -271,6 +281,7 @@ where
     }
 
     pub fn from_cl(addr: *mut Cacheline, alloc: Arc<A>) -> Self {
+        debug!("CXLHashMapBucket::from_cl({addr:p})");
         let meta = cxl_read_cacheline(addr);
         CXLHashMapBucket {
             alloc_base: addr,
@@ -317,15 +328,15 @@ where
     }
 
     pub fn get_values(&self, key: u64) -> Vec<*const u8> {
-        let base_data_ptr = unsafe{self.alloc_base.add(1)} as *mut u8;
+        let base_data_ptr = unsafe { self.alloc_base.add(1) } as *mut u8;
         let mut result_vec = vec![];
         // Iterate keys
         for i in 0..self.elem_counter {
-            let key_ptr = unsafe {base_data_ptr.add(i as usize) as *mut u64};
-            let current_key = unsafe {*key_ptr};
+            let key_ptr = unsafe { base_data_ptr.add(i as usize) as *mut u64 };
+            let current_key = unsafe { *key_ptr };
             if current_key == key {
                 // Push value pointer to list
-                result_vec.push(unsafe{key_ptr.add(1)} as *const u8);
+                result_vec.push(unsafe { key_ptr.add(1) } as *const u8);
             }
         }
         result_vec
@@ -334,22 +345,21 @@ where
     pub fn remove(&self, key: u64) {}
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     use crate::l1_api::mm_alloc_cxl::CXL_ALLOC_MIN_SIZE;
 
-    use std::alloc::Layout;
     use log::*;
+    use std::alloc::Layout;
 
     pub struct DummyValue {
         pub d: [u8; 4],
     }
     impl DummyValue {
         pub fn from_values() -> Self {
-            DummyValue { d: [0,1,2,3] }
+            DummyValue { d: [0, 1, 2, 3] }
         }
 
         pub fn as_slice(&self) -> *const u8 {
@@ -364,10 +374,17 @@ mod tests {
         let block_size = CXL_ALLOC_MIN_SIZE;
         let mem_size = block_size * 512 * 3;
         let mem = unsafe { std::alloc::alloc(Layout::from_size_align(mem_size, 64).unwrap()) };
-        info!("{mem:?}");
+        info!("{mem:p} mem start");
 
         let bucket_value_size = 4 * 8;
-        let hm = CXLHashMap::try_new(mem as *mut Cacheline, bucket_value_size, 4, Arc::new(std::alloc::System)).unwrap();
+        let hm = CXLHashMap::try_new(
+            mem as *mut Cacheline,
+            bucket_value_size,
+            4,
+            Arc::new(std::alloc::System),
+        )
+        .unwrap();
+        info!("{hm:?}");
 
         let dummy_value1 = DummyValue::from_values();
         hm.insert(1, dummy_value1.as_slice());
