@@ -1,11 +1,12 @@
 [workspace]
 members = [
-    "bench",
+    #"bench",
     "shm-cxl",
     "playground/locktest",
     "playground/pipetest",
-    "playground/datafusion/query-driven-index",
-    "playground/datafusion/distributed_hash_join",
+    "playground/dimes2026",
+    #"playground/datafusion/query-driven-index",
+    #"playground/datafusion/distributed_hash_join",
 ]
 resolver = "2"
 
