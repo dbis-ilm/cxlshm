@@ -15,8 +15,11 @@ static CELL_HOSTNAME: OnceLock<String> = OnceLock::new();
 /// Can be set via set_machine_id to any value.
 fn my_machine_id() -> u16 {
     let hn = CELL_HOSTNAME.get_or_init(|| {
-        let host_name: String = fs::read_to_string("/etc/hostname").unwrap();
-        host_name.trim().to_owned()
+        let file_read_result = fs::read_to_string("/etc/hostname");
+        match file_read_result {
+            Ok(v) => v.trim().to_owned(),
+            Err(e) => "".to_owned(),
+        }
     });
     let mut r = 0;
     CELL_ID.with(|cell| {

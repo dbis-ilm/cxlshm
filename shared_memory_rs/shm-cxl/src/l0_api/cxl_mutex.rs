@@ -441,7 +441,7 @@ impl TournamentPetersonLock {
     pub fn from_cl(cl: *mut Cacheline) -> Self {
         let state = cxl_read_cacheline(cl);
         if state.d[0] == 0 {
-            panic!("Invalid header info");
+            panic!("TournamentPetersonLock::from_cl Invalid header info");
         }
         TournamentPetersonLock { hosts: state.d[0] as usize, state: unsafe{cl.add(1)} }
     }
@@ -543,7 +543,6 @@ unsafe impl Sync for TournamentPetersonLock {}
 
 #[cfg(test)]
 mod test_nhost {
-    use crate::l0_api::host::MAX_HOSTS;
     use crate::l0_api::{cxl_mutex::TournamentPetersonLock};
     use crate::{
         cxl_write,
