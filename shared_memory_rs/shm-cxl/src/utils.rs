@@ -44,7 +44,7 @@ pub fn get_daxdev_size(fname : &str) -> Result<usize,std::io::Error> {
         return Err(std::io::Error::new( std::io::ErrorKind::Other , "Unable to read of daxdev"));
     }
     //Ok(size)
-    let size=size_str.parse::<usize>();
+    let size=size_str.trim().parse::<usize>();
     match size {
         Err(_) => Err(std::io::Error::new( std::io::ErrorKind::Other , "Unable to parse size of daxdev")),
         Ok(size) => Ok(size)
@@ -112,13 +112,22 @@ pub fn parse_size(sizestring:&String) -> usize {
             'm' => 11<<20,
             'g' => 11<<30,
             't' => 11<<40,
+            '0'..='9' => 1,
             _ => panic!("Supported sizes are k,K,m,M,g,G,t,T"),
         };
-        //trimmed=trimmed.chars().next_back().unwrap(); //remove last
-        trimmed=&trimmed[0..trimmed.len()-1]; //remove last
+        if scale!=1 {
+            trimmed=&trimmed[0..trimmed.len()-1]; //remove last
+        }
     }
-
-    let number = trimmed.parse::<usize>().expect("Sizes have to be numbers");
+    let mut number=0usize;
+    if trimmed.starts_with("0x") {
+        trimmed=&trimmed[2..];
+        number = usize::from_str_radix(trimmed,16).expect("Has to be 0x[<0-9a-f]");
+    }
+    else
+    {
+        number = trimmed.parse::<usize>().expect("Sizes have to be numbers");
+    }
     return number * scale
 }
 
@@ -130,10 +139,10 @@ pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
 
     let mapsize=parse_size(&env::var("CXL_MAPSIZE").unwrap_or(get_daxdev_size(DEFAULT_DEVDAX_PATH).unwrap_or(32<<30).to_string()));
     let mapoffset=parse_size(&env::var("CXL_MAPOFFSET").unwrap_or("0x0".to_string()));
-    println!("MMAP: size {mapsize}, offset{mapoffset}");
+    //println!("MMAP: size {mapsize}, offset {mapoffset}");
 
     // mmap
-    let region = match mmap_cxl_dev(fd, DEFAULT_DEVDAX_MEM_SIZE,mapoffset) {
+    let region = match mmap_cxl_dev(fd, mapsize,mapoffset) {
         Ok(v) => v,
         Err(e) => panic!("ShmRegion::open failed with {e}"),
     };
@@ -168,13 +177,14 @@ pub fn mmap_cxl_dev(
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_SHARED,
             fd.into_raw_fd(),
-            0, // TODO usize
+            offset as i64, 
         )
     };
 
     if ptr == libc::MAP_FAILED {
         return Err(ShmError::GenericError(std::io::Error::last_os_error().to_string()).into());
     }
+    println!("mapped {offset}+{len} into {ptr:?}");
 
     Ok((ptr as *mut Cacheline, len))
 }
@@ -247,17 +257,18 @@ pub fn two_host_sync_barrier(base_addr: *mut Cacheline) -> usize {
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
 pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num : Option<u16>, timeout_ms : Option<u16>) -> u16 {
     
-    let machine_id_str = mid::get("mySecretKey").unwrap();
-    println!("My machine_id_str: {machine_id_str}");
-    let mut myid = Cacheline::empty();
-    assert!(machine_id_str.chars().count()<8*16);
-    for i in 0..machine_id_str.chars().count()/16 {
-       myid.d[i]=u64::from_str_radix(&machine_id_str[i*16..i*16+16], 16).unwrap();
-    }
-    if myid.d[0]==0
-    {
-        myid.d[0]=(myid.d[7] ^ myid.d[6])|1; // "random but not 0"
-    }
+    //let machine_id_str = mid::get("mySecretKey").unwrap();
+    //println!("My machine_id_str: {machine_id_str}");
+    //let mut myid = Cacheline::empty();
+    //assert!(machine_id_str.chars().count()<8*16);
+    //for i in 0..machine_id_str.chars().count()/16 {
+    //   myid.d[i]=u64::from_str_radix(&machine_id_str[i*16..i*16+16], 16).unwrap();
+    //}
+    //if myid.d[0]==0
+    //{
+    //    myid.d[0]=(myid.d[7] ^ myid.d[6])|1; // "random but not 0"
+    //}
+    let mut myid=Cacheline{d:get_host_signature()};
     Cacheline::print_hex(& mut myid);
     let d=myid.d[0];
     println!("id[0]: {d}");
@@ -274,7 +285,7 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num : Option<u16>, timeou
         cxl_write_cl(unsafe {start_syncdata.offset(n as isize)}, &Cacheline::empty());
     }
     
-    let time_to_stabilize_ns = (timeout_ms.unwrap_or(match wait_num { None => 1000, Some(_) => 10}) as u128)*1000*1000;
+    let time_to_stabilize_ns = (timeout_ms.unwrap_or(match wait_num { None => 1000, Some(_) => 5}) as u128)*1000*1000;
     
     println!("ns to stabilize {time_to_stabilize_ns}");
 

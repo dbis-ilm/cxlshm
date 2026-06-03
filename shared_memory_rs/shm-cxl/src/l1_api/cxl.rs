@@ -8,6 +8,7 @@ use crate::l0_api::host::PeerMachineID;
 use crate::l1_api::ipc::IpcEndpoint;
 use crate::l1_api::barrier::Barrier;
 use crate::l1_api::mm_alloc_cxl_llfree::CXLAlloc;
+use crate::l1_api::mm_alloc_cxl_llfree::CXL_ALLOC_MIN_SIZE;
 use crate::l1_api::pipe::NamedPipes;
 use allocator_api2::alloc::Allocator;
 use log::debug;
@@ -202,8 +203,14 @@ impl<'a> PersistantDataStructs<'a> {
         let named_pipes = NamedPipes::init(cl_named_pipes_base);
         next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
 
+        next_cl = unsafe{next_cl.add(next_cl.align_offset(CXL_ALLOC_MIN_SIZE))};
         // Last is the Allocator
-        let remaining_space = (cxl_shm_size - (next_cl as usize - base as usize)) * 8;
+        let mut remaining_space = (cxl_shm_size - (next_cl as usize - base as usize)) * 8;
+        println!("ALLOC_MIN_SIZE {CXL_ALLOC_MIN_SIZE}");
+        println!("before remaining_space {remaining_space}");
+        remaining_space -= remaining_space % CXL_ALLOC_MIN_SIZE;
+        println!(" after remaining_space {remaining_space}");
+
         let cl_alloc = next_cl;
         let alloc = CXLAlloc::init(cl_alloc, remaining_space, os_alloc);
 
