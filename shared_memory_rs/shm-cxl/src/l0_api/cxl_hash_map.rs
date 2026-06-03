@@ -44,6 +44,8 @@ where
     cl_bucket_locks: *mut Cacheline,
 }
 
+const HM_VALID_MARKER: u64 = 0xdeadb00b;
+
 impl<A> CXLHashMap<A>
 where
     A: Allocator,
@@ -71,7 +73,7 @@ where
         let buckets = 4 * OFFSETS_PER_CL;
 
         // Metadata
-        cxl_write!( (base => [(0, buckets), (1, bucket_value_size)]) );
+        cxl_write!( (base => [(0, HM_VALID_MARKER),(1, buckets), (2, bucket_value_size)]) );
         let cl_bucket_offsets = unsafe { base.add(1) };
 
         // Determine required cachelines for amount of buckets
@@ -81,8 +83,7 @@ where
         let cl_bucket_locks = unsafe { cl_bucket_offsets.add(required_cls_for_buckets) };
         let mut next_cl = cl_bucket_locks;
         let mut lock_size = 0;
-        for i in 0..buckets {
-            debug!("TPL {i} at {next_cl:p}");
+        for _ in 0..buckets {
             let l = TournamentPetersonLock::init(next_cl, hosts);
             lock_size = l.required_cxl_shared_state_cachelines();
             next_cl = unsafe { next_cl.add(lock_size) };
@@ -106,8 +107,11 @@ where
 
     pub fn form_cl(offset_base: *mut Cacheline, addr: *mut Cacheline, alloc: Arc<A>) -> Self {
         let cl = cxl_read_cacheline(addr);
-        let buckets = cl.d[0] as usize;
-        let bucket_value_size = cl.d[1];
+        if cl.d[0] != HM_VALID_MARKER {
+            panic!("CXLHashMap encountered invalid header");
+        }
+        let buckets = cl.d[1] as usize;
+        let bucket_value_size = cl.d[2];
 
         let cl_bucket_offsets = unsafe { addr.add(1) };
         let required_cl_for_buckets = buckets / OFFSETS_PER_CL;
@@ -137,28 +141,47 @@ where
         idx
     }
 
-    ///
-    pub fn insert(&self, key: u64, value: *const u8) {
-        let bucket_idx = self.calc_bucket_idx(key);
-
+    pub fn get_lock_of_bucket(&self, bucket_idx: usize) -> TournamentPetersonLock {
         let lock_cl = unsafe { self.cl_bucket_locks.add(self.lock_size_in_cls * bucket_idx) };
-        debug!("insert(key:{key}, value:{value:p}) -> expecting lock at {lock_cl:p}");
-        let lock = TournamentPetersonLock::from_cl(lock_cl);
+        TournamentPetersonLock::from_cl(lock_cl)
+    }
 
-        lock.lock();
+    pub fn get_bucket_offset(&self, bucket_idx: usize) -> u64 {
+        let cl_idx = bucket_idx / OFFSETS_PER_CL;
+        let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
+        let cl = cxl_read_cacheline(bucket_cl);
+        let u64_idx = bucket_idx % OFFSETS_PER_CL;
+        let offset = cl.d[u64_idx];
+        debug!("get_bucket_offset({bucket_idx}) -> {offset}");
+        offset
+    }
 
+    pub fn set_bucket_offset(&self, bucket_idx: usize, offset: u64) {
         let cl_idx = bucket_idx / OFFSETS_PER_CL;
         let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
         let mut cl = cxl_read_cacheline(bucket_cl);
         let u64_idx = bucket_idx % OFFSETS_PER_CL;
-        let bucket_offset = cl.d[u64_idx];
+        cl.d[u64_idx] = offset;
+        debug!("cl {cl_idx} is: {cl:?}");
+        cxl_write_cl(bucket_cl, &cl);
+    }
 
+    ///
+    pub fn insert(&self, key: u64, value: *const u8) {
+        debug!("insert(key:{key}, value:{value:p})");
+
+        let bucket_idx = self.calc_bucket_idx(key);
+
+        let lock = self.get_lock_of_bucket(bucket_idx);
+
+        lock.lock();
+
+        let bucket_offset = self.get_bucket_offset(bucket_idx);
         match bucket_offset == 0 {
             // Need to alloc new bucket and set offset to allocated bucket
             true => {
                 let bucket = CXLHashMapBucket::new(self.bucket_value_size, self.alloc.clone());
-                cl.d[u64_idx] = self.bucket_addr_to_offset(bucket.get_base());
-                cxl_write_cl(bucket_cl, &cl);
+                self.set_bucket_offset(bucket_idx, self.bucket_addr_to_offset(bucket.get_base()));
                 bucket
             }
             // Append to existing bucket
@@ -174,18 +197,12 @@ where
 
     ///
     pub fn get_values(&self, key: u64) -> Vec<*const u8> {
-        let bucket_idx = self.calc_bucket_idx(key) * self.lock_size_in_cls;
-        let lock_cl = unsafe { self.cl_bucket_locks.add(bucket_idx) };
-        let lock = TournamentPetersonLock::from_cl(lock_cl);
+        let bucket_idx = self.calc_bucket_idx(key);
 
+        let lock = self.get_lock_of_bucket(bucket_idx);
         lock.lock();
 
-        let cl_idx = bucket_idx / OFFSETS_PER_CL;
-        let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
-        let cl = cxl_read_cacheline(bucket_cl);
-        let u64_idx = bucket_idx % OFFSETS_PER_CL;
-        let bucket_offset = cl.d[u64_idx];
-
+        let bucket_offset = self.get_bucket_offset(bucket_idx);
         let result = match bucket_offset == 0 {
             true => vec![],
             false => {
@@ -268,6 +285,8 @@ where
     alloc: Arc<A>,
 }
 
+const HMB_VALID_MARKER: u64 = 0xb00b1320;
+
 impl<A> CXLHashMapBucket<A>
 where
     A: Allocator,
@@ -280,18 +299,6 @@ where
         unsafe { self.get_base().add(1) }
     }
 
-    pub fn from_cl(addr: *mut Cacheline, alloc: Arc<A>) -> Self {
-        debug!("CXLHashMapBucket::from_cl({addr:p})");
-        let meta = cxl_read_cacheline(addr);
-        CXLHashMapBucket {
-            alloc_base: addr,
-            alloc_size_bytes: meta.d[0],
-            bucket_slot_size: meta.d[1] as usize,
-            elem_counter: meta.d[2],
-            alloc,
-        }
-    }
-
     pub fn new(bucket_slot_size: usize, alloc: Arc<A>) -> Self {
         // sizeof(k) + sizeof(v)
         let elem_size = 8 + bucket_slot_size;
@@ -300,7 +307,7 @@ where
             .unwrap();
         let alloc_base = mem.as_ptr() as *mut Cacheline;
         let alloc_size = mem.len();
-        cxl_write!((alloc_base => [(0, alloc_size),(1, bucket_slot_size),(2, 0)]));
+        cxl_write!((alloc_base => [(0,HMB_VALID_MARKER),(1, alloc_size),(2, bucket_slot_size),(3, 0)]));
         CXLHashMapBucket {
             alloc_base,
             alloc_size_bytes: alloc_size as u64,
@@ -310,30 +317,50 @@ where
         }
     }
 
+    pub fn from_cl(addr: *mut Cacheline, alloc: Arc<A>) -> Self {
+        let meta = cxl_read_cacheline(addr);
+        if meta.d[0] != HMB_VALID_MARKER {
+            panic!("CXLHashMapBucket encountered invalid haeder");
+        }
+        CXLHashMapBucket {
+            alloc_base: addr,
+            alloc_size_bytes: meta.d[1],
+            bucket_slot_size: meta.d[2] as usize,
+            elem_counter: meta.d[3],
+            alloc,
+        }
+    }
+
     pub fn insert(&self, key: u64, value: *const u8) {
+        debug!("bucket::insert({key}, {value:p})");
         // Find next free slot
         // Offset is sizeof(key) + sizeof(value) * elem_counter
         let mut free_space_start = unsafe {
             (self.get_data_start() as *mut u8)
-                .add(self.elem_counter as usize * (self.alloc_size_bytes as usize + 8))
+                .add(self.elem_counter as usize * (self.bucket_slot_size as usize))
         };
-        // Play key
+        // Place key
         unsafe { *(free_space_start as *mut u64) = key };
         free_space_start = unsafe { free_space_start.add(8) };
         // Place value
         unsafe { std::ptr::copy_nonoverlapping(value, free_space_start, self.bucket_slot_size) };
         // TODO flush?
         // Update shared state
-        cxl_write!((self.alloc_base, 2, self.elem_counter + 1));
+        cxl_write!((self.alloc_base, 3, self.elem_counter + 1));
     }
 
     pub fn get_values(&self, key: u64) -> Vec<*const u8> {
+        debug!("bucket::get_values({key}) -> elems:{} bucket_slot_size:{}", self.elem_counter, self.bucket_slot_size);
         let base_data_ptr = unsafe { self.alloc_base.add(1) } as *mut u8;
         let mut result_vec = vec![];
+        let target_cl = base_data_ptr as *mut Cacheline;
         // Iterate keys
         for i in 0..self.elem_counter {
-            let key_ptr = unsafe { base_data_ptr.add(i as usize) as *mut u64 };
+            // TODO improve logic to only re issue read when needed
+            let _ = cxl_read_cacheline(target_cl);
+            let key_ptr = unsafe { base_data_ptr.add((i * self.bucket_slot_size as u64) as usize) as *mut u64 };
             let current_key = unsafe { *key_ptr };
+            debug!("[{key_ptr:p}] {current_key} ? {key}");
             if current_key == key {
                 // Push value pointer to list
                 result_vec.push(unsafe { key_ptr.add(1) } as *const u8);
@@ -391,5 +418,15 @@ mod tests {
         hm.insert(1, dummy_value1.as_slice());
         hm.insert(2, dummy_value1.as_slice());
         hm.insert(3, dummy_value1.as_slice());
+
+        let keys = hm.get_values(1);
+        assert_eq!(keys.len(), 2);
+        debug!("{keys:?}");
+        for i in keys {
+            assert_eq!(unsafe{*i}, 0);
+            assert_eq!(unsafe{*(i.add(1))}, 1);
+            assert_eq!(unsafe{*(i.add(2))}, 2);
+            assert_eq!(unsafe{*(i.add(3))}, 3);
+        }
     }
 }
