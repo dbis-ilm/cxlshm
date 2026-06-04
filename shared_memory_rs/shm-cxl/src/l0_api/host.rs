@@ -1,5 +1,6 @@
 use std::cell::OnceCell;
 use std::fs;
+use gethostname::gethostname;
 use std::sync::OnceLock;
 
 thread_local! {
@@ -10,26 +11,47 @@ thread_local! {
 /// A cell that contains the hostname
 static CELL_HOSTNAME: OnceLock<String> = OnceLock::new();
 
+
+pub fn get_hostname() -> String {
+    let hn = CELL_HOSTNAME.get_or_init(|| {
+        let hn = gethostname();//.expect("A hostname is required").to_string();
+        hn.to_str().unwrap().trim().to_owned()
+    });
+
+    hn.to_string()//.as_ref()
+}
+
+// overwrite hostname
+pub fn set_hostname_override(hn: String) {
+    CELL_HOSTNAME.set(hn).expect("Hostname has to be not set already when doing override.");
+}
+
+
+
 /// Used to retrieve the cluster node id.
 ///
 /// Can be set via set_machine_id to any value.
-fn my_machine_id() -> u16 {
-    let hn = CELL_HOSTNAME.get_or_init(|| {
-        let file_read_result = fs::read_to_string("/etc/hostname");
-        match file_read_result {
-            Ok(v) => v.trim().to_owned(),
-            Err(e) => "".to_owned(),
-        }
-    });
+pub fn my_machine_id() -> u16 {
+    //let hn=get_hostname();
+    //let hn = CELL_HOSTNAME.get_or_init(|| {
+    //    let file_read_result = fs::read_to_string("/etc/hostname");
+    //    match file_read_result {
+    //        Ok(v) => v.trim().to_owned(),
+    //        Err(e) => "".to_owned(),
+    //    }
+    //});
     let mut r = 0;
     CELL_ID.with(|cell| {
-        r = *cell.get_or_init(|| match hn.as_ref() {
-            "dbcxla" => 1,
-            "dbcxlb" => 2,
-            "dbcxlc" => 3,
-            _ => 4,
-        });
+        r = *cell.get().expect("my_machine_id has to be set before usage");
     });
+    //CELL_ID.with(|cell| {
+    //    r = *cell.get_or_init(|| match hn.as_ref() {
+    //        "dbcxla" => 1,
+    //        "dbcxlb" => 2,
+    //        "dbcxlc" => 3,
+    //        _ => 4,
+    //    });
+    //});
     r
 }
 

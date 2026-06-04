@@ -6,7 +6,7 @@ use shm_cxl::l1_api::cxl::PersistantDataStructs;
 use shm_cxl::l1_api::mm_alloc_os::OSAlloc;
 use std::{env, thread, time};
 
-use shm_cxl::utils::{now_nsec, open_test_cxl_dev, n_host_sync_barrier};
+use shm_cxl::utils::{now_nsec, open_test_cxl_dev,  init_n_host_ids};
 
 fn main() {
 
@@ -33,12 +33,14 @@ fn main() {
     
 
     let (dev, size) = open_test_cxl_dev();
-    let myid=n_host_sync_barrier(dev,num_hosts,Some(10000));
+    let myid=init_n_host_ids(dev,num_hosts,Some(5000));
+    thread::sleep(time::Duration::from_millis(50*(myid as u64)));
 
     let os_alloc = OSAlloc::create();
 
     let persist : PersistantDataStructs;
-    if force_reset {
+    //if force_reset {
+    if myid==0 {
         persist = PersistantDataStructs::init(dev, size, os_alloc);
     }
     else
@@ -48,7 +50,13 @@ fn main() {
 
     let named_pipes=persist.named_pipes;
 
+    let barrier=persist.barrier;
+
     println!("init done");
+
+    thread::sleep(time::Duration::from_millis(1000+5*(myid as u64)));
+    println!("done sleeping");
+    barrier.waitfor(3);
 
 
     let mut threads = vec![];

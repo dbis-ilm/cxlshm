@@ -6,7 +6,9 @@ use crate::l0_api::host::MACHINE_ID_INVALID;
 use crate::l0_api::host::MAX_HOSTS;
 use crate::l0_api::host::PeerMachineID;
 use crate::l1_api::ipc::IpcEndpoint;
+use crate::l1_api::barrier::Barrier;
 use crate::l1_api::cxl_allocs::llfree::CXLAlloc;
+use crate::l1_api::mm_alloc_cxl::CXL_ALLOC_MIN_SIZE;
 use crate::l1_api::pipe::NamedPipes;
 use allocator_api2::alloc::Allocator;
 use log::debug;
@@ -106,6 +108,8 @@ impl CXLSharedState for CXLSharedStateHeader {
 /// |-------------------------------
 /// | [0] Header
 /// |-------------------------------
+/// | [1] Barrier
+/// |-------------------------------
 /// | [m] IPC
 /// |-------------------------------
 /// | [p] lock + Named Pipes
@@ -119,6 +123,10 @@ pub struct PersistantDataStructs<'a> {
     // Header
     base: *mut Cacheline,
     pub header: CXLSharedStateHeader, // A snapshot of the header when this structure was created.
+
+// Barrier
+    cl_barrier: *mut Cacheline,
+    pub barrier: Barrier,
 
     // IPC
     cl_ipc: *mut Cacheline,
@@ -178,6 +186,12 @@ impl<'a> PersistantDataStructs<'a> {
         // First Element is the header
         let header = CXLSharedStateHeader::init(base, cxl_shm_size, MAX_HOSTS as u16);
         let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
+  
+        // Barrier state structure
+        let cl_barrier = next_cl;
+        let barrier = Barrier::init(cl_barrier);
+        next_cl = unsafe { next_cl.add(Barrier::required_cxl_shared_state_cachelines_static()) };
+
 
         // IPC state structure
         let cl_ipc = next_cl;
@@ -190,13 +204,22 @@ impl<'a> PersistantDataStructs<'a> {
         next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
 
         // Last is the Allocator
-        let remaining_space = (cxl_shm_size - (next_cl as usize - base as usize)) * 8;
+        //next_cl = unsafe{next_cl.add(next_cl.align_offset(CXL_ALLOC_MIN_SIZE))};
+        
+        let mut remaining_space = (cxl_shm_size - (next_cl as usize - base as usize)) * 8;
+        //println!("ALLOC_MIN_SIZE {CXL_ALLOC_MIN_SIZE}");
+        //println!("before remaining_space {remaining_space}");
+        //remaining_space -= remaining_space % CXL_ALLOC_MIN_SIZE;
+        //println!(" after remaining_space {remaining_space}");
+
         let cl_alloc = next_cl;
         let alloc = CXLAlloc::init(cl_alloc, remaining_space, os_alloc);
 
         PersistantDataStructs {
             base,
             header,
+            cl_barrier,
+            barrier,
             cl_ipc,
             ipc,
             named_pipes,
@@ -210,6 +233,12 @@ impl<'a> PersistantDataStructs<'a> {
     pub fn from_cl(base: *mut Cacheline, os_alloc: impl Allocator) -> PersistantDataStructs<'a> {
         let header = CXLSharedStateHeader::from_cl(base);
         let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
+        
+        // Barrier state structure
+        let cl_barrier = next_cl;
+        let barrier = Barrier::init(cl_barrier);
+        next_cl = unsafe { next_cl.add(Barrier::required_cxl_shared_state_cachelines_static()) };
+
 
         // IPC state
         let cl_ipc = next_cl;
@@ -228,6 +257,8 @@ impl<'a> PersistantDataStructs<'a> {
         PersistantDataStructs {
             base,
             header,
+            cl_barrier,
+            barrier,
             cl_ipc,
             ipc,
             named_pipes,

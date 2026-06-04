@@ -6,7 +6,7 @@ use shm_cxl::l1_api::mm_alloc_os::OSAlloc;
 use shm_cxl::l1_api::pipe::NamedPipes;
 use std::{env, thread, time};
 
-use shm_cxl::utils::{n_host_sync_barrier, now_nsec, open_test_cxl_dev};
+use shm_cxl::utils::{init_n_host_ids, now_nsec, open_test_cxl_dev};
 
 //use rand::{distributions::Uniform, Rng};
 use rand;
@@ -27,7 +27,8 @@ fn main() {
     let my_array: [u64; 8] = rand::random();
 
     let (dev, size) = open_test_cxl_dev();
-    let myid = n_host_sync_barrier(dev, num_hosts, Some(5000));
+    let myid = init_n_host_ids(dev, num_hosts, Some(5000));
+    thread::sleep(time::Duration::from_millis(50*(myid as u64)));
 
     let os_alloc = OSAlloc::create();
 
@@ -39,8 +40,13 @@ fn main() {
     }
 
     let named_pipes = persist.named_pipes;
+    let barrier=persist.barrier;
 
     println!("init done");
+
+    thread::sleep(time::Duration::from_millis(1000+5*(myid as u64)));
+    println!("done sleeping");
+    barrier.waitfor(3);
 
     let mut threads = vec![];
     for c in [1, 23] {
