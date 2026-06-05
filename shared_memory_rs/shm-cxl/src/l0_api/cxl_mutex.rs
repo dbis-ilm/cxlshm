@@ -5,6 +5,13 @@ use crate::l0_api::host::PeerID;
 use llfree::TreesLock;
 use log::{trace};
 
+/*
+ * TODO add ability to set bit index for a lock
+ * -> allows multiple different locks within the same data structure!
+ *
+ */
+
+
 /// Mutex is a lock that guarantees mutual exclusion when used on CXL shared memory.
 /// lock/unclock a blocking.
 ///

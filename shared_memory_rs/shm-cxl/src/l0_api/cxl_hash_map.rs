@@ -46,6 +46,11 @@ where
 
 const HM_VALID_MARKER: u64 = 0xdeadb00b;
 
+/*
+ * Idea: Put all the locks inside the same lock?
+ *
+ */
+
 impl<A> CXLHashMap<A>
 where
     A: Allocator,
