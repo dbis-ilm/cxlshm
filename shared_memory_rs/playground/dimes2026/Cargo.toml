@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 shm_cxl = { path = "../../shm-cxl" }
 rand = "0.10.1"
+clap = { version = "4.6.1", features = ["derive"] }
