@@ -4,8 +4,7 @@ members = [
     "shm-cxl",
     "playground/locktest",
     "playground/pipetest",
-    "playground/dimes2026/cxl",
-    "playground/dimes2026/baseline",
+    "playground/dimes2026",
     #"playground/datafusion/query-driven-index",
     #"playground/datafusion/distributed_hash_join",
 ]

@@ -14,38 +14,36 @@ fn main() {
     let mut channels = Vec::new();
 
     let mut it = env::args().skip(1);
-    let mut num_hosts: Option<u16> = None;
+    let mut num_hosts=0;
     while let Some(a) = it.next() {
         if let Some(r) = a.strip_prefix("id=") {
             let id = r.to_string().parse::<u64>().unwrap();
             channels.push(id);
             println!("got id {id}");
-        } 
+        }
         else if let Some(r) = a.strip_prefix("num_hosts=") {
-            num_hosts = Some( r.to_string().parse::<u16>().unwrap());
+            num_hosts =  r.to_string().parse::<u16>().unwrap();
             println!("using num_hosts={num_hosts:?}");
-        } 
+        }
         else if a == "reset" {
             force_reset = true;
         }
     }
     println!("Reset? {force_reset}");
-    
+
 
     let (dev, size) = open_test_cxl_dev();
     let myid=init_n_host_ids(dev,num_hosts,Some(5000));
     thread::sleep(time::Duration::from_millis(50*(myid as u64)));
 
-    let os_alloc = OSAlloc::create();
-
     let persist : PersistantDataStructs;
     //if force_reset {
     if myid==0 {
-        persist = PersistantDataStructs::init(dev, size, os_alloc);
+        persist = PersistantDataStructs::init(dev, size);
     }
     else
     {
-        persist = PersistantDataStructs::from_cl(dev, os_alloc);
+        persist = PersistantDataStructs::from_cl(dev);
     }
 
     let named_pipes=persist.named_pipes;
@@ -65,8 +63,8 @@ fn main() {
         threads.push(thread::spawn(move || {
             // CASE A (static shm_cxl::Communication::get_or_create....
             //let mut myc = shm_cxl::Communication::get_or_create_pipe(c).unwrap()
-            
-            //Case B  
+
+            //Case B
             let mut myc = named_pipes.get_or_create_pipe(c).unwrap();
 
             for n in 0..64 {

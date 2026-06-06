@@ -19,7 +19,7 @@ fn main() {
     // Acts as a barrier until both participants have agreed on their IDs
     //two_host_sync_barrier(mem);
     let num_hosts=3;
-    let myid=init_n_host_ids(mem,Some(num_hosts),Some(10000));
+    let myid=init_n_host_ids(mem,num_hosts,Some(10000));
 
     let l = PetersonLock::init(cxl_mem.0 as *mut Cacheline).unwrap();
 

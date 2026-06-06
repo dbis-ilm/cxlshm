@@ -5,3 +5,5 @@ pub mod l1_api;
 pub mod utils;
 
 pub use error::{Result, ShmError};
+
+pub use allocator_api2;

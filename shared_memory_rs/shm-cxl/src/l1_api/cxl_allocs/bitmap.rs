@@ -46,7 +46,7 @@ pub struct CXLBitMapAlloc {
 
 impl CXLBitMapAlloc {
     ///
-    pub fn new(
+    pub fn try_new(
         addr: *mut Cacheline,
         block_size: usize,
         memory_size: usize,
@@ -287,6 +287,10 @@ impl CXLBitMapAlloc {
 
         res
     }
+
+    pub fn get_owned_memory_size(&self) -> usize {
+        self.bit_map_cls * 512 * self.block_size
+    }
 }
 
 impl CXLSharedState for CXLBitMapAlloc {
@@ -350,7 +354,7 @@ mod tests {
         let mem = unsafe { std::alloc::alloc(Layout::from_size_align(mem_size, 64).unwrap()) };
         info!("{mem:?}");
 
-        let alloc = CXLBitMapAlloc::new(mem as *mut Cacheline, block_size, mem_size, 4).unwrap();
+        let alloc = CXLBitMapAlloc::try_new(mem as *mut Cacheline, block_size, mem_size, 4).unwrap();
         info!("{alloc:?}");
 
         let first_8_bytes = alloc.try_alloc(8).unwrap();

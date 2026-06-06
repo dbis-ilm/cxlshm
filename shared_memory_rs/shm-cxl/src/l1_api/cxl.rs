@@ -5,6 +5,7 @@ use crate::l0_api::cxl_primitives::cxl_read_cacheline;
 use crate::l0_api::host::MACHINE_ID_INVALID;
 use crate::l0_api::host::MAX_HOSTS;
 use crate::l0_api::host::PeerMachineID;
+use crate::l1_api::cxl_allocs::bitmap::CXLBitMapAlloc;
 use crate::l1_api::ipc::IpcEndpoint;
 use crate::l1_api::barrier::Barrier;
 use crate::l1_api::cxl_allocs::llfree::CXLAlloc;
@@ -119,7 +120,7 @@ impl CXLSharedState for CXLSharedStateHeader {
 /// | < Free Space > (Managed by Alloc)
 /// |-------------------------------
 ///
-pub struct PersistantDataStructs<'a> {
+pub struct PersistantDataStructs {
     // Header
     base: *mut Cacheline,
     pub header: CXLSharedStateHeader, // A snapshot of the header when this structure was created.
@@ -140,9 +141,9 @@ pub struct PersistantDataStructs<'a> {
     // Tree for big allocations
     // Owns all remaining memory
     cl_alloc: *mut Cacheline,
-    pub alloc: CXLAlloc<'a>,
+    pub alloc: CXLBitMapAlloc,
 }
-impl<'a> PersistantDataStructs<'a> {
+impl PersistantDataStructs {
     pub fn print_state(&self) {
         debug!("<------------------------------------------->");
         debug!("[{:p}] CXL Shared Memory Content", self.base);
@@ -166,7 +167,7 @@ impl<'a> PersistantDataStructs<'a> {
         debug!("---------------------------------------------");
         debug!("Alloc");
         debug!(
-            "Tress: [{:#x?}] -> {:?}",
+            "[{:#x?}] -> {:?}",
             self.cl_alloc as usize - self.base as usize,
             self.alloc.required_cxl_shared_state_cachelines()
         );
@@ -181,12 +182,11 @@ impl<'a> PersistantDataStructs<'a> {
     pub fn init(
         base: *mut Cacheline,
         cxl_shm_size: usize,
-        os_alloc: impl Allocator,
-    ) -> PersistantDataStructs<'a> {
+    ) -> PersistantDataStructs {
         // First Element is the header
         let header = CXLSharedStateHeader::init(base, cxl_shm_size, MAX_HOSTS as u16);
         let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
-  
+
         // Barrier state structure
         let cl_barrier = next_cl;
         let barrier = Barrier::init(cl_barrier);
@@ -205,7 +205,7 @@ impl<'a> PersistantDataStructs<'a> {
 
         // Last is the Allocator
         //next_cl = unsafe{next_cl.add(next_cl.align_offset(CXL_ALLOC_MIN_SIZE))};
-        
+
         let mut remaining_space = (cxl_shm_size - (next_cl as usize - base as usize)) * 8;
         //println!("ALLOC_MIN_SIZE {CXL_ALLOC_MIN_SIZE}");
         //println!("before remaining_space {remaining_space}");
@@ -213,7 +213,8 @@ impl<'a> PersistantDataStructs<'a> {
         //println!(" after remaining_space {remaining_space}");
 
         let cl_alloc = next_cl;
-        let alloc = CXLAlloc::init(cl_alloc, remaining_space, os_alloc);
+        //let alloc = CXLAlloc::init(cl_alloc, remaining_space, os_alloc);
+        let alloc = CXLBitMapAlloc::try_new(cl_alloc, CXL_ALLOC_MIN_SIZE, remaining_space, header.num_hosts as usize).unwrap();
 
         PersistantDataStructs {
             base,
@@ -230,10 +231,10 @@ impl<'a> PersistantDataStructs<'a> {
     }
 
     ///
-    pub fn from_cl(base: *mut Cacheline, os_alloc: impl Allocator) -> PersistantDataStructs<'a> {
+    pub fn from_cl(base: *mut Cacheline) -> PersistantDataStructs {
         let header = CXLSharedStateHeader::from_cl(base);
         let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
-        
+
         // Barrier state structure
         let cl_barrier = next_cl;
         let barrier = Barrier::init(cl_barrier);
@@ -252,7 +253,7 @@ impl<'a> PersistantDataStructs<'a> {
 
         // alloc state
         let cl_alloc = next_cl;
-        let alloc = CXLAlloc::from_cl(cl_alloc, os_alloc);
+        let alloc = CXLBitMapAlloc::from_cl(cl_alloc);
 
         PersistantDataStructs {
             base,
@@ -271,17 +272,15 @@ impl<'a> PersistantDataStructs<'a> {
 
 #[cfg(test)]
 mod test {
-    use crate::l1_api::{cxl::PersistantDataStructs, mm_alloc_os::OSAlloc};
+    use crate::l1_api::{cxl::PersistantDataStructs};
 
     #[test]
     fn base() {
         let (dev, size) = crate::utils::open_test_cxl_dev();
 
-        let os_alloc = OSAlloc::create();
+        let pds = PersistantDataStructs::init(dev, size);
 
-        let pds = PersistantDataStructs::init(dev, size, os_alloc);
-
-        let pds2 = PersistantDataStructs::from_cl(dev, os_alloc);
+        let pds2 = PersistantDataStructs::from_cl(dev);
 
         assert_eq!(pds.base, pds2.base);
         // TODO assert all equal!

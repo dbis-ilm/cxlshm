@@ -3,24 +3,21 @@ use crate::l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline, cxl_write_cl}
 use crate::l0_api::host::MAX_HOSTS;
 use crate::l0_api::host::{get_hostname, set_machine_id};
 use crate::{ShmError, cxl_write};
+use linux_stat;
 use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs::File;
 use std::fs::OpenOptions;
-use std::hash::{Hash, Hasher};
+use std::hash::{Hash, Hasher, BuildHasherDefault};
+use std::collections::{HashMap, HashSet};
 use std::io;
-use std::os::fd::IntoRawFd;
-use std::path::Path;
-use std::thread;
-use std::time;
-
-use mid;
-
-use linux_stat;
 use std::io::BufReader;
 use std::io::prelude::*;
-use std::io::{Error, ErrorKind};
+use std::os::fd::IntoRawFd;
+use std::path::Path;
 use std::process;
+use std::thread;
+use std::time;
 
 pub const DEFAULT_DEVDAX_PATH: &str = "/dev/dax0.0";
 pub const DEFAULT_DEVDAX_MEM_SIZE: usize = 256 << 30;
@@ -120,7 +117,7 @@ pub fn parse_size(sizestring: &String) -> usize {
             trimmed = &trimmed[0..trimmed.len() - 1]; //remove last
         }
     }
-    let mut number = 0usize;
+    let number;
     if trimmed.starts_with("0x") {
         trimmed = &trimmed[2..];
         number = usize::from_str_radix(trimmed, 16).expect("Has to be 0x[<0-9a-f]");
@@ -257,11 +254,7 @@ pub fn two_host_sync_barrier(base_addr: *mut Cacheline) -> usize {
 }
 
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
-pub fn init_n_host_ids(
-    base_addr: *mut Cacheline,
-    wait_num: Option<u16>,
-    timeout_ms: Option<u16>,
-) -> u16 {
+pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Option<u16>) -> u16 {
     //let machine_id_str = mid::get("mySecretKey").unwrap();
     //println!("My machine_id_str: {machine_id_str}");
     //let mut myid = Cacheline::empty();
@@ -296,8 +289,8 @@ pub fn init_n_host_ids(
     }
 
     let time_to_stabilize_ns = (timeout_ms.unwrap_or(match wait_num {
-        None => 1000,
-        Some(_) => 5,
+        0 => 1000,
+        _ => 5,
     }) as u128)
         * 1000
         * 1000;
@@ -340,7 +333,7 @@ pub fn init_n_host_ids(
                 println!("Prevailed"); // it can happen that both with same d[0] stay const. better would be to sort all d0 to d7 (TODO)
             }
         } else if now_nsec() > sync_end {
-            if wait_num.is_some() && ((wait_num.unwrap() as u32) != hostcnt) {
+            if wait_num as u32 != hostcnt {
                 sync_end = now_nsec() + time_to_stabilize_ns; //keep waiting for other hosts
             } else {
                 break; // we are done here
@@ -449,3 +442,11 @@ impl Hasher for FnvHasher {
         *self = FnvHasher(hash);
     }
 }
+/// A builder for default FNV hashers.
+pub type FnvBuildHasher = BuildHasherDefault<FnvHasher>;
+
+/// A `HashMap` using a default FNV hasher.
+pub type FnvHashMap<K, V> = HashMap<K, V, FnvBuildHasher>;
+
+/// A `HashSet` using a default FNV hasher.
+pub type FnvHashSet<T> = HashSet<T, FnvBuildHasher>;
