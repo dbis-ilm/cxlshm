@@ -1,3 +1,5 @@
+use std::time;
+
 use clap::Parser;
 
 /// Search for a pattern in a file and display the lines that contain it.
@@ -8,8 +10,12 @@ pub struct Cli {
     pub num_hosts: u16,
 
     /// Capacity parameter when creating the hashtable
-    #[arg(short, long, default_value_t = 16)]
-    pub buckets: u16,
+    #[arg(long, default_value_t = 16)]
+    pub ht_buckets: u16,
+
+    /// Capacity parameter when creating a bucket within the hashtable
+    #[arg(long, default_value_t = 256)]
+    pub ht_bucket_capacity: usize,
 }
 
 
@@ -83,6 +89,20 @@ pub fn get_probe_table_simple() -> Vec<TableBRow> {
 
 
 pub trait HashJoinRunner {
-    // TODO return value should be an iterator yielding the rows
-    fn run_hj(&mut self, build_table: &Vec<TableARow>, probe_table: &Vec<TableBRow>) -> Box<dyn Iterator<Item = (RowID, RowID)>>;
+     fn build(&mut self, build_table: &Vec<TableARow>);
+
+     fn probe(&self, probe_side: &Vec<TableBRow>) -> Vec<(RowID, RowID)>;
+
+    fn run_hj(&mut self, build_table: &Vec<TableARow>, probe_table: &Vec<TableBRow>) -> Box<dyn Iterator<Item = (RowID, RowID)>>{
+        let start = time::SystemTime::now();
+        self.build(build_table);
+        let build_time = start.elapsed();
+        println!("build_time: {build_time:?}");
+
+        let probe_start = time::SystemTime::now();
+        let res = Box::new(self.probe(probe_table).into_iter());
+        let probe_time = probe_start.elapsed();
+        println!("probe_time: {probe_time:?}");
+        res
+    }
 }

@@ -1,11 +1,11 @@
+use crate::utils::Cli;
 use crate::utils::HashJoinRunner;
 use crate::utils::JoinKey;
 use crate::utils::RowID;
 use crate::utils::TableARow;
 use crate::utils::TableBRow;
-use crate::utils::Cli;
-use shm_cxl::utils::FnvHashMap;
 use shm_cxl::utils::FnvBuildHasher;
+use shm_cxl::utils::FnvHashMap;
 
 #[derive(Debug)]
 pub struct SimpleHashJoin {
@@ -17,16 +17,21 @@ impl SimpleHashJoin {
     pub fn new(args: Cli) -> Self {
         Self {
             args,
-            hm: FnvHashMap::with_capacity_and_hasher(args.buckets.into(), FnvBuildHasher::new()),
+            hm: FnvHashMap::with_capacity_and_hasher(args.ht_buckets.into(), FnvBuildHasher::new()),
         }
     }
-    pub fn build(&mut self, build_table: &Vec<TableARow>) {
+}
+impl HashJoinRunner for SimpleHashJoin {
+    fn build(&mut self, build_table: &Vec<TableARow>) {
         for i in build_table {
-            self.hm.entry(i.join_key_a).or_default().push((i.join_key_a,i.row_a));
+            self.hm
+                .entry(i.join_key_a)
+                .or_insert(Vec::with_capacity(self.args.ht_bucket_capacity))
+                .push((i.join_key_a, i.row_a));
         }
     }
 
-    pub fn probe(&self, probe_side: &Vec<TableBRow>) -> Vec<(RowID, RowID)> {
+    fn probe(&self, probe_side: &Vec<TableBRow>) -> Vec<(RowID, RowID)> {
         let mut result = vec![];
         for i in probe_side {
             if let Some(get) = self.hm.get(&i.join_key_b) {
@@ -36,11 +41,5 @@ impl SimpleHashJoin {
             }
         }
         result
-    }
-}
-impl HashJoinRunner for SimpleHashJoin{
-    fn run_hj(&mut self, build_table: &Vec<TableARow>, probe_table: &Vec<TableBRow>) -> Box<dyn Iterator<Item = (RowID, RowID)>> {
-        self.build(build_table);
-        Box::new(self.probe(probe_table).into_iter())
     }
 }

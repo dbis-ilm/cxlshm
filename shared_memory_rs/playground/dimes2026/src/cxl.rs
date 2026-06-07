@@ -10,7 +10,7 @@ use shm_cxl::l0_api::cxl_primitives::Cacheline;
 use shm_cxl::l1_api::cxl::PersistantDataStructs;
 use shm_cxl::utils::{init_n_host_ids, open_test_cxl_dev};
 use std::sync::Arc;
-use std::{env, thread, time};
+use std::{thread, time};
 
 pub fn run_cxl(args: &utils::Cli) {
     let (dev, size) = open_test_cxl_dev();
@@ -89,29 +89,13 @@ where
             args,
             hm: CXLHashMap::try_new(
                 base,
-                args.buckets.into(),
-                256,
+                args.ht_buckets.into(),
+                args.ht_bucket_capacity.into(),
                 args.num_hosts.into(),
                 Arc::new(alloc),
             )
             .unwrap(),
         }
-    }
-    pub fn build(&mut self, build_table: &Vec<TableARow>) {
-        for i in build_table {
-            self.hm.insert(i.join_key_a.0, i.row_a.0);
-        }
-    }
-
-    pub fn probe(&self, probe_side: &Vec<TableBRow>) -> Vec<(RowID, RowID)> {
-        let mut result = vec![];
-        for i in probe_side {
-            let res = self.hm.get_values(i.join_key_b.0);
-            for j in res {
-                result.push((i.row_b,RowID::from_value(j.1)));
-            }
-        }
-        result
     }
 }
 
@@ -119,8 +103,20 @@ impl<A> HashJoinRunner for CXLHashJoin<A>
 where
     A: Allocator,
 {
-    fn run_hj(&mut self, build_table: &Vec<TableARow>, probe_table: &Vec<TableBRow>) -> Box<dyn Iterator<Item = (RowID, RowID)>> {
-        self.build(build_table);
-        Box::new(self.probe(probe_table).into_iter())
+    fn build(&mut self, build_table: &Vec<TableARow>) {
+        for i in build_table {
+            self.hm.insert(i.join_key_a.0, i.row_a.0);
+        }
+    }
+
+    fn probe(&self, probe_side: &Vec<TableBRow>) -> Vec<(RowID, RowID)> {
+        let mut result = vec![];
+        for i in probe_side {
+            let res = self.hm.get_values(i.join_key_b.0);
+            for j in res {
+                result.push((i.row_b, RowID::from_value(j.1)));
+            }
+        }
+        result
     }
 }
