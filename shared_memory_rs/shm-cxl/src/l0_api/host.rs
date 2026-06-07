@@ -42,7 +42,9 @@ pub fn my_machine_id() -> u16 {
     //});
     let mut r = 0;
     CELL_ID.with(|cell| {
-        r = *cell.get().expect("my_machine_id has to be set before usage");
+        r = *cell.get_or_init(||{
+            1
+        });
     });
     //CELL_ID.with(|cell| {
     //    r = *cell.get_or_init(|| match hn.as_ref() {

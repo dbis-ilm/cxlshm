@@ -7,7 +7,7 @@ use clap::Parser;
 pub struct Cli {
     /// 0 => baseline, 1 => CXL with 1 Host, n => CXL with n Hosts
     #[arg(short, long, default_value_t = 0)]
-    pub num_hosts: u16,
+    pub num_hosts: usize,
 
     /// Capacity parameter when creating the hashtable
     #[arg(long, default_value_t = 16)]
