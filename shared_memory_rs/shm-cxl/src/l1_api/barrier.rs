@@ -2,11 +2,32 @@ use crate::cxl_write;
 use crate::l0_api::cxl_mutex::{TournamentPetersonLock,PetersonLightLock};
 use crate::l0_api::cxl_primitives::{cxl_read_cacheline,cxl_write_cl};
 use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline};
-use crate::l0_api::cxl_ring_buffer::{CXLRingBuffer, RingError};
-use crate::l0_api::host::{my_machine_id,MAX_HOSTS};
+//use crate::l0_api::cxl_ring_buffer::{CXLRingBuffer, RingError};
+use crate::l0_api::host::{get_machine_id,get_machine_cnt,MAX_HOSTS};
 use anyhow::Result;
 use llfree::TreesLock;
 use log::{debug, trace};
+
+
+use std::sync::OnceLock;
+
+
+static GLOBAL_BARRIER: OnceLock<Barrier> = OnceLock::new();
+
+
+pub fn barrier_wait_all() {
+    let nhosts=get_machine_cnt();
+    GLOBAL_BARRIER.get().expect("lib not correctly initialized").waitfor(nhosts);
+}
+pub fn barrier_wait_for(nhosts:u16) {
+    GLOBAL_BARRIER.get().expect("lib not correctly initialized").waitfor(nhosts);
+}
+
+// overwrite hostname
+pub fn set_barrier(b:Barrier) {
+    GLOBAL_BARRIER.set(b).expect("Barrier can be set only once");
+}
+
 
 
 #[derive(Default, Debug)]
@@ -14,6 +35,7 @@ pub struct Barrier {
     base_cl: *mut Cacheline,
     cached_id: u16,
 }
+
 
 impl Barrier {
 
@@ -43,7 +65,7 @@ impl Barrier {
     }
     
     pub fn from_cl(base_cl: *mut Cacheline) -> Self {
-        let id = my_machine_id();    
+        let id = get_machine_id();    
         trace!("init barrier {id:?})");
         Barrier {
             base_cl: base_cl,
@@ -73,8 +95,8 @@ impl CXLSharedState for Barrier {
 }
 
 
-//unsafe impl Send for Barrier {}
-//unsafe impl Sync for Barrier {}
+unsafe impl Send for Barrier {}
+unsafe impl Sync for Barrier {}
 
 // There's no test. I can't test CXL without other hosts
 

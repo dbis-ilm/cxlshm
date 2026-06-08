@@ -21,12 +21,43 @@ def calc_hash(val:int):
 
 
 
+def gen_distribution(size,htsize,conflicts,skew):
+    ht=[ [] for x in range(htsize)]
+    ma=0
+    v=0
+    while(ma<conflicts) or (ma>=conflicts and v<size):
+        h=calc_hash(v)%htsize
+        ht[h].append(v)
+        ma=max(ma,len(ht[h]))
+        v+=1
+        if v%1000==0:
+            print("@",v,"max:",ma)
+
+    ht.sort(key=lambda x: len(x),reverse=True)
+    return ht
+
+
 
 def main(argv):
     size=1000
     pool=512
     htsize=512
     filename="out"
+
+    candidates=gen_distribution(size,htsize,20,0)
+    print("len(candidates)",len(candidates))
+    #i=0
+    #for c in candidates:
+    #    print(i,len(c))
+    #    i+=1
+    print("candidates[0]",candidates[0])
+    #print("candidates",candidates[1])
+    print("candidates[-1]",candidates[-1])
+
+    print("Args:")
+    print("--size=  Total number of rows. Default",size)
+    print("--poolsize=  Total number of values (00..poolsize-1). Default",pool)
+    print("--htsize=  Size of hashtable (number of buckets). Default",htsize)
 
     for arg in argv[1:]:
         if arg.startswith("--size="):
@@ -42,7 +73,7 @@ def main(argv):
     
     p=np.arange(0,pool-1)
     s=p
-    while len(s)<size:
+    while len(s)<size: #TODO add skew
         s=np.concat([s,p])
     s=s[0:size]
         
@@ -60,22 +91,35 @@ def main(argv):
             conflics+=1
         else:
             m[h]=[x]
+    
+    mi=0 if len(m)<htsize else size
+    ma=0
+    for v in m.values():
+        l=len(v)
+        mi=min(mi,l)
+        ma=max(ma,l)
 
-    print("htusage:",len(m), "of",htsize)
-    print("conflics",conflics)
+    print(" htusage:",len(m), "of",htsize)
+    print("conflics:",conflics)
+    print("     min:",mi)
+    print("     max:",ma)
     
     if not "." in filename:
         filename=filename+".dat"
-    with open(filename,'w') as f:
+    with open("values_"+filename,'w') as f:
         for v in s:
             f.write(str(v)+"\n");
     
+    with open("frequency_"+filename,'w') as f:
+        f.write("value, count\n")
+        for k,v in m.items():
+            f.write(str(k)+", "+ str(len(v))+"\n");
 
-    #plt.bar(m.keys(), [len(x) for x in m.values()], label='sample count')
+    plt.bar(m.keys(), [len(x) for x in m.values()], label='sample count')
     #plt.semilogy()
-    #plt.grid(alpha=0.4)
-    #plt.legend()
-    #plt.show()
+    plt.grid(alpha=0.4)
+    plt.legend()
+    plt.show()
     
 
 

@@ -1,66 +1,163 @@
 use clap::Parser;
-use dimes2026::baseline::SimpleHashJoin;
-use dimes2026::cxl::CXLHashJoin;
 use dimes2026::utils::{
-    Cli, HashJoinRunner, RowID, get_build_table_simple, get_probe_table_simple,
+    Cli, TableRow,JoinKey,RowID, get_build_table_simple, get_probe_table_simple,
 };
+use shm_cxl::l0_api::cxl_primitives::{Cacheline};
+use shm_cxl::l0_api::host::{get_machine_cnt,get_machine_id,set_machine_cnt,set_machine_id};
 use shm_cxl::l1_api::cxl::PersistantDataStructs;
-use shm_cxl::utils::{init_n_host_ids, open_test_cxl_dev};
+use shm_cxl::utils::{FnvHashMap,FnvBuildHasher,init_n_host_ids, open_test_cxl_dev};
 
-/*
- let mut threads = vec![];
- for c in [1, 23] {
-     //spawn thread + ping pong
-     threads.push(thread::spawn(move || {
-         // CASE A (static shm_cxl::Communication::get_or_create....
-         //let mut myc = shm_cxl::Communication::get_or_create_pipe(c).unwrap()
+use shm_cxl::l1_api::barrier::{set_barrier,barrier_wait_all};
 
-         //Case B
-         let mut myc = named_pipes.get_or_create_pipe(c).unwrap();
+use std::fs::File;
+use std::io::{self, prelude::*, BufReader};
 
-         for n in 0..64 {
-             myc.try_push(&Cacheline::from_b0(c + n)).unwrap();
-             let r = myc.try_pop().unwrap();
-             assert_eq!(c + n, r.d[0]);
-         }
-         for n in 0..64 {
-             loop {
-                 if myc.try_push(&Cacheline::from_b0(c + n)).is_ok() {
-                     break;
-                 }
-             }
-             let r = loop {
-                 match myc.try_pop() {
-                     Ok(cl) => break cl,
-                     Err(_) => continue,
-                 }
-             };
-             assert_eq!(c + n, r.d[0]);
-         }
-     }));
-     //thread::sleep(time::Duration::from_millis(100));
- }
- for i in threads {
-     i.join().unwrap();
- }
- */
+use std::time;
+use shm_cxl::allocator_api2::alloc::Allocator;
+use shm_cxl::l0_api::cxl_hash_map::CXLHashMap;
+use std::sync::Arc;
+
+
+
+fn run_baseline(htsize:usize, bsize:usize,build_table: &Vec<TableRow>,probe_table: &Vec<TableRow>) -> Vec<(RowID, RowID)> {
+    let mut hm : FnvHashMap<JoinKey, Vec<(JoinKey, RowID)>> = FnvHashMap::with_capacity_and_hasher(htsize, FnvBuildHasher::new());
+
+    let start = time::SystemTime::now();
+
+
+    for i in build_table {
+        hm.entry(i.join_key)
+            .or_insert(Vec::with_capacity(bsize))
+            .push((i.join_key, i.row));
+    }
+    let build_time = start.elapsed();
+    let mut result = vec![];
+    let probe_start = time::SystemTime::now();
+    for i in probe_table {
+        if let Some(get) = hm.get(&i.join_key) {
+            for j in get {
+                result.push((i.row, { *j }.1));
+            }
+        }
+    }
+    let probe_time = probe_start.elapsed();
+    
+    println!("build_time: {build_time:?}");
+    println!("probe_time: {probe_time:?}");
+    result
+}
+
+
+fn run_cxl<A>(htsize:usize, bsize:usize,build_table: &Vec<TableRow>,probe_table: &Vec<TableRow>,base: *mut Cacheline,alloc:A) -> Vec<(RowID, RowID)> 
+where A :Allocator
+{
+    let nhosts=get_machine_cnt();
+    let myid=get_machine_id();
+
+    let mut hm :  CXLHashMap<A> = CXLHashMap::try_new(
+        base,
+        htsize,
+        bsize,
+        nhosts.into(), 
+        Arc::new(alloc),
+        ).unwrap();
+
+
+    let mut slice_size = build_table.len()/(nhosts as usize);
+    let slice_start=slice_size*(myid as usize);
+
+    if myid==nhosts-1 
+    {
+        slice_size = build_table.len() - slice_start;
+    }
+    // TODO 0:copy tables to CXL region + flush
+    // 1.. wait and invalidate CXL region
+    
+    let start = time::SystemTime::now();
+    for i in slice_start..slice_start+slice_size {
+            let e : &TableRow = &build_table[i];
+            hm.insert(e.join_key.0, e.row.0);
+        }
+
+    let build_time = start.elapsed();
+    
+    barrier_wait_all();
+    let mut result = vec![];
+    let probe_start = time::SystemTime::now();
+    for i in slice_start..slice_start+slice_size {
+        let e : &TableRow = &probe_table[i];
+        let res = hm.get_values(e.join_key.0);
+        for j in res {
+            result.push((e.row, RowID::from_value(j.1)));
+        }
+    }
+    barrier_wait_all();
+    let probe_time = probe_start.elapsed();
+    
+    println!("build_time: {build_time:?}");
+    println!("probe_time: {probe_time:?}");
+    result
+}
+
+
+
+fn loadfile(fname:String, mut v:& mut Vec<TableRow>, mut start_row_id:u64){
+
+    println!("Loading {fname}");
+    let file = File::open(fname).expect("filename has to be a valid file");
+    let reader = BufReader::new(file);
+
+    //let mut retval : Vec<TableRow>;
+    let mut i=0;
+    for line in reader.lines() {
+        v.push(TableRow {
+            join_key: JoinKey(line.expect("kein Ahnung").trim().parse::<u64>().expect("Should be an integer")),
+            row: RowID(start_row_id),
+        });
+        start_row_id+=1;
+        i+=1;
+    }
+    println!("Loaded {i} lines");
+}
+
 
 fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
 
-    let build_table = get_build_table_simple();
-    let probe_table = get_probe_table_simple();
+    let mut build_table : Vec<TableRow> = Vec::<TableRow>::new();
+    if args.buildfile!="none" 
+    {
+        loadfile(args.buildfile,& mut build_table,1000);
+    }
+    else
+    {
+        build_table = get_build_table_simple();
+    }
 
-    let res: Box<dyn Iterator<Item = (RowID, RowID)>> = match args.num_hosts {
-        0 => SimpleHashJoin::new(args).run_hj(&build_table, &probe_table),
+    let mut probe_table : Vec<TableRow> = Vec::<TableRow>::new();
+    if args.probefile!="none" 
+    {
+        loadfile(args.probefile,& mut probe_table,10000000);
+    }
+    else
+    {
+        probe_table = get_probe_table_simple();
+    }
+
+    //let res: Box<dyn Iterator<Item = (RowID, RowID)>> = match args.num_hosts {
+    let res: Vec<(RowID, RowID)> = match args.num_hosts {
+        0 => run_baseline(args.ht_buckets,args.ht_bucket_capacity,&build_table, &probe_table),
         _ => {
             let (dev, size) = open_test_cxl_dev();
-            let myid = if args.num_hosts > 1 {
-                init_n_host_ids(dev, args.num_hosts as u16, Some(5000))
-            } else {
-                0
+            if args.num_hosts > 1 {
+                init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
+            } else { // set dummy
+                set_machine_id(0);
+                set_machine_cnt(1);
             };
+            let myid = get_machine_id();
+            let nhosts=get_machine_cnt();
             std::thread::sleep(std::time::Duration::from_millis(50 * (myid as u64)));
 
             let persist: PersistantDataStructs;
@@ -71,17 +168,23 @@ fn main() {
             }
 
             let named_pipes = persist.named_pipes;
-            let barrier = persist.barrier;
+            set_barrier(persist.barrier);
+            //let barrier = persist.barrier;
             let cxl_alloc = persist.alloc;
             println!("init done");
 
-            if args.num_hosts > 1 {
-                std::thread::sleep(std::time::Duration::from_millis(1000 + 5 * (myid as u64)));
-                println!("done sleeping");
-                barrier.waitfor(args.num_hosts as u16);
+            if nhosts > 1 {
+                // TODO cxl needs tables in cxl...
+                barrier_wait_all();
             }
+            let r=run_cxl(args.ht_buckets,args.ht_bucket_capacity,&build_table, &probe_table,dev,cxl_alloc);
 
-            CXLHashJoin::new(args, dev, cxl_alloc).run_hj(&build_table, &probe_table)
+            if myid==0 { 
+                //TODO assemble CXL
+                let b=run_baseline(args.ht_buckets,args.ht_bucket_capacity,&build_table, &probe_table);
+                //TODO check
+            }
+            r
         }
     };
     for i in res {

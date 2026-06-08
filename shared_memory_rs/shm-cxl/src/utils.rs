@@ -1,7 +1,7 @@
 use crate::header::AllocatorHeader;
 use crate::l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline, cxl_write_cl};
 use crate::l0_api::host::MAX_HOSTS;
-use crate::l0_api::host::{get_hostname, set_machine_id};
+use crate::l0_api::host::{get_hostname, set_machine_id,set_machine_cnt};
 use crate::{ShmError, cxl_write};
 use linux_stat;
 use std::collections::hash_map::DefaultHasher;
@@ -381,7 +381,8 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
         while cxl_read_cacheline(start_syncdata).d[0] != 0xACE0FBA5Eu64 {} // wait
     }
 
-    println!("Sync complete I'm {myhostid}");
+    println!("Sync complete I'm {myhostid} out of {hostcnt} nodes");
+    set_machine_cnt(hostcnt as u16);
     set_machine_id(myhostid);
     println!("machine id set");
 

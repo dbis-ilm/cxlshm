@@ -6,6 +6,8 @@ use std::sync::OnceLock;
 thread_local! {
     /// A cell that contains the computed ID
     static CELL_ID: OnceCell<u16> =  OnceCell::new();
+    /// A cell that contains the number of connected nodes    
+    static CELL_CNT: OnceCell<u16> =  OnceCell::new();
 }
 
 /// A cell that contains the hostname
@@ -27,33 +29,28 @@ pub fn set_hostname_override(hn: String) {
 }
 
 
+pub fn get_machine_cnt() -> u16 
+{
+    let mut r = 0;
+    CELL_CNT.with(|cell| {
+        r = *cell.get().expect("machine_cnt has to be set before usage");
+    });
+    r
+}
+
+pub fn set_machine_cnt(cnt: u16) {
+    CELL_CNT.with(|cell| cell.set(cnt).unwrap());
+}
+
 
 /// Used to retrieve the cluster node id.
 ///
 /// Can be set via set_machine_id to any value.
-pub fn my_machine_id() -> u16 {
-    //let hn=get_hostname();
-    //let hn = CELL_HOSTNAME.get_or_init(|| {
-    //    let file_read_result = fs::read_to_string("/etc/hostname");
-    //    match file_read_result {
-    //        Ok(v) => v.trim().to_owned(),
-    //        Err(e) => "".to_owned(),
-    //    }
-    //});
+pub fn get_machine_id() -> u16 {
     let mut r = 0;
     CELL_ID.with(|cell| {
-        r = *cell.get_or_init(||{
-            1
-        });
+        r = *cell.get().expect("my_machine_id has to be set before usage");
     });
-    //CELL_ID.with(|cell| {
-    //    r = *cell.get_or_init(|| match hn.as_ref() {
-    //        "dbcxla" => 1,
-    //        "dbcxlb" => 2,
-    //        "dbcxlc" => 3,
-    //        _ => 4,
-    //    });
-    //});
     r
 }
 
@@ -93,7 +90,7 @@ impl PeerID {
     /// Returns the PeerID of the calling process assuming no specific allocator
     pub fn whoami() -> Self {
         PeerID {
-            machine_id: my_machine_id() as u16,
+            machine_id: get_machine_id() as u16,
             alloc_id: ALLOC_ID_UNSET,
             other: [0, 0, 0], // TODO
         }
