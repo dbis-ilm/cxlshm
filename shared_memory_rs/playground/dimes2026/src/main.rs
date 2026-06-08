@@ -9,6 +9,8 @@ use shm_cxl::utils::{FnvHashMap,FnvBuildHasher,init_n_host_ids, open_test_cxl_de
 
 use shm_cxl::l1_api::barrier::{set_barrier,barrier_wait_all};
 
+use std::hash::{Hash,Hasher};
+
 use std::fs::File;
 use std::io::{self, prelude::*, BufReader};
 
@@ -121,9 +123,20 @@ fn loadfile(fname:String, mut v:& mut Vec<TableRow>, mut start_row_id:u64){
 }
 
 
+fn print_hash(v:u64) {
+    let mut hasher = shm_cxl::utils::FnvHasher::default();
+    let jk=JoinKey(v);
+    jk.hash(&mut hasher);
+    let idx = hasher.finish();
+    println!("hash({v})={idx}");
+}
+
 fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
+
+    #print_hash(1);
+    #print_hash(10);
 
     let mut build_table : Vec<TableRow> = Vec::<TableRow>::new();
     if args.buildfile!="none" 

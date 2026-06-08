@@ -39,6 +39,9 @@ def gen_distribution(size,htsize,conflicts,skew):
 
 
 def main(argv):
+
+    #print("hash(1)=",calc_hash(1))
+    #print("hash(10)=",calc_hash(10))
     size=1000
     pool=512
     htsize=512
