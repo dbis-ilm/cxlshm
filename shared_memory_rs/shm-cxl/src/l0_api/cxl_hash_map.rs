@@ -60,8 +60,8 @@ where
     pub fn get_base(&self)->*mut Cacheline {
         self.base
     }
-    pub fn get_as_offset(&self) -> u64 {
-        self.base as u64 - self.offset_base as u64
+    pub fn get_as_cl_offset(&self) -> u64 {
+        (self.base as u64 - self.offset_base as u64) / 64
     }
 
     fn bucket_offset_to_addr(&self, offset: u64) -> *mut Cacheline {
@@ -89,6 +89,7 @@ where
             .allocate(Layout::from_size_align(1024, 64).unwrap())
             .unwrap();
         let base = mem.as_ptr() as *mut Cacheline;
+        println!("CXLHashMap at {base:p} {offset_base:p} mem:{mem:?}");
 
         assert!(buckets >= 1, "buckets should be more than 1");
         assert!(
@@ -409,7 +410,7 @@ mod tests {
     use super::*;
 
     use crate::{
-        l0_api::host::MAX_HOSTS,
+        l0_api::host::{MAX_HOSTS, set_machine_id},
         l1_api::{cxl_allocs::bitmap::CXLBitMapAlloc, mm_alloc_cxl::CXL_ALLOC_MIN_SIZE},
         utils::open_test_cxl_dev,
     };
@@ -459,6 +460,7 @@ mod tests {
 
     #[test]
     fn base_cxl_alloc() {
+        set_machine_id(1);
         let (mem_base, size) = open_test_cxl_dev();
         let cxl_alloc =
             CXLBitMapAlloc::try_new(mem_base, CXL_ALLOC_MIN_SIZE, size, MAX_HOSTS).unwrap();

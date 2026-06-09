@@ -183,14 +183,6 @@ fn main() {
                     persist.alloc.clone(),
                 )
                 .unwrap();
-                println!("{:?}",cxl_read_cacheline(unsafe{ hm.get_base().sub(1)}));
-                println!("{:?}",cxl_read_cacheline( hm.get_base()));
-                println!("{:?}",cxl_read_cacheline(unsafe{ hm.get_base().add(1)}));
-                println!(
-                    "CXLHashMap at {:?} {:?} {dev:p}",
-                    hm.get_base(),
-                    hm.get_as_offset()
-                );
 
                 /*
                 let probe_side_table = persist.alloc.allocate(Layout::from_size_align(2000, 64).unwrap()).unwrap();
@@ -214,7 +206,7 @@ fn main() {
                             .ipc
                             .try_send_to(
                                 i as PeerMachineID,
-                                &Cacheline::from_b0(hm.get_as_offset()),
+                                &Cacheline::from_b0(hm.get_as_cl_offset()),
                             )
                             .unwrap();
                     }
@@ -244,10 +236,6 @@ fn main() {
                     .try_pop_from(1 as PeerMachineID, Some(Duration::from_millis(100)))
                     .unwrap();
                 let cl_from_offset: *mut Cacheline = unsafe { dev.add(cl_hm.d[0] as usize) };
-                println!("{:?}",cxl_read_cacheline(unsafe{cl_from_offset.sub(1)}));
-                println!("{:?}",cxl_read_cacheline(cl_from_offset));
-                println!("{:?}",cxl_read_cacheline(unsafe{cl_from_offset.add(1)}));
-                println!("CXLHashMap at {:?} {:?} {dev:p}", cl_from_offset, cl_hm.d[0]);
                 hm = CXLHashMap::from_cl(dev, cl_from_offset, persist.alloc.clone());
             }
             println!("-- init done --");
