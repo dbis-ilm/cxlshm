@@ -72,12 +72,12 @@ where
     let start = time::SystemTime::now();
     for i in build_slice_start..build_slice_end {
         let e: &TableRow = &build_table[i];
-        println!("{i} {e:?}");
         hm.insert(e.join_key.0, e.row.0);
     }
     let build_time = start.elapsed();
-    println!("cxl_build_time: {build_time:?}");
+    println!("local cxl_build_time: {build_time:?}");
     barrier_wait_all();
+    println!("barrier cxl_build_time: {:?}", start.elapsed());
 
     println!("Starting probe phase... elems:{}", probe_table.len());
     let mut result = vec![];
@@ -90,15 +90,15 @@ where
     let probe_start = time::SystemTime::now();
     for i in probe_slice_start..probe_slice_end {
         let e: &TableRow = &probe_table[i];
-        println!("{i} {e:?}");
         let res = hm.get_values(e.join_key.0);
         for j in res {
             result.push((e.row, RowID::from_value(j.1)));
         }
     }
     let probe_time = probe_start.elapsed();
-    println!("cxl_probe_time: {probe_time:?}");
+    println!("local cxl_probe_time: {probe_time:?}");
     barrier_wait_all();
+    println!("barrier cxl_probe_time: {:?}", probe_start.elapsed());
 
     result
 }

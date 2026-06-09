@@ -16,7 +16,7 @@ use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline, cl_set_zero, cxl_
 use crate::l0_api::cxl_ring_buffer::{CXLRingBuffer, RingError};
 use crate::l0_api::host::{self, PeerID, PeerMachineID};
 use anyhow::{Result, anyhow};
-use log::{debug, trace};
+use log::trace;
 use std::time::{Duration, Instant};
 
 /// Sentinel meaning "this message has no accociated CXL object".
@@ -78,7 +78,7 @@ impl IpcEndpoint {
         n: PeerMachineID,
     ) -> *mut Cacheline {
         let idx = IpcEndpoint::ring_index(src, dst, n) as isize;
-        debug!("ring_base_cl {src} {dst} {n} -> {idx}");
+        trace!("ring_base_cl {src} {dst} {n} -> {idx}");
         let stride = CXLRingBuffer::from_cl(IpcEndpoint::rb_start(base))
             .required_cxl_shared_state_cachelines() as isize;
         unsafe { IpcEndpoint::rb_start(base).offset(idx * stride) }
@@ -89,7 +89,7 @@ impl IpcEndpoint {
         assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
         let host_id = PeerID::whoami().machine_id;
 
-        debug!("init({base:?}, {n_hosts}) as {host_id}");
+        trace!("init({base:?}, {n_hosts}) as {host_id}");
 
         // Init header line
         cl_set_zero(base);
@@ -102,7 +102,7 @@ impl IpcEndpoint {
                 }
                 let ring_addr = IpcEndpoint::ring_base_cl(base, src, dst, n_hosts);
                 let rb = CXLRingBuffer::init(ring_addr);
-                debug!("{src} -> {dst} @ {ring_addr:?}: {rb:?}");
+                trace!("{src} -> {dst} @ {ring_addr:?}: {rb:?}");
             }
         }
 
@@ -134,7 +134,7 @@ impl IpcEndpoint {
                 n_hosts.into(),
             )));
             writers[(peer_id_m - 1) as usize] = rb_write;
-            debug!("{} - {peer_id_m}: {rb_write:?}", host_id.machine_id);
+            trace!("{} - {peer_id_m}: {rb_write:?}", host_id.machine_id);
             let rb_read = Some(CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
                 base,
                 peer_id.machine_id,
@@ -142,11 +142,11 @@ impl IpcEndpoint {
                 n_hosts.into(),
             )));
             readers[(peer_id_m - 1) as usize] = rb_read;
-            debug!("{} - {peer_id_m}: {rb_read:?}", host_id.machine_id);
+            trace!("{} - {peer_id_m}: {rb_read:?}", host_id.machine_id);
         }
 
-        debug!("writers: {writers:?}");
-        debug!("readers: {readers:?}");
+        trace!("writers: {writers:?}");
+        trace!("readers: {readers:?}");
 
         IpcEndpoint {
             base,
@@ -174,7 +174,7 @@ impl IpcEndpoint {
         }
 
         let rb = self.peer_to_writer(target_peer);
-        debug!("try_send_to({target_peer}, {payload:?}) -> {rb:?}");
+        trace!("try_send_to({target_peer}, {payload:?}) -> {rb:?}");
         match rb.try_push(&payload) {
             Ok(()) => Ok(()),
             Err(RingError::Full) => Err(anyhow!(
@@ -212,7 +212,7 @@ impl IpcEndpoint {
         loop {
             match rb.try_pop() {
                 Ok(cl) => {
-                    debug!("try_pop_from({target_peer:?}) -> {rb:?} -> {cl:?}");
+                    trace!("try_pop_from({target_peer:?}) -> {rb:?} -> {cl:?}");
                     return Ok((PeerID::from_machine_id(target_peer), cl));
                 }
                 Err(RingError::Empty) => {

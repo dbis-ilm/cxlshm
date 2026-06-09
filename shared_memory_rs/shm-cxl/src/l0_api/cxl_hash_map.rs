@@ -57,7 +57,7 @@ impl<A> CXLHashMap<A>
 where
     A: Allocator,
 {
-    pub fn get_base(&self)->*mut Cacheline {
+    pub fn get_base(&self) -> *mut Cacheline {
         self.base
     }
     pub fn get_as_cl_offset(&self) -> u64 {
@@ -89,7 +89,6 @@ where
             .allocate(Layout::from_size_align(1024, 64).unwrap())
             .unwrap();
         let base = mem.as_ptr() as *mut Cacheline;
-        println!("CXLHashMap at {base:p} {offset_base:p} mem:{mem:?}");
 
         assert!(buckets >= 1, "buckets should be more than 1");
         assert!(
@@ -210,7 +209,9 @@ where
 
         let lock = self.get_lock_of_bucket(bucket_idx);
 
+        let lock_timer = std::time::SystemTime::now();
         lock.lock();
+        log::info!("got lock after {:?}", lock_timer.elapsed());
 
         let bucket_offset = self.get_bucket_offset(bucket_idx);
         match bucket_offset == 0 {

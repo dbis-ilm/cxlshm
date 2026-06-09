@@ -345,7 +345,7 @@ impl CXLMutex for PetersonLightLock {
         Ok(l)
     }
     fn lock(&self) {
-        trace!(
+        log::debug!(
             "[{:p}] [{:?}] >> lock(F{:?})",
             self.state,
             PeerID::whoami(),
@@ -381,7 +381,7 @@ impl CXLMutex for PetersonLightLock {
         self.set_peerid_for_flag(self.my_idx(), PeerID::whoami());
     }
     fn unlock(&self) {
-        trace!(
+        log::debug!(
             "[{:p}] [{:?}] !< unlock(F{:?})",
             self.state,
             PeerID::whoami(),
