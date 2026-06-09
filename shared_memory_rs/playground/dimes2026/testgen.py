@@ -77,38 +77,30 @@ def main(argv):
     
     
 
-    #np.random.shuffle(s)
-
-    #m={}
-    #conflics=0
-    #for x in s:
-    #    h=calc_hash(int(x)) % htsize
-    #    if h in m:
-    #        m[h].append(x)
-    #        conflics+=1
-    #    else:
-    #        m[h]=[x]
-    #
-
-    #plt.bar(m.keys(), [len(x) for x in m.values()], label='sample count')
-    
     mu, sigma = htsize/2, (skew*(htsize/2)) # mean and standard deviation
-
     x=np.arange(0,htsize)
-    bins=1/(sigma * np.sqrt(2 * np.pi)) * np.exp( - (x - mu)**2 / (2 * sigma**2) )
-    bins*=size
-    plt.plot(x, bins , 'r.-', alpha=0.3, label='ideal count')
-    bins=bins.round().astype("int64")
-    compensate=size-bins.sum()
-    print("to compensate:",compensate)
-    while(compensate!=0):
-        p=np.random.randint(0,htsize);
-        if compensate>0:
-            bins[p] += 1
-            compensate-=1
-        elif bins[p]>0:
-            bins[p]-=1
-            compensate+=1
+    if skew>2.0:
+        bins=[0]*htsize
+
+        for i in range(size):
+            bins[i%len(bins)]+=1
+        bins=np.array(bins)
+        
+    else:
+        bins=1/(sigma * np.sqrt(2 * np.pi)) * np.exp( - (x - mu)**2 / (2 * sigma**2) )
+        bins*=size
+        plt.plot(x, bins , 'r.-', alpha=0.3, label='ideal count')
+        bins=bins.round().astype("int64")
+        compensate=size-bins.sum()
+        print("to compensate:",compensate)
+        while(compensate!=0):
+            p=np.random.randint(0,htsize);
+            if compensate>0:
+                bins[p] += 1
+                compensate-=1
+            elif bins[p]>0:
+                bins[p]-=1
+                compensate+=1
 
     plt.plot(x, bins , 'k.-', alpha=0.3, label='expected count')
 
