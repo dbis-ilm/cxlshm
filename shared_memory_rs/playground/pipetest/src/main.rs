@@ -1,7 +1,7 @@
 use shm_cxl::l0_api::cxl_primitives::CXLSharedState;
 use shm_cxl::l0_api::cxl_primitives::Cacheline;
 use shm_cxl::l0_api::host::MAX_HOSTS;
-use shm_cxl::l1_api::barrier::barrier_wait_for;
+use shm_cxl::l1_api::barrier::barrier_wait_all;
 use shm_cxl::l1_api::pipe::{NamedPipes};
 use shm_cxl::l1_api::cxl::PersistantDataStructs;
 use shm_cxl::l1_api::mm_alloc_os::OSAlloc;
@@ -35,7 +35,7 @@ fn main() {
 
     let (dev, size) = open_test_cxl_dev();
     let myid=init_n_host_ids(dev,num_hosts,Some(5000));
-    thread::sleep(time::Duration::from_millis(50*(myid as u64)));
+    thread::sleep(time::Duration::from_millis(50*(myid as u64))); // "force" 0 to be first
 
     let persist : PersistantDataStructs;
     //if force_reset {
@@ -50,10 +50,11 @@ fn main() {
     let named_pipes=persist.named_pipes;
 
     println!("init done");
+    barrier_wait_all();
 
     thread::sleep(time::Duration::from_millis(1000+5*(myid as u64)));
     println!("done sleeping");
-    barrier_wait_for(3);
+    barrier_wait_all();
 
     let mut threads = vec![];
     for c in channels {

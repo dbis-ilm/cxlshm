@@ -332,8 +332,11 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
             } else {
                 println!("Prevailed"); // it can happen that both with same d[0] stay const. better would be to sort all d0 to d7 (TODO)
             }
+        } else if wait_num>0 && hostcnt==wait_num as u32 {
+            break; // we got all we are waiting for
+
         } else if now_nsec() > sync_end {
-            if wait_num as u32 != hostcnt {
+            if wait_num>0 && wait_num as u32 != hostcnt { 
                 sync_end = now_nsec() + time_to_stabilize_ns; //keep waiting for other hosts
             } else {
                 break; // we are done here

@@ -35,25 +35,24 @@ pub struct Barrier {
 impl Barrier {
     pub fn waitfor(&self, nhosts: u16) {
         trace!("waitfor(nhosts:{nhosts}) -> idx:{}", self.cached_idx);
-        if self.cached_idx == 0 {
-            cxl_write!((self.base_cl, 0, 0), (self.base_cl, 1, 0)); // I'm the master
-            loop {
-                // wait on all others
+        if self.cached_idx == 0 { // I'm the coordinator
+            cxl_write!((self.base_cl,0, 1)); // Tell others to sync
+            loop { // wait on all others
                 let mut cnt = 0;
                 for idx in 1..MAX_HOSTS {
-                    cnt += cxl_read_cacheline(unsafe { self.base_cl.add(idx) }).d[0]
+                    cnt += cxl_read_cacheline(unsafe { self.base_cl.add(idx)}).d[0]
                 }
                 if cnt == (nhosts - 1) as u64 {
                     break;
                 }
             }
-            cxl_write!((self.base_cl, 0, 1), (self.base_cl, 1, 1)); //release all waiting
-        } else {
-            while cxl_read_cacheline(self.base_cl).d[1] == 1 {} //wait on master
-            let my_barrier_cl = unsafe { self.base_cl.offset(self.cached_idx as isize) };
+            cxl_write!((self.base_cl, 0, 0)); // release all waiting
+        } else { // I'm another node
+            while cxl_read_cacheline(self.base_cl).d[0] != 1 {} //wait on coordinator
+            let my_barrier_cl = unsafe { self.base_cl.add(self.cached_idx.into()) };
             cxl_write!((my_barrier_cl, 0, 1)); // I'm here
-            while cxl_read_cacheline(self.base_cl).d[0] == 0 {} //wait on master
-            cxl_write!((my_barrier_cl, 0, 0)); //reset to waiting
+            while cxl_read_cacheline(self.base_cl).d[0] == 1 {} //wait on coordinator open
+            cxl_write!((my_barrier_cl, 0, 0)); // reset to waiting
         }
     }
 
@@ -71,7 +70,7 @@ impl Barrier {
         let p = Barrier::from_cl(base_cl);
         for n in 0..MAX_HOSTS {
             cxl_write_cl(
-                unsafe { base_cl.offset(n as isize) },
+                unsafe { base_cl.add(n as usize) },
                 &Cacheline::from_b0(0),
             );
         }

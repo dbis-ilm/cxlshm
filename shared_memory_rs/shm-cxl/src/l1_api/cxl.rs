@@ -238,7 +238,7 @@ impl PersistantDataStructs {
 
         // Barrier state structure
         let cl_barrier = next_cl;
-        let barrier = Barrier::init(cl_barrier);
+        let barrier = Barrier::from_cl(cl_barrier);
         next_cl = unsafe { next_cl.add(Barrier::required_cxl_shared_state_cachelines_static()) };
         set_barrier(barrier);
 
