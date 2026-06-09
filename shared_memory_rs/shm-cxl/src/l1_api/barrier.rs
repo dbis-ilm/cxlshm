@@ -34,8 +34,8 @@ pub struct Barrier {
 
 impl Barrier {
     pub fn waitfor(&self, nhosts: u16) {
-        println!("waitfor:{nhosts} {}", self.cached_id);
-        if self.cached_id == 1 {
+        println!("barrier::waitfor(nhosts:{nhosts} myid:{})", self.cached_id);
+        if self.cached_id == 0 {
             cxl_write_cl(
                 self.base_cl,
                 &Cacheline::from_b0(1),
@@ -43,32 +43,32 @@ impl Barrier {
             loop {
                 // wait on all others
                 let mut cnt = 0;
-                for _ in 0..MAX_HOSTS {
+                for _ in 1..MAX_HOSTS {
                     cnt += cxl_read_cacheline(self.base_cl).d[0]
                 }
-                if cnt >= nhosts as u64 {
+                if cnt == (nhosts-1) as u64 {
                     break;
                 }
             }
             cxl_write_cl(
-                self.base_cl ,
+                self.base_cl,
                 &Cacheline::from_b0(0),
             ); //release all waiting
         } else {
             cxl_write_cl(
-                unsafe { self.base_cl.offset((self.cached_id-1) as isize) },
+                unsafe { self.base_cl.offset(self.cached_id as isize) },
                 &Cacheline::from_b0(1),
             ); // I'm here
             while cxl_read_cacheline(self.base_cl).d[0] == 0 {} //wait on master
             cxl_write_cl(
-                unsafe { self.base_cl.offset((self.cached_id-1) as isize) },
+                unsafe { self.base_cl.offset(self.cached_id as isize) },
                 &Cacheline::from_b0(0),
             ); //reset to waiting
         }
     }
 
     pub fn from_cl(base_cl: *mut Cacheline) -> Self {
-        let id = get_machine_id();
+        let id = get_machine_id() - 1;
         trace!("init barrier {id:?})");
         Barrier {
             base_cl: base_cl,
