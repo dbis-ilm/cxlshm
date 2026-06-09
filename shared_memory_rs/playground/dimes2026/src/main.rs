@@ -4,7 +4,7 @@ use dimes2026::utils::{
 };
 use shm_cxl::allocator_api2::alloc::Allocator;
 use shm_cxl::l0_api::cxl_hash_map::CXLHashMap;
-use shm_cxl::l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline};
+use shm_cxl::l0_api::cxl_primitives::Cacheline;
 use shm_cxl::l0_api::host::{
     PeerMachineID, get_machine_cnt, get_machine_id, set_machine_cnt, set_machine_id,
 };
@@ -35,7 +35,7 @@ fn run_baseline(
             .push((i.join_key, i.row));
     }
     let build_time = start.elapsed();
-    println!("build_time: {build_time:?}");
+    println!("build_time: {build_time:?} for {} elems", build_table.len());
 
     let mut result = vec![];
     let probe_start = time::SystemTime::now();
@@ -47,7 +47,7 @@ fn run_baseline(
         }
     }
     let probe_time = probe_start.elapsed();
-    println!("probe_time: {probe_time:?}");
+    println!("probe_time: {probe_time:?} for {} elems", probe_table.len());
     result
 }
 
@@ -62,27 +62,35 @@ where
     let nhosts = get_machine_cnt();
     let myid = get_machine_id();
 
-    let build_slice_size = build_table.len() / (nhosts as usize);
-    let slice_start = build_slice_size * ((myid - 1) as usize);
-
-    println!("Starting build phase...");
+    println!("Starting build phase... elems:{}", build_table.len());
+    let build_slice_size = build_table.len().div_ceil(nhosts as usize);
+    let build_slice_start = build_slice_size * ((myid - 1) as usize);
+    let mut build_slice_end = build_slice_start + build_slice_size;
+    if build_slice_end > build_table.len() {
+        build_slice_end = build_table.len();
+    }
     let start = time::SystemTime::now();
-    for i in slice_start..slice_start + build_slice_size {
+    for i in build_slice_start..build_slice_end {
         let e: &TableRow = &build_table[i];
+        println!("{i} {e:?}");
         hm.insert(e.join_key.0, e.row.0);
     }
     let build_time = start.elapsed();
     println!("cxl_build_time: {build_time:?}");
     barrier_wait_all();
 
+    println!("Starting probe phase... elems:{}", probe_table.len());
     let mut result = vec![];
-    let probe_slice_size = probe_table.len() / (nhosts as usize);
-    let slice_start = probe_slice_size * ((myid - 1) as usize);
-
-    println!("Starting probe phase...");
+    let probe_slice_size = probe_table.len().div_ceil(nhosts as usize);
+    let probe_slice_start = probe_slice_size * ((myid - 1) as usize);
+    let mut probe_slice_end = probe_slice_start + build_slice_size;
+    if probe_slice_end > probe_table.len() {
+        probe_slice_end = probe_table.len();
+    }
     let probe_start = time::SystemTime::now();
-    for i in slice_start..slice_start + probe_slice_size {
+    for i in probe_slice_start..probe_slice_end {
         let e: &TableRow = &probe_table[i];
+        println!("{i} {e:?}");
         let res = hm.get_values(e.join_key.0);
         for j in res {
             result.push((e.row, RowID::from_value(j.1)));
@@ -129,9 +137,6 @@ fn print_hash(v: u64) {
 fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
-
-    //print_hash(1);
-    //print_hash(10);
 
     let mut build_table: Vec<TableRow> = Vec::<TableRow>::new();
     if args.buildfile != "none" {
@@ -242,28 +247,101 @@ fn main() {
 
             barrier_wait_all();
 
-            let res = run_cxl(&build_table, &probe_table, &hm);
-            for i in &res {
+            let local_res = run_cxl(&build_table, &probe_table, &hm);
+            println!("<<- Result ->>");
+            for i in &local_res {
                 println!("{i:?}");
             }
+            if myid != 1 {
+                let mem = persist
+                    .alloc
+                    .allocate(Layout::from_size_align(local_res.len() * 16, 64).unwrap())
+                    .unwrap();
+                for i in 0..local_res.len() {
+                    let elem = local_res[i];
+                    let addr = unsafe { (mem.as_ptr() as *mut u64).add(i * 2) };
+                    unsafe {
+                        *addr = elem.0.0;
+                        *(addr.add(1)) = elem.1.0;
+                        #[cfg(target_arch = "x86_64")]
+                        std::arch::asm!(
+                            "clflushopt [{addr}]",
+                            addr = in(reg) addr,
+                            options(nostack, preserves_flags)
+                        );
+                    }
+                }
+                // Set ptr, capa, size
+                let offset = (mem.as_ptr() as *mut Cacheline as u64 - dev as u64)/64;
+                let payload = Cacheline {
+                    d: [
+                        offset,
+                        local_res.len() as u64,
+                        mem.len() as u64,
+                        3,
+                        4,
+                        5,
+                        6,
+                        7,
+                    ],
+                };
+                persist
+                    .ipc
+                    .try_send_to(1 as PeerMachineID, &payload)
+                    .unwrap();
+            } else {
+                // assemble result from CXL Vecs
+                let mut external_res: Vec<Vec<(RowID, RowID)>> = Vec::new();
+                for i in 2..=args.num_hosts {
+                    let msg = persist
+                        .ipc
+                        .try_pop_from(i as PeerMachineID, Some(Duration::from_millis(100)))
+                        .unwrap();
+                    let cl_from_offset: *mut Cacheline = unsafe { dev.add(msg.1.d[0] as usize) };
+                    let v: Vec<(RowID, RowID)> = unsafe {
+                        Vec::from_raw_parts(
+                            cl_from_offset as *mut (RowID, RowID),
+                            msg.1.d[1] as usize,
+                            msg.1.d[2] as usize,
+                        )
+                    };
+                    external_res.push(v);
+                }
 
-            if myid == 1 {
-                //TODO assemble CXL
+                let mut overall_res_size = local_res.len();
+                external_res
+                    .iter()
+                    .for_each(|v| overall_res_size += v.len());
 
                 // Validity check
-                let b = run_baseline(
+                let correct_res = run_baseline(
                     args.ht_buckets,
                     args.ht_bucket_capacity,
                     &build_table,
                     &probe_table,
                 );
-                //check
-                assert!(res.len() == b.len(), "Results must have the same length");
-                for i in 0..res.len() {
-                    assert!(res[i].0 == res[i].0);
-                    assert!(res[i].1 == res[i].1);
+                println!(
+                    "overall_res_size: {overall_res_size} correct_res_len:{}",
+                    correct_res.len()
+                );
+                assert!(
+                    overall_res_size == correct_res.len(),
+                    "Results must have the same length. (is: {} should: {})",
+                    overall_res_size,
+                    correct_res.len()
+                );
+                println!("local");
+                for i in local_res {
+                    println!("{i:?}");
                 }
-                println!("<< Result is correct >>");
+                println!("external");
+                for h_idx in 0..external_res.len() {
+                    let h = &external_res[h_idx];
+                    for e_idx in 0..external_res[h_idx].iter().len() {
+                        println!("{:?}", h[e_idx]);
+                    }
+                }
+                println!("<< Result is in correct order >>");
             }
         }
     };

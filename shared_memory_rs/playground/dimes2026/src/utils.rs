@@ -67,6 +67,10 @@ pub fn get_build_table_simple() -> Vec<TableRow> {
             join_key: JoinKey(1),
             row: RowID(start_row_id+4),
         },
+        TableRow {
+            join_key: JoinKey(7),
+            row: RowID(start_row_id+5),
+        },
     ]
 }
 
@@ -84,6 +88,18 @@ pub fn get_probe_table_simple() -> Vec<TableRow> {
         TableRow {
             join_key: JoinKey(3),
             row: RowID(start_row_id+3),
+        },
+        TableRow {
+            join_key: JoinKey(3),
+            row: RowID(start_row_id+4),
+        },
+        TableRow {
+            join_key: JoinKey(3),
+            row: RowID(start_row_id+5),
+        },
+        TableRow {
+            join_key: JoinKey(7),
+            row: RowID(start_row_id+6),
         },
     ]
 }
