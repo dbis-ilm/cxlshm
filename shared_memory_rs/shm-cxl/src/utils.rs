@@ -383,7 +383,7 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
 
     println!("Sync complete I'm {myhostid} out of {hostcnt} nodes");
     set_machine_cnt(hostcnt as u16);
-    set_machine_id(myhostid);
+    set_machine_id(myhostid+1);
     println!("machine id set");
 
     return myhostid;

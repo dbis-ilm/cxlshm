@@ -19,14 +19,14 @@ pub struct Cli {
     /// buildfile
     #[arg(short,long, default_value_t = String::from("none"))]
     pub buildfile : String,
-    
+
     /// probefile
     #[arg(short,long, default_value_t = String::from("none"))]
     pub probefile : String,
 }
 
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub struct RowID(pub u64);
 impl RowID{
     pub fn from_value(v:u64) -> Self {RowID(v)}
@@ -86,4 +86,3 @@ pub fn get_probe_table_simple() -> Vec<TableRow> {
         },
     ]
 }
-
