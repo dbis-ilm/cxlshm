@@ -2,11 +2,8 @@ use crate::cxl_write;
 use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline};
 use crate::l0_api::cxl_primitives::{cxl_read_cacheline, cxl_write_cl};
 use crate::l0_api::host::{MAX_HOSTS, get_machine_cnt, get_machine_id};
-use log::{trace};
-
+use log::trace;
 use std::sync::OnceLock;
-use std::thread;
-use std::time::Duration;
 
 static GLOBAL_BARRIER: OnceLock<Barrier> = OnceLock::new();
 
@@ -39,23 +36,22 @@ impl Barrier {
     pub fn waitfor(&self, nhosts: u16) {
         trace!("waitfor(nhosts:{nhosts}) -> idx:{}", self.cached_idx);
         if self.cached_idx == 0 {
-            cxl_write!((self.base_cl, 0, 0)); // I'm the master
+            cxl_write!((self.base_cl, 0, 0), (self.base_cl, 1, 0)); // I'm the master
             loop {
                 // wait on all others
                 let mut cnt = 0;
                 for idx in 1..MAX_HOSTS {
-                    cnt += cxl_read_cacheline(unsafe{self.base_cl.add(idx)}).d[0]
+                    cnt += cxl_read_cacheline(unsafe { self.base_cl.add(idx) }).d[0]
                 }
                 if cnt == (nhosts - 1) as u64 {
                     break;
                 }
             }
-            cxl_write!((self.base_cl, 0, 1)); //release all waiting
-            thread::sleep(Duration::from_millis(1));
-            cxl_write!((self.base_cl,0,0));
+            cxl_write!((self.base_cl, 0, 1), (self.base_cl, 1, 1)); //release all waiting
         } else {
+            while cxl_read_cacheline(self.base_cl).d[1] == 1 {} //wait on master
             let my_barrier_cl = unsafe { self.base_cl.offset(self.cached_idx as isize) };
-            cxl_write!((my_barrier_cl, 0, 1));// I'm here
+            cxl_write!((my_barrier_cl, 0, 1)); // I'm here
             while cxl_read_cacheline(self.base_cl).d[0] == 0 {} //wait on master
             cxl_write!((my_barrier_cl, 0, 0)); //reset to waiting
         }
