@@ -13,6 +13,7 @@ use crate::l1_api::pipe::NamedPipes;
 use log::debug;
 use std::mem::transmute;
 use std::time::SystemTime;
+use std::sync::Arc;
 
 // ------------------------------------------------------
 // CXL Shared Memory Data Structures
@@ -139,7 +140,7 @@ pub struct PersistantDataStructs {
     // Tree for big allocations
     // Owns all remaining memory
     cl_alloc: *mut Cacheline,
-    pub alloc: CXLBitMapAlloc,
+    pub alloc: Arc<CXLBitMapAlloc>,
 }
 impl PersistantDataStructs {
     pub fn print_state(&self) {
@@ -225,7 +226,7 @@ impl PersistantDataStructs {
             ipc,
             named_pipes,
             cl_named_pipes_base,
-            alloc,
+            alloc: Arc::new(alloc),
             cl_alloc,
         }
     }
@@ -263,7 +264,7 @@ impl PersistantDataStructs {
             ipc,
             named_pipes,
             cl_named_pipes_base,
-            alloc,
+            alloc: Arc::new(alloc),
             cl_alloc,
         }
     }

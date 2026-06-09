@@ -190,7 +190,7 @@ impl MemoryManager {
                     }
 
                     let pds = PersistantDataStructs::init(ptr as *mut Cacheline, p.size);
-                    box_cxl_alloc = Box::new(pds.alloc);
+                    //box_cxl_alloc = Box::new(pds.alloc);
 
                     result.push(ptr as *mut u8);
                 }

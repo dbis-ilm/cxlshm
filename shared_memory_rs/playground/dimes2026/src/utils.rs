@@ -37,6 +37,7 @@ pub struct JoinKey(pub u64);
 
 // Always used as the build side -> should be smaller than the other table
 #[derive(Debug)]
+#[repr(C)]
 pub struct TableRow {
     pub row: RowID,
     pub join_key: JoinKey,

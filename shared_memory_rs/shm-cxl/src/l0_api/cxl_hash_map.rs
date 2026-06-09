@@ -57,6 +57,13 @@ impl<A> CXLHashMap<A>
 where
     A: Allocator,
 {
+    pub fn get_base(&self)->*mut Cacheline {
+        self.base
+    }
+    pub fn get_as_offset(&self) -> u64 {
+        self.base as u64 - self.offset_base as u64
+    }
+
     fn bucket_offset_to_addr(&self, offset: u64) -> *mut Cacheline {
         unsafe { self.offset_base.add(offset as usize / 64) }
     }
@@ -125,10 +132,10 @@ where
         })
     }
 
-    pub fn form_cl(offset_base: *mut Cacheline, addr: *mut Cacheline, alloc: Arc<A>) -> Self {
+    pub fn from_cl(offset_base: *mut Cacheline, addr: *mut Cacheline, alloc: Arc<A>) -> Self {
         let cl = cxl_read_cacheline(addr);
         if cl.d[0] != HM_VALID_MARKER {
-            panic!("CXLHashMap encountered invalid header");
+            panic!("CXLHashMap::from_cl encountered invalid header");
         }
         let buckets = cl.d[1] as usize;
         let bucket_default_capacity = cl.d[2] as usize;
