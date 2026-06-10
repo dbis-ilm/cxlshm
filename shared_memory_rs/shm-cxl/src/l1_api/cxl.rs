@@ -13,7 +13,18 @@ use crate::l1_api::pipe::NamedPipes;
 use log::debug;
 use std::mem::transmute;
 use std::time::SystemTime;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+static GLOBAL_OFFSET_BASE: OnceLock<u64> = OnceLock::new();
+pub fn set_global_offset(offset_base: u64) {
+    GLOBAL_OFFSET_BASE.set(offset_base).expect("GLOBAL_OFFSET_BASE can be set only once");
+}
+pub fn cl_to_offset(cl: *mut Cacheline) -> u64 {
+    (cl as u64 - GLOBAL_OFFSET_BASE.get().unwrap())/64
+}
+pub fn offset_to_cl(offset: u64) -> *mut Cacheline {
+    unsafe{(*GLOBAL_OFFSET_BASE.get().unwrap() as *mut Cacheline).add(offset as usize)}
+}
 
 // ------------------------------------------------------
 // CXL Shared Memory Data Structures
@@ -179,6 +190,8 @@ impl PersistantDataStructs {
     }
 
     pub fn init(base: *mut Cacheline, cxl_shm_size: usize) -> PersistantDataStructs {
+        set_global_offset(base as u64);
+
         // First Element is the header
         let header = CXLSharedStateHeader::init(base, cxl_shm_size, MAX_HOSTS as u16);
         let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
@@ -233,6 +246,8 @@ impl PersistantDataStructs {
 
     ///
     pub fn from_cl(base: *mut Cacheline) -> PersistantDataStructs {
+        set_global_offset(base as u64);
+
         let header = CXLSharedStateHeader::from_cl(base);
         let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
 
