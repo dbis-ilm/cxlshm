@@ -1,34 +1,58 @@
 use shm_cxl::l0_api::cxl_mutex::CXLMutex;
 use shm_cxl::{
     cxl_write,
-    l0_api::cxl_mutex::PetersonLock,
+    l0_api::cxl_mutex::{PetersonLock,TournamentPetersonLock},
     l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline},
+    l0_api::host::{get_machine_cnt},
     utils::{now_nsec, open_test_cxl_dev, init_n_host_ids},
 };
-use std::{thread, time};
+use llfree::TreesLock;
+use shm_cxl::l0_api::host::MAX_HOSTS;
+use shm_cxl::l1_api::barrier::barrier_wait_all;
+use shm_cxl::l1_api::cxl::PersistantDataStructs;
+use std::{env, thread, time};
 
-///
-/// This must be run on two hosts at the same time!
-///
-fn main() {
-    let cxl_mem = open_test_cxl_dev();
 
-    let mem = unsafe { (cxl_mem.0 as *mut Cacheline).offset(64) };
-    cxl_write!((mem, 0));
 
-    // Acts as a barrier until both participants have agreed on their IDs
-    //two_host_sync_barrier(mem);
-    let num_hosts=3;
-    let myid=init_n_host_ids(mem,num_hosts,Some(10000));
-
-    let l = PetersonLock::init(cxl_mem.0 as *mut Cacheline).unwrap();
-
-    let n: usize = 100;
-    let mut steps = vec![0; n / 2];
+fn run_peterson(cxl_mem: *mut Cacheline,mem: *mut Cacheline,myid : u16, n:usize, nhosts:usize) {
+    let l = PetersonLock::init(cxl_mem).unwrap();
+    let mut steps = vec![0; n / nhosts];
 
     // Bench
     let ts = now_nsec();
-    for i in 0..n / 2 {
+    for i in 0..n / nhosts {
+        CXLMutex::lock(&l);
+
+        steps[i] = cxl_read_cacheline(mem).d[0];
+        cxl_write!((mem, steps[i] + 1));
+
+        CXLMutex::unlock(&l);
+    }
+    let te = (now_nsec() - ts) / (n as u128);
+    // End of Bench
+    //
+    println!("Finished in {te}ns/step");
+
+    barrier_wait_all();
+    let final_step = cxl_read_cacheline(mem).d[0];
+    
+    if final_step != n as u64 {
+        println!("Error {final_step} != {n}");
+        for i in steps {
+            print!("{:?} ", i);
+        }
+    }
+    println!("");
+
+}
+
+fn run_tournament(cxl_mem: *mut Cacheline,mem: *mut Cacheline,myid : u16, n:usize, nhosts:usize) {
+    let l = TournamentPetersonLock::init(cxl_mem,nhosts);
+    let mut steps = vec![0; n / nhosts];
+
+    // Bench
+    let ts = now_nsec();
+    for i in 0..n / nhosts {
         l.lock();
 
         steps[i] = cxl_read_cacheline(mem).d[0];
@@ -41,9 +65,9 @@ fn main() {
     //
     println!("Finished in {te}ns/step");
 
-    thread::sleep(time::Duration::from_millis(10));
+    barrier_wait_all();
     let final_step = cxl_read_cacheline(mem).d[0];
-
+    
     if final_step != n as u64 {
         println!("Error {final_step} != {n}");
         for i in steps {
@@ -51,4 +75,84 @@ fn main() {
         }
     }
     println!("");
+}
+
+fn run_bakery(cxl_mem: *mut Cacheline,mem: *mut Cacheline,myid : u16, n:usize, nhosts:usize) {
+
+}
+
+///
+/// This must be run on two hosts at the same time!
+///
+fn main() {
+
+    let mut it = env::args().skip(1);
+    let mut num_hosts=0;
+    let mut locktype=0;
+    let mut n=100;
+    while let Some(a) = it.next() {
+        if let Some(r) = a.strip_prefix("num_hosts=") {
+            num_hosts =  r.to_string().parse::<u16>().unwrap();
+        }
+        else if let Some(r) = a.strip_prefix("n=") {
+            n =  r.to_string().parse::<usize>().unwrap();
+        }
+        else if a == "locktype=peterson" {
+            locktype=0;
+        }
+        else if a == "locktype=tournament" {
+            locktype=1;
+        }
+        else if a == "locktype=bakery" {
+            locktype=2;
+        }
+        else if let Some(r) = a.strip_prefix("locktype=") {
+            locktype =  r.to_string().parse::<usize>().unwrap();
+        }
+
+    }
+    println!("using num_hosts={num_hosts:?}");
+    println!("using n={n:?}");
+    println!("using locktype={}", match locktype {0 => "peterson", 1 => "tournament", 2 => "bakery", _ => "invalid!"});
+    
+
+
+    
+    let (dev, size) = open_test_cxl_dev();
+    let myid=init_n_host_ids(dev,num_hosts,Some(5000))-1;
+    let nhosts=get_machine_cnt() as usize;
+    if myid > 1 {
+        thread::sleep(time::Duration::from_millis(50)); // "force" 0 to be first
+    }
+    let persist : PersistantDataStructs;
+    //if force_reset {
+    if myid==0 {
+        persist = PersistantDataStructs::init(dev, size);
+    }
+    else
+    {
+        persist = PersistantDataStructs::from_cl(dev);
+    }
+
+    println!("cxl init done");
+
+    if locktype==0 && nhosts>2 {
+        panic!("PetersonLock only works with 2 hosts");
+    }
+
+    let cxl_mem = unsafe {dev.add((1<<30)/64)}; //1GB offset
+    let mem = unsafe {cxl_mem.add(4096/64)}; // 4KB offset
+
+
+    
+    barrier_wait_all();
+    println!("lock init done");
+    match locktype {
+        0 => run_peterson(cxl_mem,mem,myid,n,nhosts),
+        1 => run_tournament(cxl_mem,mem,myid,n,nhosts),
+        2 => run_bakery(cxl_mem,mem,myid,n,nhosts),
+        _ => panic!("Invalid locktype"),
+    };
+
+
 }

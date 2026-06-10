@@ -34,9 +34,10 @@ fn main() {
 
 
     let (dev, size) = open_test_cxl_dev();
-    let myid=init_n_host_ids(dev,num_hosts,Some(5000));
-    thread::sleep(time::Duration::from_millis(50*(myid as u64))); // "force" 0 to be first
-
+    let myid=init_n_host_ids(dev,num_hosts,Some(5000))-1;
+    if myid > 1 {
+        thread::sleep(time::Duration::from_millis(50)); // "force" 0 to be first
+    }
     let persist : PersistantDataStructs;
     //if force_reset {
     if myid==0 {
@@ -49,7 +50,7 @@ fn main() {
 
     let named_pipes=persist.named_pipes;
 
-    println!("init done");
+    println!("cxl init done");
     barrier_wait_all();
 
     thread::sleep(time::Duration::from_millis(1000+5*(myid as u64)));

@@ -5,3 +5,4 @@ edition = "2024"
 
 [dependencies]
 shm_cxl = { path = "../../shm-cxl" }
+llfree = { git = "https://codeberg.org/Laur1n/cxl-llfree-rs.git" }
