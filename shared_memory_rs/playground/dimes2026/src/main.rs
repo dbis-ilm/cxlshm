@@ -251,8 +251,14 @@ fn main() {
 
             let local_res = run_cxl(&build_table, &probe_table, &hm);
             println!("<<- Result ->>");
+            let mut c=0;
             for i in &local_res {
                 println!("{i:?}");
+                if c>10 {
+                    println!("---- Capped ----");
+                    break;
+                }
+                c+=1;
             }
             if myid != 1 {
                 let mem = persist
