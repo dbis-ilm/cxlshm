@@ -1,16 +1,17 @@
 use crate::cxl_write;
-use crate::l0_api::cxl_primitives::{cl_set_zero,cxl_write_cl};
 use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline, cxl_read_cacheline};
-use crate::l0_api::host::{PeerID,MAX_HOSTS,get_machine_id};
+use crate::l0_api::cxl_primitives::{cl_set_zero, cxl_write_cl};
+use crate::l0_api::host::{MAX_HOSTS, PeerID, get_machine_id};
+use crate::l1_api::cxl::cl_to_offset;
 use llfree::TreesLock;
-use log::{trace};
+use log::trace;
+use std::panic;
 
 /*
  * TODO add ability to set bit index for a lock
  * -> allows multiple different locks within the same data structure!
  *
  */
-
 
 /// Mutex is a lock that guarantees mutual exclusion when used on CXL shared memory.
 /// lock/unclock a blocking.
@@ -147,54 +148,56 @@ unsafe impl Sync for PetersonLock {}
 //}
 
 pub struct BakeryLock {
-    myid : u16,
+    myid: u16,
     entering: [*mut Cacheline; MAX_HOSTS],
     number: [*mut Cacheline; MAX_HOSTS],
 }
 
 impl BakeryLock {
-
-    pub fn init(base_ptr: *mut Cacheline) -> BakeryLock 
-    {
-        let mut r=BakeryLock { 
-            myid : get_machine_id() -1,
-            entering : [base_ptr;MAX_HOSTS],
-            number : [base_ptr;MAX_HOSTS],
+    pub fn init(base_ptr: *mut Cacheline) -> BakeryLock {
+        let mut r = BakeryLock {
+            myid: get_machine_id() - 1,
+            entering: [base_ptr; MAX_HOSTS],
+            number: [base_ptr; MAX_HOSTS],
         };
         for i in 0..MAX_HOSTS {
-            r.entering[i] = unsafe { base_ptr.add(i)};
-            r.number[i] = unsafe { base_ptr.add(i+MAX_HOSTS)};
-            cxl_write_cl(r.number[i],&Cacheline::from_b0(0));
-            cxl_write_cl(r.entering[i],&Cacheline::from_b0(0));
+            r.entering[i] = unsafe { base_ptr.add(i) };
+            r.number[i] = unsafe { base_ptr.add(i + MAX_HOSTS) };
+            cxl_write_cl(r.number[i], &Cacheline::from_b0(0));
+            cxl_write_cl(r.entering[i], &Cacheline::from_b0(0));
         }
-        cxl_write_cl(r.entering[r.myid as usize],&Cacheline::from_b0(0));
+        cxl_write_cl(r.entering[r.myid as usize], &Cacheline::from_b0(0));
         r
     }
     /// Blocking call to get the lock.
     pub fn lock(&self) {
-        
-        cxl_write_cl(self.entering[self.myid as usize],&Cacheline::from_b0(1));
-        let mut m=0u16;
+        cxl_write_cl(self.entering[self.myid as usize], &Cacheline::from_b0(1));
+        let mut m = 0u16;
         for i in 0..MAX_HOSTS {
-            let n=cxl_read_cacheline(self.number[i]).d[0] as u16;
-            if m>n.into() {
-                m=n;
+            let n = cxl_read_cacheline(self.number[i]).d[0] as u16;
+            if m > n.into() {
+                m = n;
             }
         }
-        m+=1;
-        cxl_write_cl(self.number[self.myid as usize],&Cacheline::from_b0(m.into()));
-        cxl_write_cl(self.entering[self.myid as usize],&Cacheline::from_b0(0));
+        m += 1;
+        cxl_write_cl(
+            self.number[self.myid as usize],
+            &Cacheline::from_b0(m.into()),
+        );
+        cxl_write_cl(self.entering[self.myid as usize], &Cacheline::from_b0(0));
         for i in 0..MAX_HOSTS {
-            while cxl_read_cacheline(self.entering[i]).d[0]>0 {}
-            while cxl_read_cacheline(self.number[i]).d[0] !=0 && (cxl_read_cacheline(self.number[i]).d[0] < m.into()) && (i<self.myid.into())  {} 
+            while cxl_read_cacheline(self.entering[i]).d[0] > 0 {}
+            while cxl_read_cacheline(self.number[i]).d[0] != 0
+                && (cxl_read_cacheline(self.number[i]).d[0] < m.into())
+                && (i < self.myid.into())
+            {}
         }
     }
 
     /// Unlock the lock.
     pub fn unlock(&self) {
-        cxl_write_cl(self.number[self.myid as usize],&Cacheline::from_b0(0));
+        cxl_write_cl(self.number[self.myid as usize], &Cacheline::from_b0(0));
     }
-
 }
 
 //##########################
@@ -369,7 +372,7 @@ impl PetersonLightLock {
     }
 
     pub fn print_state(&self) {
-        println!("[{:p}] PetersonLightLock", self.state);
+        println!("[{:#}] PetersonLightLock", cl_to_offset(self.state));
         Cacheline::print_hex(self.turn());
         Cacheline::print_hex(self.flag_0());
         Cacheline::print_hex(self.flag_1());
@@ -393,12 +396,13 @@ impl CXLMutex for PetersonLightLock {
             state: base_ptr,
         };
         l.clear();
+        trace!("[{:}] init()", cl_to_offset(l.state));
         Ok(l)
     }
     fn lock(&self) {
-        log::debug!(
-            "[{:p}] [{:?}] >> lock(F{:?})",
-            self.state,
+        trace!(
+            "[{:}] [{:?}] >> lock(F{:?})",
+            cl_to_offset(self.state),
             PeerID::whoami(),
             self.my_idx()
         );
@@ -421,20 +425,19 @@ impl CXLMutex for PetersonLightLock {
         {
             counter += 1;
         }
+        self.set_peerid_for_flag(self.my_idx(), PeerID::whoami());
 
         trace!(
-            "[{:p}] [{:?}] >!  got lock after {}",
-            self.state,
+            "[{:}] [{:?}] >!  got lock after {}",
+            cl_to_offset(self.state),
             PeerID::whoami(),
             counter
         );
-
-        self.set_peerid_for_flag(self.my_idx(), PeerID::whoami());
     }
     fn unlock(&self) {
-        log::debug!(
-            "[{:p}] [{:?}] !< unlock(F{:?})",
-            self.state,
+        trace!(
+            "[{:}] [{:?}] !< unlock(F{:?})",
+            cl_to_offset(self.state),
             PeerID::whoami(),
             self.my_idx()
         );
@@ -443,7 +446,7 @@ impl CXLMutex for PetersonLightLock {
             panic!("unlock on flag with wrong PeerID");
         }
 
-        cxl_write!((self.my_flag()=>[(0, 1),(0,6),(0,7)]));
+        cxl_write!((self.my_flag()=>[(0, UNLOCKED),(6,0),(7,0)]));
     }
 }
 
@@ -460,6 +463,8 @@ impl TreesLock for PetersonLightLock {
         CXLMutex::unlock(self)
     }
 }
+
+static VALID_HEADER_MARKER: u64 = 0xABCD_1234;
 
 // https://metafunctor.com/post/2012-03-05-tournament-lock/tournament_lock/
 // TODO maybe just make this a thin wrapper around *mut Cacheline?
@@ -478,15 +483,16 @@ impl CXLSharedState for TournamentPetersonLock {
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         // Header + number of nodes in binary tree based on number of hosts
-         1 + ((self.hosts + (self.hosts / 2)) * PetersonLightLock::required_cxl_shared_state_cachelines_static())
+        1 + ((self.hosts + (self.hosts / 2))
+            * PetersonLightLock::required_cxl_shared_state_cachelines_static())
     }
 }
 
 impl TournamentPetersonLock {
-
     /// Returns amount of cachelines required to create this struct for `hosts`
     pub fn calc_size(hosts: usize) -> usize {
-        1 + ((hosts + (hosts / 2)) * PetersonLightLock::required_cxl_shared_state_cachelines_static())
+        1 + ((hosts + (hosts / 2))
+            * PetersonLightLock::required_cxl_shared_state_cachelines_static())
     }
 
     pub fn print_state(&self) {
@@ -498,19 +504,26 @@ impl TournamentPetersonLock {
 
     pub fn from_cl(cl: *mut Cacheline) -> Self {
         let state = cxl_read_cacheline(cl);
-        if state.d[0] == 0 {
+        if state.d[0] != VALID_HEADER_MARKER {
             panic!("TournamentPetersonLock::from_cl Invalid header info");
         }
-        TournamentPetersonLock { hosts: state.d[0] as usize, state: unsafe{cl.add(1)} }
+        TournamentPetersonLock {
+            hosts: state.d[1] as usize,
+            state: unsafe { cl.add(1) },
+        }
     }
 
-    /// `base` is the start of the CXL memory region where this
-    /// lock will be placed.
+    /// `base` is the start of the CXL memory region where this lock will be placed.
     /// `hosts` indicates how many concurrent processes shall be supported.
-    pub fn init(base: *mut Cacheline, hosts: usize) -> Self {
-        let t = TournamentPetersonLock { hosts, state: unsafe{base.add(1)} };
+    pub fn init(base: *mut Cacheline, mut hosts: usize) -> Self {
+        hosts = 4;
+        let t = TournamentPetersonLock {
+            hosts,
+            state: unsafe { base.add(1) },
+        };
+        trace!("[{:}] init(hosts: {hosts})", cl_to_offset(base));
         t.init_locks(1, hosts / 2, hosts / 2);
-        cxl_write!((base, hosts)); // Mark header as correctly initialized
+        cxl_write!((base, 0, VALID_HEADER_MARKER), (base, 1, hosts)); // Mark header as correctly initialized
         t
     }
 
@@ -520,7 +533,11 @@ impl TournamentPetersonLock {
 
     fn init_locks(&self, index: usize, less_than: usize, mut size: usize) {
         if index < self.hosts {
-            trace!("[{:p}] init_locks(index: {index}, {less_than}, {size})", self.state);
+            trace!(
+                "[{:}] init_locks(index: {index}, lt:{less_than}, size:{size}) -> is_leaf_index:{}",
+                cl_to_offset(self.state),
+                self.is_leaf_index(index)
+            );
             // init Peterson lock at specified node
             let l = PetersonLightLock::init(unsafe { self.state.add(3 * index) }).unwrap();
             // Set intended PeerIDs for flags of leaf nodes
@@ -601,7 +618,7 @@ unsafe impl Sync for TournamentPetersonLock {}
 
 #[cfg(test)]
 mod test_nhost {
-    use crate::l0_api::{cxl_mutex::TournamentPetersonLock};
+    use crate::l0_api::cxl_mutex::TournamentPetersonLock;
     use crate::{
         cxl_write,
         l0_api::{

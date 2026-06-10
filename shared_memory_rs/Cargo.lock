@@ -514,6 +514,7 @@ dependencies = [
 name = "locktest"
 version = "0.1.0"
 dependencies = [
+ "llfree",
  "shm_cxl",
 ]
 
