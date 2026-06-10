@@ -1,7 +1,7 @@
 use shm_cxl::l0_api::cxl_mutex::CXLMutex;
 use shm_cxl::{
     cxl_write,
-    l0_api::cxl_mutex::{PetersonLock,TournamentPetersonLock},
+    l0_api::cxl_mutex::{PetersonLock,BakeryLock,TournamentPetersonLock},
     l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline},
     l0_api::host::{get_machine_cnt},
     utils::{now_nsec, open_test_cxl_dev, init_n_host_ids},
@@ -78,6 +78,35 @@ fn run_tournament(cxl_mem: *mut Cacheline,mem: *mut Cacheline,myid : u16, n:usiz
 }
 
 fn run_bakery(cxl_mem: *mut Cacheline,mem: *mut Cacheline,myid : u16, n:usize, nhosts:usize) {
+    
+    let l = BakeryLock::init(cxl_mem);
+    let mut steps = vec![0; n / nhosts];
+
+    // Bench
+    let ts = now_nsec();
+    for i in 0..n / nhosts {
+        l.lock();
+
+        steps[i] = cxl_read_cacheline(mem).d[0];
+        cxl_write!((mem, steps[i] + 1));
+
+        l.unlock();
+    }
+    let te = (now_nsec() - ts) / (n as u128);
+    // End of Bench
+    //
+    println!("Finished in {te}ns/step");
+
+    barrier_wait_all();
+    let final_step = cxl_read_cacheline(mem).d[0];
+    
+    if final_step != n as u64 {
+        println!("Error {final_step} != {n}");
+        for i in steps {
+            print!("{:?} ", i);
+        }
+    }
+    println!("");
 
 }
 

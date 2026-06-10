@@ -1,7 +1,7 @@
 use crate::cxl_write;
-use crate::l0_api::cxl_primitives::cl_set_zero;
+use crate::l0_api::cxl_primitives::{cl_set_zero,cxl_write_cl};
 use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline, cxl_read_cacheline};
-use crate::l0_api::host::PeerID;
+use crate::l0_api::host::{PeerID,MAX_HOSTS,get_machine_id};
 use llfree::TreesLock;
 use log::{trace};
 
@@ -137,13 +137,64 @@ impl PetersonLock {
 unsafe impl Send for PetersonLock {}
 unsafe impl Sync for PetersonLock {}
 
-impl TreesLock for PetersonLock {
-    fn lock(&self) {
-        CXLMutex::lock(self)
+//impl TreesLock for PetersonLock {
+//    fn lock(&self) {
+//        CXLMutex::lock(self)
+//    }
+//    fn unlock(&self) {
+//        CXLMutex::unlock(self)
+//    }
+//}
+
+pub struct BakeryLock {
+    myid : u16,
+    entering: [*mut Cacheline; MAX_HOSTS],
+    number: [*mut Cacheline; MAX_HOSTS],
+}
+
+impl BakeryLock {
+
+    pub fn init(base_ptr: *mut Cacheline) -> BakeryLock 
+    {
+        let mut r=BakeryLock { 
+            myid : get_machine_id() -1,
+            entering : [base_ptr;MAX_HOSTS],
+            number : [base_ptr;MAX_HOSTS],
+        };
+        for i in 0..MAX_HOSTS {
+            r.entering[i] = unsafe { base_ptr.add(i)};
+            r.number[i] = unsafe { base_ptr.add(i+MAX_HOSTS)};
+            cxl_write_cl(r.number[i],&Cacheline::from_b0(0));
+            cxl_write_cl(r.entering[i],&Cacheline::from_b0(0));
+        }
+        cxl_write_cl(r.entering[r.myid as usize],&Cacheline::from_b0(0));
+        r
     }
-    fn unlock(&self) {
-        CXLMutex::unlock(self)
+    /// Blocking call to get the lock.
+    pub fn lock(&self) {
+        
+        cxl_write_cl(self.entering[self.myid as usize],&Cacheline::from_b0(1));
+        let mut m=0u16;
+        for i in 0..MAX_HOSTS {
+            let n=cxl_read_cacheline(self.number[i]).d[0] as u16;
+            if m>n.into() {
+                m=n;
+            }
+        }
+        m+=1;
+        cxl_write_cl(self.number[self.myid as usize],&Cacheline::from_b0(m.into()));
+        cxl_write_cl(self.entering[self.myid as usize],&Cacheline::from_b0(0));
+        for i in 0..MAX_HOSTS {
+            while cxl_read_cacheline(self.entering[i]).d[0]>0 {}
+            while cxl_read_cacheline(self.number[i]).d[0] !=0 && (cxl_read_cacheline(self.number[i]).d[0] < m.into()) && (i<self.myid.into())  {} 
+        }
     }
+
+    /// Unlock the lock.
+    pub fn unlock(&self) {
+        cxl_write_cl(self.number[self.myid as usize],&Cacheline::from_b0(0));
+    }
+
 }
 
 //##########################
