@@ -83,7 +83,7 @@ where
     let mut result = vec![];
     let probe_slice_size = probe_table.len().div_ceil(nhosts as usize);
     let probe_slice_start = probe_slice_size * ((myid - 1) as usize);
-    let mut probe_slice_end = probe_slice_start + build_slice_size;
+    let mut probe_slice_end = probe_slice_start + probe_slice_size;
     if probe_slice_end > probe_table.len() {
         probe_slice_end = probe_table.len();
     }
@@ -174,7 +174,9 @@ fn main() {
                 set_machine_cnt(1);
             };
             let myid = get_machine_id();
-            std::thread::sleep(std::time::Duration::from_millis(50 * (myid as u64)));
+            if myid>1 { //delay others to sync inits but not master
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
 
             let hm: CXLHashMap<CXLBitMapAlloc>;
             let mut persist: PersistantDataStructs;
