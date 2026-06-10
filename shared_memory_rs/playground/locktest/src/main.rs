@@ -16,11 +16,18 @@ use std::{env, thread, time};
 
 fn run_peterson(cxl_mem: *mut Cacheline,mem: *mut Cacheline,myid : u16, n:usize, nhosts:usize) {
     let l = PetersonLock::init(cxl_mem).unwrap();
-    let mut steps = vec![0; n / nhosts];
+    let stepcnt: usize;
+    if myid==0 { 
+        stepcnt=n-(nhosts-1)*(n/nhosts); 
+    } else {
+        stepcnt=n/nhosts;
+    }
+    let mut steps = vec![0; stepcnt];
 
     // Bench
+    barrier_wait_all();
     let ts = now_nsec();
-    for i in 0..n / nhosts {
+    for i in 0..stepcnt {
         CXLMutex::lock(&l);
 
         steps[i] = cxl_read_cacheline(mem).d[0];
@@ -48,11 +55,18 @@ fn run_peterson(cxl_mem: *mut Cacheline,mem: *mut Cacheline,myid : u16, n:usize,
 
 fn run_tournament(cxl_mem: *mut Cacheline,mem: *mut Cacheline,myid : u16, n:usize, nhosts:usize) {
     let l = TournamentPetersonLock::init(cxl_mem,nhosts);
-    let mut steps = vec![0; n / nhosts];
-
+    let stepcnt: usize;
+    if myid==0 { 
+        stepcnt=n-(nhosts-1)*(n/nhosts); 
+    } else {
+        stepcnt=n/nhosts;
+    }
+    let mut steps = vec![0; stepcnt];
+    
     // Bench
+    barrier_wait_all();
     let ts = now_nsec();
-    for i in 0..n / nhosts {
+    for i in 0..stepcnt {
         l.lock();
 
         steps[i] = cxl_read_cacheline(mem).d[0];
@@ -80,11 +94,18 @@ fn run_tournament(cxl_mem: *mut Cacheline,mem: *mut Cacheline,myid : u16, n:usiz
 fn run_bakery(cxl_mem: *mut Cacheline,mem: *mut Cacheline,myid : u16, n:usize, nhosts:usize) {
     
     let l = BakeryLock::init(cxl_mem);
-    let mut steps = vec![0; n / nhosts];
+    let stepcnt: usize;
+    if myid==0 { 
+        stepcnt=n-(nhosts-1)*(n/nhosts); 
+    } else {
+        stepcnt=n/nhosts;
+    }
+    let mut steps = vec![0; stepcnt];
 
     // Bench
+    barrier_wait_all();
     let ts = now_nsec();
-    for i in 0..n / nhosts {
+    for i in 0..stepcnt {
         l.lock();
 
         steps[i] = cxl_read_cacheline(mem).d[0];
@@ -150,9 +171,6 @@ fn main() {
     let (dev, size) = open_test_cxl_dev();
     let myid=init_n_host_ids(dev,num_hosts,Some(5000))-1;
     let nhosts=get_machine_cnt() as usize;
-    if myid > 1 {
-        thread::sleep(time::Duration::from_millis(50)); // "force" 0 to be first
-    }
     let persist : PersistantDataStructs;
     //if force_reset {
     if myid==0 {
@@ -160,6 +178,7 @@ fn main() {
     }
     else
     {
+        thread::sleep(time::Duration::from_millis(100)); // "force" 0 to be first
         persist = PersistantDataStructs::from_cl(dev);
     }
 
@@ -172,9 +191,16 @@ fn main() {
     let cxl_mem = unsafe {dev.add((1<<30)/64)}; //1GB offset
     let mem = unsafe {cxl_mem.add(4096/64)}; // 4KB offset
 
+    if myid == 0 {
+        cxl_write!((mem, 0)); //locktests expect mem to start with 0
+        barrier_wait_all();
+    }
+    else
+    {
+        barrier_wait_all();
+    }
 
     
-    barrier_wait_all();
     println!("lock init done");
     match locktype {
         0 => run_peterson(cxl_mem,mem,myid,n,nhosts),

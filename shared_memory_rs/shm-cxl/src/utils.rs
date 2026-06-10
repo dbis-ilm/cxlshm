@@ -72,9 +72,9 @@ pub fn get_host_signature() -> [u64; 8] {
     if sig[0] == 0 {
         sig[0] = (sig[0] ^ sig[3]) | 1; // "make random but not 0"
     }
-    for i in 0..sig.len() {
-        print!("sig[{i}] = {}", sig[i]);
-    }
+    //for i in 0..sig.len() {
+    //    println!("sig[{i}] = {}", sig[i]);
+    //}
 
     sig
 }
@@ -206,51 +206,8 @@ pub fn now_sec() -> u64 {
 }
 
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
-pub fn two_host_sync_barrier(base_addr: *mut Cacheline) -> usize {
-    let mut who_am_i: usize = 0;
-    let mut s = now_nsec(); // used as random starting point
-    s += who_am_i as u128 * 1000;
-    if s == 0 {
-        s = 1; // don't use 0
-    }
-    print!("Waiting for sync... (Token {s})\n");
-
-    // We need three cachelines
-    let mem_cl0 = base_addr;
-    let mem_cl1 = unsafe { base_addr.offset(1) };
-    let mem_cl2 = unsafe { base_addr.offset(2) };
-
-    cxl_write!((mem_cl1, 0), (mem_cl2, 0), (mem_cl0, s as u64));
-
-    let mut t = cxl_read_cacheline(mem_cl0).d[0];
-    // Wait until "other" changes the value
-    while t == s as u64 {
-        t = cxl_read_cacheline(mem_cl0).d[0];
-    }
-
-    // Now we know who "we" are
-    if t != 0 {
-        // write 0 to release the "other"
-        cxl_write!((mem_cl0, 0));
-        who_am_i = 0;
-    } else {
-        who_am_i = 1;
-    }
-    print!("Synced: i am > {who_am_i} < (t = {t})\n");
-
-    // Set "our" cacheline to 1
-    if who_am_i == 1 {
-        cxl_write!((mem_cl1, 1));
-    } else {
-        cxl_write!((mem_cl2, 1));
-    }
-
-    // Wait until "other" is also 1
-    while cxl_read_cacheline(mem_cl1).d[0] & cxl_read_cacheline(mem_cl2).d[0] != 1 {}
-
-    print!("Sync complete\n");
-
-    return who_am_i;
+pub fn two_host_sync_barrier(base_addr: *mut Cacheline) -> u16 {
+    return init_n_host_ids(base_addr, 2, None);
 }
 
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
@@ -269,9 +226,9 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     let mut myid = Cacheline {
         d: get_host_signature(),
     };
-    Cacheline::print_hex(&mut myid);
+    //Cacheline::print_hex(&mut myid);
     let d = myid.d[0];
-    println!("id[0]: {d}");
+    //println!("id[0]: {d}");
 
     // We need three cachelines
     let mut field = [0usize as *mut Cacheline; MAX_HOSTS];
@@ -295,14 +252,14 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
         * 1000
         * 1000;
 
-    println!("ns to stabilize {time_to_stabilize_ns}");
+    //println!("ns to stabilize {time_to_stabilize_ns}");
 
     let mut sync_end = now_nsec() + time_to_stabilize_ns;
 
     let mut myhostid = 0u16;
     let mut hostcnt: u32;
 
-    println!("Start the sorting");
+    println!("Searching nodes");
 
     loop {
         cxl_write_cl(field[(myhostid as usize) % field.len()], &myid);
@@ -315,8 +272,8 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
             }
         }
         let t = cxl_read_cacheline(field[(myhostid as usize) % field.len()]);
-        if t.d[0] == 0 {
-            println!("A new member joined: Next round new luck ...");
+        if t.d[0] == 0 { //someone overwrote what i had written
+            println!("New node detected");
             sync_end = now_nsec() + time_to_stabilize_ns;
             continue;
         }
@@ -326,11 +283,11 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
             if t.d[0] < myid.d[0]
             // sort based on first byte
             {
-                println!("Got evicted");
+                //println!("Evicted");
                 myhostid = myhostid.wrapping_add(1);
                 assert!((myhostid as usize) < field.len())
             } else {
-                println!("Prevailed"); // it can happen that both with same d[0] stay const. better would be to sort all d0 to d7 (TODO)
+                //println!("Prevailed"); // it can happen that both with same d[0] stay const. better would be to sort all d0 to d7 (TODO)
             }
         } else if wait_num>0 && hostcnt==wait_num as u32 {
             break; // we got all we are waiting for
@@ -344,9 +301,9 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
         }
     }
 
-    println!("Sorting done. I suspect {hostcnt} nodes participating.");
+    println!("Done. {hostcnt} nodes found");
 
-    thread::sleep(time::Duration::from_millis(5 * (myhostid as u64)));
+    //thread::sleep(time::Duration::from_millis(5 * (myhostid as u64)));
 
     //sanity check
     cxl_write!((
@@ -384,10 +341,10 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
         while cxl_read_cacheline(start_syncdata).d[0] != 0xACE0FBA5Eu64 {} // wait
     }
 
-    println!("Sync complete I'm {myhostid} out of {hostcnt} nodes");
+    println!("Sync complete. I'm {myhostid} of {hostcnt} nodes");
     set_machine_cnt(hostcnt as u16);
     set_machine_id(myhostid+1);
-    println!("machine id set");
+    //println!("machine id set");
 
     return myhostid;
 }

@@ -166,31 +166,41 @@ impl BakeryLock {
             cxl_write_cl(r.number[i], &Cacheline::from_b0(0));
             cxl_write_cl(r.entering[i], &Cacheline::from_b0(0));
         }
-        cxl_write_cl(r.entering[r.myid as usize], &Cacheline::from_b0(0));
+        //cxl_write_cl(r.entering[r.myid as usize], &Cacheline::from_b0(0));
         r
     }
     /// Blocking call to get the lock.
     pub fn lock(&self) {
         cxl_write_cl(self.entering[self.myid as usize], &Cacheline::from_b0(1));
-        let mut m = 0u16;
+        let mut m = 0u64;
         for i in 0..MAX_HOSTS {
-            let n = cxl_read_cacheline(self.number[i]).d[0] as u16;
-            if m > n.into() {
+            let n = cxl_read_cacheline(self.number[i]).d[0];
+            if n>m {
                 m = n;
             }
         }
-        m += 1;
+        m=m+1;
         cxl_write_cl(
             self.number[self.myid as usize],
-            &Cacheline::from_b0(m.into()),
+            &Cacheline::from_b0((m).into()),
         );
+        //#[cfg(target_arch = "x86_64")]
+        //std::arch::asm!("sfence", options(nostack, preserves_flags));
+        //#[cfg(target_arch = "x86_64")]
+        //std::arch::asm!("mfence", options(nostack, preserves_flags));
+        //#[cfg(target_arch = "x86_64")]
+        //std::arch::asm!("lfence", options(nostack, preserves_flags));
+        //if m!=cxl_read_cacheline(self.number[self.myid as usize]).d[0] { //validate number
+        //    println!("My number: {m}");
+        //}
         cxl_write_cl(self.entering[self.myid as usize], &Cacheline::from_b0(0));
         for i in 0..MAX_HOSTS {
-            while cxl_read_cacheline(self.entering[i]).d[0] > 0 {}
-            while cxl_read_cacheline(self.number[i]).d[0] != 0
-                && (cxl_read_cacheline(self.number[i]).d[0] < m.into())
-                && (i < self.myid.into())
-            {}
+            while cxl_read_cacheline(self.entering[i]).d[0] !=0 {}
+            let mut num=cxl_read_cacheline(self.number[i]).d[0];
+            while (num != 0) && ( (num < m) || ((num==m) && (i<self.myid.into())) )
+            {
+                num=cxl_read_cacheline(self.number[i]).d[0];
+            }
         }
     }
 
