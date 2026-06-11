@@ -1,6 +1,6 @@
 use allocator_api2::alloc::Allocator;
 use llfree::TreesLock;
-use log::debug;
+use log::{debug, trace};
 
 use crate::{
     cxl_write,
@@ -43,6 +43,8 @@ pub struct CXLBitMapAlloc {
     //
     free_memory_start: *mut Cacheline,
 }
+
+//TODO maybe implement copy trait?
 
 impl CXLBitMapAlloc {
     ///
@@ -124,13 +126,10 @@ impl CXLBitMapAlloc {
         u64_bit_offset: usize,
         requested_blocks: usize,
     ) -> *mut Cacheline {
-        let global_start_bit_idx = (cl_idx * 512) + (u64_idx * 8) + u64_bit_offset;
-        debug!(
-            "reserve_blocks: glob_start_bit_idx:{global_start_bit_idx} cl_idx:{cl_idx}[u64_idx:{u64_idx}][bit_offset:{u64_bit_offset}] -> {requested_blocks}"
-        );
+        let global_start_bit_idx = (cl_idx * 512) + (u64_idx * 64) + u64_bit_offset;
         // Create Mask & combine with current cl then store that change
         let mask = CXLBitMapAlloc::create_alloc_mask(u64_bit_offset, requested_blocks);
-        debug!("reserve_blocks: mask => {mask:#b}");
+        trace!("reserve_blocks: mask => {mask:#b}");
         cl_v.d[u64_idx] = cl_v.d[u64_idx].bitor(mask);
         cxl_write_cl(cl, cl_v);
 
@@ -145,7 +144,13 @@ impl CXLBitMapAlloc {
 
         // Calc cachline offset and return addr of allocation
         let addr_byte_offset = global_start_bit_idx * self.block_size;
-        unsafe { self.free_memory_start.add(addr_byte_offset / 64) }
+        let res = unsafe { self.free_memory_start.add(addr_byte_offset / 64) };
+
+        trace!(
+            "reserve_blocks: glob_start_bit_idx:{global_start_bit_idx} cl_idx:{cl_idx}[u64_idx:{u64_idx}][bit_offset:{u64_bit_offset}] -> {res:p} {requested_blocks}"
+        );
+
+        res
     }
 
     /// Tries to Allocate at least `bytes` amount of consecutive memory.
@@ -163,7 +168,7 @@ impl CXLBitMapAlloc {
         let mut consecutive_bits = 0;
         let cacheline_idx = self.last_bit_map_cl_idx;
 
-        debug!(
+        trace!(
             "try_alloc(bytes:{bytes}) -> bit_map_start:{:p} requested_blocks:{requested_blocks}",
             self.bit_map_start
         );
@@ -172,19 +177,19 @@ impl CXLBitMapAlloc {
         for cl_idx in cacheline_idx..self.bit_map_cls {
             let cl_addr = unsafe { self.bit_map_start.add(cl_idx) };
             let mut cl_v = cxl_read_cacheline(cl_addr);
-            debug!("try_alloc cl[{cl_idx}]:{cl_addr:p} -> {cl_v:?}");
+            trace!("try_alloc cl[{cl_idx}]:{cl_addr:p} -> {cl_v:?}");
             for u64_idx in 0..8 {
                 let v = cl_v.d[u64_idx];
                 match v {
                     // All used
                     0xFFFFFFFFFFFFFFFF => {
-                        debug!("cl[{u64_idx}] == u64::MAX");
+                        trace!("cl[{u64_idx}] == u64::MAX");
                         consecutive_bits = 0;
                         continue;
                     }
                     // All bits are free
                     0 => {
-                        debug!("cl[{u64_idx}] == 0");
+                        trace!("cl[{u64_idx}] == 0");
                         consecutive_bits = consecutive_bits + 64;
                         if consecutive_bits >= requested_blocks {
                             let mem_addr = self.reserve_blocks(
@@ -205,7 +210,7 @@ impl CXLBitMapAlloc {
                     }
                     // Some
                     _ => {
-                        debug!("cl[{u64_idx}] -> is:{v:#b} could have space");
+                        trace!("cl[{u64_idx}] -> is:{v:#b} could have space");
                         if (v.count_zeros() as usize) >= requested_blocks {
                             let mask = CXLBitMapAlloc::create_alloc_mask(0, requested_blocks);
                             for i in 0..(64 - requested_blocks) {
@@ -227,7 +232,7 @@ impl CXLBitMapAlloc {
                                 }
                             }
                         }
-                        debug!("cl[{u64_idx}] failed to find enough consecutive bits ");
+                        trace!("cl[{u64_idx}] failed to find enough consecutive bits ");
                         consecutive_bits = 0;
                         continue;
                     }
@@ -253,7 +258,7 @@ impl CXLBitMapAlloc {
         let mask = CXLBitMapAlloc::create_alloc_mask(bitmap_cl_u64_startbit_idx, consecutive_bits);
         let mask_flipped = mask ^ u64::MAX;
 
-        debug!(
+        trace!(
             "free({ptr:p}) {offset} -> {cl_bitmap_idx}[{bitmap_cl_u64_idx}][{bitmap_cl_u64_startbit_idx}..{}] mask:{mask:#b} block_size:{}",
             bitmap_cl_u64_startbit_idx + consecutive_bits,
             self.block_size

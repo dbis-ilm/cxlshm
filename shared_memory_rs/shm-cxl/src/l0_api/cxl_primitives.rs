@@ -6,7 +6,7 @@
 /// Once a cacheline is loaded even when just the first byte was accessed the whole line should be present in the cache.
 /// So its safe to access any byte when any load has fetched only parts of the line.
 #[repr(C, align(64))]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Cacheline {
     pub d: [u64; 8],
 }
@@ -106,6 +106,7 @@ macro_rules! cxl_write {
 }
 
 /// Writes the given cacheline `cl` to `addr`
+#[inline]
 pub fn cxl_write_cl(addr: *mut Cacheline, cl: &Cacheline) {
     cxl_write!((addr => [
         (0, cl.d[0]), (1, cl.d[1]), (2, cl.d[2]), (3, cl.d[3]),
@@ -114,6 +115,7 @@ pub fn cxl_write_cl(addr: *mut Cacheline, cl: &Cacheline) {
 }
 
 /// Sets each u64 of the indicated Cacheline to v
+#[inline]
 pub fn cl_set(addr: *mut Cacheline, v: u64) {
     cxl_write!((addr => [
             (0, v),
@@ -128,6 +130,7 @@ pub fn cl_set(addr: *mut Cacheline, v: u64) {
 }
 
 /// Sets the whole Cacheline to zero
+#[inline]
 pub fn cl_set_zero(addr: *mut Cacheline) {
     cl_set(addr, 0)
 }

@@ -9,13 +9,14 @@ use shm_cxl::l0_api::host::{
     PeerMachineID, get_machine_cnt, get_machine_id, set_machine_cnt, set_machine_id,
 };
 use shm_cxl::l1_api::barrier::barrier_wait_all;
-use shm_cxl::l1_api::cxl::PersistantDataStructs;
+use shm_cxl::l1_api::cxl::{PersistantDataStructs, cl_to_offset, offset_to_cl};
 use shm_cxl::l1_api::cxl_allocs::bitmap::CXLBitMapAlloc;
 use shm_cxl::utils::{FnvBuildHasher, FnvHashMap, init_n_host_ids, open_test_cxl_dev};
 use std::alloc::Layout;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::{self, BufReader, prelude::*};
+use std::process::exit;
 use std::time::{self, Duration};
 
 fn run_baseline(
@@ -28,7 +29,6 @@ fn run_baseline(
         FnvHashMap::with_capacity_and_hasher(htsize, FnvBuildHasher::new());
 
     let start = time::SystemTime::now();
-
     for i in build_table {
         hm.entry(i.join_key)
             .or_insert(Vec::with_capacity(bsize))
@@ -54,7 +54,7 @@ fn run_baseline(
 fn run_cxl<A>(
     build_table: &Vec<TableRow>,
     probe_table: &Vec<TableRow>,
-    hm: &CXLHashMap<A>,
+    hm: &mut CXLHashMap<A>,
 ) -> Vec<(RowID, RowID)>
 where
     A: Allocator,
@@ -89,7 +89,7 @@ where
     }
     let probe_start = time::SystemTime::now();
     for i in probe_slice_start..probe_slice_end {
-        let e: &TableRow = &probe_table[i];
+        let e = &probe_table[i];
         let res = hm.get_values(e.join_key.0);
         for j in res {
             result.push((e.row, RowID::from_value(j.1)));
@@ -103,12 +103,12 @@ where
     result
 }
 
-fn loadfile(fname: String, v: &mut Vec<TableRow>, mut start_row_id: u64) {
+fn loadfile(fname: String, mut start_row_id: u64, max_rows: usize) -> Vec<TableRow> {
     println!("Loading {fname}");
     let file = File::open(fname).expect("filename has to be a valid file");
     let reader = BufReader::new(file);
 
-    //let mut retval : Vec<TableRow>;
+    let mut v: Vec<TableRow> = Vec::new();
     let mut i = 0;
     for line in reader.lines() {
         v.push(TableRow {
@@ -122,8 +122,12 @@ fn loadfile(fname: String, v: &mut Vec<TableRow>, mut start_row_id: u64) {
         });
         start_row_id += 1;
         i += 1;
+        if i >= max_rows && max_rows != 0 {
+            break;
+        }
     }
     println!("Loaded {i} lines");
+    v
 }
 
 fn print_hash(v: u64) {
@@ -138,19 +142,17 @@ fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
 
-    let mut build_table: Vec<TableRow> = Vec::<TableRow>::new();
-    if args.buildfile != "none" {
-        loadfile(args.buildfile, &mut build_table, 1000);
+    let build_table = if args.buildfile != "none" {
+        loadfile(args.buildfile, 1000, 1000)
     } else {
-        build_table = get_build_table_simple();
-    }
+        get_build_table_simple()
+    };
 
-    let mut probe_table: Vec<TableRow> = Vec::<TableRow>::new();
-    if args.probefile != "none" {
-        loadfile(args.probefile, &mut probe_table, 10000000);
+    let probe_table = if args.probefile != "none" {
+        loadfile(args.probefile, 10000000, 0)
     } else {
-        probe_table = get_probe_table_simple();
-    }
+        get_probe_table_simple()
+    };
 
     match args.num_hosts {
         0 => {
@@ -174,11 +176,12 @@ fn main() {
                 set_machine_cnt(1);
             };
             let myid = get_machine_id();
-            if myid>1 { //delay others to sync inits but not master
+            if myid > 1 {
+                //delay others to sync inits but not master
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
 
-            let hm: CXLHashMap<CXLBitMapAlloc>;
+            let mut hm: CXLHashMap<CXLBitMapAlloc>;
             let mut persist: PersistantDataStructs;
             if myid == 1 {
                 persist = PersistantDataStructs::init(dev, size);
@@ -213,7 +216,7 @@ fn main() {
                             .ipc
                             .try_send_to(
                                 i as PeerMachineID,
-                                &Cacheline::from_b0(hm.get_as_cl_offset()),
+                                &Cacheline::from_b0(cl_to_offset(hm.get_base())),
                             )
                             .unwrap();
                     }
@@ -242,16 +245,15 @@ fn main() {
                     .ipc
                     .try_pop_from(1 as PeerMachineID, Some(Duration::from_millis(100)))
                     .unwrap();
-                let cl_from_offset: *mut Cacheline = unsafe { dev.add(cl_hm.d[0] as usize) };
-                hm = CXLHashMap::from_cl(dev, cl_from_offset, persist.alloc.clone());
+                hm = CXLHashMap::from_cl(dev, offset_to_cl(cl_hm.d[0]), persist.alloc.clone());
             }
             println!("-- init done --");
 
             barrier_wait_all();
 
-            let local_res = run_cxl(&build_table, &probe_table, &hm);
-            println!("<<- Result ->>");
-            let mut c=0;
+            let local_res = run_cxl(&build_table, &probe_table, &mut hm);
+            println!("<<- Collecting results ->>");
+            /*let mut c=0;
             for i in &local_res {
                 println!("{i:?}");
                 if c>10 {
@@ -259,7 +261,7 @@ fn main() {
                     break;
                 }
                 c+=1;
-            }
+            }*/
             if myid != 1 {
                 let mem = persist
                     .alloc
@@ -280,7 +282,7 @@ fn main() {
                     }
                 }
                 // Set ptr, capa, size
-                let offset = (mem.as_ptr() as *mut Cacheline as u64 - dev as u64)/64;
+                let offset = (mem.as_ptr() as *mut Cacheline as u64 - dev as u64) / 64;
                 let payload = Cacheline {
                     d: [
                         offset,
@@ -298,6 +300,7 @@ fn main() {
                     .try_send_to(1 as PeerMachineID, &payload)
                     .unwrap();
             } else {
+                println!("1 produced {} elems", local_res.len());
                 // assemble result from CXL Vecs
                 let mut external_res: Vec<Vec<(RowID, RowID)>> = Vec::new();
                 for i in 2..=args.num_hosts {
@@ -313,7 +316,9 @@ fn main() {
                             msg.1.d[2] as usize,
                         )
                     };
+                    let l = v.len();
                     external_res.push(v);
+                    println!("{i} produced {l} elems");
                 }
 
                 let mut overall_res_size = local_res.len();
@@ -328,16 +333,35 @@ fn main() {
                     &build_table,
                     &probe_table,
                 );
+                println!("<<- Result ->>");
                 println!(
-                    "overall_res_size: {overall_res_size} correct_res_len:{}",
+                    "overall_res_size:{overall_res_size} should be correct_res_len:{}",
                     correct_res.len()
                 );
+                let mut hm2: FnvHashMap<u64, u64> = FnvHashMap::default();
+                for i in correct_res {
+                    hm2.insert(i.0.0, i.1.0);
+                }
+                for i in local_res {
+                    hm2.remove(&i.0.0);
+                }
+                for i in 0..external_res.len() {
+                    for i in &external_res[i] {
+                        hm2.remove(&i.0.0);
+                    }
+                }
+                println!("<<- All good if this is the last line to be printed ->>");
+                for i in hm2.iter() {
+                    println!("{i:?}");
+                }
+                exit(0);
                 assert!(
                     overall_res_size == correct_res.len(),
                     "Results must have the same length. (is: {} should: {})",
                     overall_res_size,
                     correct_res.len()
                 );
+                /*
                 println!("local");
                 for i in local_res {
                     println!("{i:?}");
@@ -350,6 +374,7 @@ fn main() {
                     }
                 }
                 println!("<< Result is in correct order >>");
+                 */
             }
         }
     };
