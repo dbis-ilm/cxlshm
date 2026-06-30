@@ -1,3 +1,0 @@
-# DataFusion
-
-Oder lieber Ballista?

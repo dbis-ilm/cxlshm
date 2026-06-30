@@ -1,24 +1,13 @@
 ## Overview
 
-# shared_memory
+This projects provides Primitves and higher level Operations to interact with CXL 2.0 shared memory.
 
-This folder contains the implementation of the shared memory library
+### Requirements
 
-# scheduler_rs
+We assume that `/dev/dax0.0` points to a CXL 2.0 shared memory device.
 
-This folder contains a Dispatcher implementation that places the user input as a job on the job Board.
+### Subfolders
 
-# Generel Setup
+C implementaiton in the `shared_memory` folder
 
-# Layer 1
-
-Shared Memory Allcoator
-
-# Layer 2
-
-JobBoard
-completion/submission Queue
-
-# Layer 3
-
-Application that integrates this system for disaggreated memory for job exection.
+Rust implementation in the `shared_memory_rs` folder
