@@ -1,9 +1,9 @@
-use crate::cxl_write;
+use crate::cxl::{CXLSharedState, cl_to_offset, offset_to_cl};
+use crate::cxl_write_sync;
 use crate::l0_api::cxl_mutex::TournamentPetersonLock;
 use crate::l0_api::cxl_primitives::{
-    CXLSharedState, Cacheline, cl_set_zero, cxl_read_cacheline, cxl_write_cl,
+    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync,
 };
-use crate::l1_api::cxl::{cl_to_offset, offset_to_cl};
 use allocator_api2::alloc::Allocator;
 use llfree::TreesLock;
 use log::trace;
@@ -87,7 +87,7 @@ where
         );
 
         // Metadata
-        cxl_write!( (base => [(0, HM_VALID_MARKER),(1, buckets), (2, bucket_default_capacity)]) );
+        cxl_write_sync!( (base => [(0, HM_VALID_MARKER),(1, buckets), (2, bucket_default_capacity)]) );
         let cl_bucket_offsets = unsafe { base.add(1) };
 
         // Determine required cachelines for amount of buckets
@@ -95,7 +95,7 @@ where
         // Reset each cacheline
         for i in 0..required_cls_for_buckets {
             let bucket_cl = unsafe { cl_bucket_offsets.add(i) };
-            cl_set_zero(bucket_cl);
+            cl_set_zero_sync(bucket_cl);
         }
 
         // Init all the locks
@@ -108,9 +108,7 @@ where
             next_cl = unsafe { next_cl.add(lock_size) };
         }
 
-        trace!(
-            "try_new({offset_base:p}) -> {base:p} {cl_bucket_offsets:p} {cl_bucket_locks:p}"
-        );
+        trace!("try_new({offset_base:p}) -> {base:p} {cl_bucket_offsets:p} {cl_bucket_locks:p}");
 
         let mut v = Vec::with_capacity(buckets);
         for _ in 0..buckets {
@@ -130,7 +128,7 @@ where
     }
 
     pub fn from_cl(offset_base: *mut Cacheline, addr: *mut Cacheline, alloc: Arc<A>) -> Self {
-        let cl = cxl_read_cacheline(addr);
+        let cl = cxl_read_cacheline_sync(addr);
         if cl.d[0] != HM_VALID_MARKER {
             panic!("CXLHashMap::from_cl encountered invalid header");
         }
@@ -187,7 +185,7 @@ where
     pub fn get_bucket_offset(&self, bucket_idx: usize) -> u64 {
         let cl_idx = bucket_idx / OFFSETS_PER_CL;
         let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
-        let cl = cxl_read_cacheline(bucket_cl);
+        let cl = cxl_read_cacheline_sync(bucket_cl);
         let u64_idx = bucket_idx % OFFSETS_PER_CL;
 
         let offset = cl.d[u64_idx];
@@ -202,11 +200,11 @@ where
     pub fn set_bucket_offset(&self, bucket_idx: usize, offset: u64) {
         let cl_idx = bucket_idx / OFFSETS_PER_CL;
         let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
-        let mut cl = cxl_read_cacheline(bucket_cl);
+        let mut cl = cxl_read_cacheline_sync(bucket_cl);
         let u64_idx = bucket_idx % OFFSETS_PER_CL;
 
         cl.d[u64_idx] = offset;
-        cxl_write_cl(bucket_cl, &cl);
+        cxl_write_cl_sync(bucket_cl, &cl);
         trace!(
             "set_bucket_offset(bucket_idx:{bucket_idx} offset:{offset}) -> start:{:p} bucket_cl_offset:{:} u64_idx:{u64_idx} {cl:?}",
             self.cl_bucket_offsets,
@@ -352,7 +350,7 @@ where
             .unwrap();
         let alloc_base = mem.as_ptr() as *mut Cacheline;
         let alloc_size = mem.len();
-        cxl_write!((alloc_base => [(0,HMB_VALID_MARKER),(1, alloc_size), (BUCKET_COUNTER_IDX, 0)]));
+        cxl_write_sync!((alloc_base => [(0,HMB_VALID_MARKER),(1, alloc_size), (BUCKET_COUNTER_IDX, 0)]));
         CXLHashMapBucket {
             alloc_base,
             alloc_size_bytes: alloc_size as u64,
@@ -362,7 +360,7 @@ where
     }
 
     pub fn from_cl(addr: *mut Cacheline, alloc: Arc<A>) -> Self {
-        let meta = cxl_read_cacheline(addr);
+        let meta = cxl_read_cacheline_sync(addr);
         if meta.d[0] != HMB_VALID_MARKER {
             panic!("CXLHashMapBucket encountered invalid haeder");
         }
@@ -378,11 +376,11 @@ where
 
     pub fn insert(&self, key: u64, value: u64) {
         let free_space_cl = unsafe { self.get_data_start().add((self.elem_counter / 4) as usize) };
-        let mut cl = cxl_read_cacheline(free_space_cl);
+        let mut cl = cxl_read_cacheline_sync(free_space_cl);
         let kv_pair = (self.elem_counter % 4) as usize * 2;
         cl.d[kv_pair] = key;
         cl.d[kv_pair + 1] = value;
-        cxl_write_cl(free_space_cl, &cl);
+        cxl_write_cl_sync(free_space_cl, &cl);
 
         trace!(
             "bucket::insert(k:{key} v:{value}) -> elem_counter:{} free_space_cl:{free_space_cl:p}:{cl:?}",
@@ -390,7 +388,7 @@ where
         );
 
         // Update shared state
-        cxl_write!((self.alloc_base, BUCKET_COUNTER_IDX, self.elem_counter + 1));
+        cxl_write_sync!((self.alloc_base, BUCKET_COUNTER_IDX, self.elem_counter + 1));
     }
 
     pub fn get_values(&self, key: u64) -> Vec<(u64, u64)> {
@@ -438,7 +436,7 @@ mod tests {
     use super::*;
 
     use crate::{
-        l0_api::host::{MAX_HOSTS, set_machine_id},
+        host::{MAX_HOSTS, set_machine_id},
         l1_api::{cxl_allocs::bitmap::CXLBitMapAlloc, mm_alloc_cxl::CXL_ALLOC_MIN_SIZE},
         utils::open_test_cxl_dev,
     };

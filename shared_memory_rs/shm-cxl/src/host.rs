@@ -1,12 +1,11 @@
 use std::cell::OnceCell;
-use std::fs;
 use gethostname::gethostname;
 use std::sync::OnceLock;
 
 thread_local! {
     /// A cell that contains the computed ID
     static CELL_ID: OnceCell<u16> =  OnceCell::new();
-    /// A cell that contains the number of connected nodes    
+    /// A cell that contains the number of connected nodes
     static CELL_CNT: OnceCell<u16> =  OnceCell::new();
 }
 
@@ -16,7 +15,7 @@ static CELL_HOSTNAME: OnceLock<String> = OnceLock::new();
 
 pub fn get_hostname() -> String {
     let hn = CELL_HOSTNAME.get_or_init(|| {
-        let hn = gethostname();//.expect("A hostname is required").to_string();
+        let hn = gethostname();
         hn.to_str().unwrap().trim().to_owned()
     });
 
@@ -29,7 +28,7 @@ pub fn set_hostname_override(hn: String) {
 }
 
 
-pub fn get_machine_cnt() -> u16 
+pub fn get_machine_cnt() -> u16
 {
     let mut r = 0;
     CELL_CNT.with(|cell| {
@@ -125,5 +124,17 @@ impl PeerID {
     }
     pub fn neq(&self, other: &PeerID) -> bool {
         !self.eq(other)
+    }
+}
+
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn base() {
+        //TODO
+        // Two threads set their ids and check that they dont match!
     }
 }

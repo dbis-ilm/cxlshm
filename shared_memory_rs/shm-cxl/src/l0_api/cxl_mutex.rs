@@ -1,8 +1,8 @@
-use crate::cxl_write;
-use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline, cxl_read_cacheline};
-use crate::l0_api::cxl_primitives::{cl_set_zero, cxl_write_cl};
-use crate::l0_api::host::{MAX_HOSTS, PeerID, get_machine_id};
-use crate::l1_api::cxl::cl_to_offset;
+use crate::cxl::{CXLSharedState, cl_to_offset};
+use crate::cxl_write_sync;
+use crate::host::{MAX_HOSTS, PeerID, get_machine_id};
+use crate::l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline_sync};
+use crate::l0_api::cxl_primitives::{cl_set_zero_sync, cxl_write_cl_sync};
 use llfree::TreesLock;
 use log::trace;
 use std::panic;
@@ -55,27 +55,27 @@ impl CXLMutex for DekkersLock {
             wants_to_enter: [unsafe { base_ptr.offset(1) }, unsafe { base_ptr.offset(2) }],
         };
 
-        cxl_write!((l.wants_to_enter[l.id], 0), (l.turn, 0));
+        cxl_write_sync!((l.wants_to_enter[l.id], 0), (l.turn, 0));
 
         Ok(l)
     }
     fn lock(&self) {
         let other_id: u64 = self.id as u64 ^ 1;
 
-        cxl_write!((self.wants_to_enter[self.id], 1));
+        cxl_write_sync!((self.wants_to_enter[self.id], 1));
 
-        while cxl_read_cacheline(self.wants_to_enter[other_id as usize]).d[0] != 0 {
-            if cxl_read_cacheline(self.turn).d[0] == other_id {
-                cxl_write!((self.wants_to_enter[self.id], 0));
+        while cxl_read_cacheline_sync(self.wants_to_enter[other_id as usize]).d[0] != 0 {
+            if cxl_read_cacheline_sync(self.turn).d[0] == other_id {
+                cxl_write_sync!((self.wants_to_enter[self.id], 0));
 
-                while cxl_read_cacheline(self.turn).d[0] == other_id {}
+                while cxl_read_cacheline_sync(self.turn).d[0] == other_id {}
 
-                cxl_write!((self.wants_to_enter[self.id], 1));
+                cxl_write_sync!((self.wants_to_enter[self.id], 1));
             }
         }
     }
     fn unlock(&self) {
-        cxl_write!(
+        cxl_write_sync!(
             (self.wants_to_enter[self.id], 0),
             (self.turn, self.id as u64 ^ 1)
         );
@@ -105,7 +105,7 @@ impl CXLMutex for PetersonLock {
             flags: [unsafe { base_ptr.offset(1) }, unsafe { base_ptr.offset(2) }],
         };
 
-        cxl_write![(l.flags[l.id], 0), (l.turn, 0)];
+        cxl_write_sync![(l.flags[l.id], 0), (l.turn, 0)];
 
         Ok(l)
     }
@@ -113,15 +113,15 @@ impl CXLMutex for PetersonLock {
         trace!(">> lock({:?})", self.id);
         let other_id: u64 = self.id as u64 ^ 1;
 
-        cxl_write!((self.flags[self.id], 1), (self.turn, other_id));
+        cxl_write_sync!((self.flags[self.id], 1), (self.turn, other_id));
 
-        while cxl_read_cacheline(self.flags[other_id as usize]).d[0] == 1
-            && cxl_read_cacheline(self.turn).d[0] == other_id
+        while cxl_read_cacheline_sync(self.flags[other_id as usize]).d[0] == 1
+            && cxl_read_cacheline_sync(self.turn).d[0] == other_id
         {}
     }
     fn unlock(&self) {
         trace!(">> unlock({:?})", self.id);
-        cxl_write!((self.flags[self.id], 0));
+        cxl_write_sync!((self.flags[self.id], 0));
     }
 }
 
@@ -163,24 +163,24 @@ impl BakeryLock {
         for i in 0..MAX_HOSTS {
             r.entering[i] = unsafe { base_ptr.add(i) };
             r.number[i] = unsafe { base_ptr.add(i + MAX_HOSTS) };
-            cxl_write_cl(r.number[i], &Cacheline::from_b0(0));
-            cxl_write_cl(r.entering[i], &Cacheline::from_b0(0));
+            cxl_write_cl_sync(r.number[i], &Cacheline::from_b0(0));
+            cxl_write_cl_sync(r.entering[i], &Cacheline::from_b0(0));
         }
         //cxl_write_cl(r.entering[r.myid as usize], &Cacheline::from_b0(0));
         r
     }
     /// Blocking call to get the lock.
     pub fn lock(&self) {
-        cxl_write_cl(self.entering[self.myid as usize], &Cacheline::from_b0(1));
+        cxl_write_cl_sync(self.entering[self.myid as usize], &Cacheline::from_b0(1));
         let mut m = 0u64;
         for i in 0..MAX_HOSTS {
-            let n = cxl_read_cacheline(self.number[i]).d[0];
-            if n>m {
+            let n = cxl_read_cacheline_sync(self.number[i]).d[0];
+            if n > m {
                 m = n;
             }
         }
-        m=m+1;
-        cxl_write_cl(
+        m = m + 1;
+        cxl_write_cl_sync(
             self.number[self.myid as usize],
             &Cacheline::from_b0((m).into()),
         );
@@ -193,20 +193,19 @@ impl BakeryLock {
         //if m!=cxl_read_cacheline(self.number[self.myid as usize]).d[0] { //validate number
         //    println!("My number: {m}");
         //}
-        cxl_write_cl(self.entering[self.myid as usize], &Cacheline::from_b0(0));
+        cxl_write_cl_sync(self.entering[self.myid as usize], &Cacheline::from_b0(0));
         for i in 0..MAX_HOSTS {
-            while cxl_read_cacheline(self.entering[i]).d[0] !=0 {}
-            let mut num=cxl_read_cacheline(self.number[i]).d[0];
-            while (num != 0) && ( (num < m) || ((num==m) && (i<self.myid.into())) )
-            {
-                num=cxl_read_cacheline(self.number[i]).d[0];
+            while cxl_read_cacheline_sync(self.entering[i]).d[0] != 0 {}
+            let mut num = cxl_read_cacheline_sync(self.number[i]).d[0];
+            while (num != 0) && ((num < m) || ((num == m) && (i < self.myid.into()))) {
+                num = cxl_read_cacheline_sync(self.number[i]).d[0];
             }
         }
     }
 
     /// Unlock the lock.
     pub fn unlock(&self) {
-        cxl_write_cl(self.number[self.myid as usize], &Cacheline::from_b0(0));
+        cxl_write_cl_sync(self.number[self.myid as usize], &Cacheline::from_b0(0));
     }
 }
 
@@ -219,11 +218,11 @@ mod test_two_hosts {
     use std::thread;
 
     use crate::{
-        cxl_write,
+        host,
+        cxl_write_sync,
         l0_api::{
             cxl_mutex::{CXLMutex, PetersonLock},
-            cxl_primitives::{Cacheline, cl_set, cxl_read_cacheline},
-            host,
+            cxl_primitives::{Cacheline, cl_set_sync, cxl_read_cacheline_sync},
         },
         utils::open_test_cxl_dev,
     };
@@ -233,11 +232,11 @@ mod test_two_hosts {
         let (mem, _) = open_test_cxl_dev();
 
         // Set the lock cachelines to something wrong
-        cl_set(mem, 0x10101);
-        cl_set(unsafe { mem.add(1) }, 0x10101);
-        cl_set(unsafe { mem.add(2) }, 0x10101);
+        cl_set_sync(mem, 0x10101);
+        cl_set_sync(unsafe { mem.add(1) }, 0x10101);
+        cl_set_sync(unsafe { mem.add(2) }, 0x10101);
         let counter = unsafe { mem.add(4) };
-        cxl_write!((counter, 0));
+        cxl_write_sync!((counter, 0));
 
         host::set_machine_id(1);
 
@@ -246,14 +245,14 @@ mod test_two_hosts {
         lock.print_state();
 
         lock.lock();
-        cxl_write!((counter, cxl_read_cacheline(counter).d[0] + 1));
+        cxl_write_sync!((counter, cxl_read_cacheline_sync(counter).d[0] + 1));
         lock.unlock();
 
         lock.print_state();
         Cacheline::print_hex(counter);
 
         lock.lock();
-        cxl_write!((counter, cxl_read_cacheline(counter).d[0] + 1));
+        cxl_write_sync!((counter, cxl_read_cacheline_sync(counter).d[0] + 1));
         lock.unlock();
 
         lock.print_state();
@@ -274,27 +273,27 @@ mod test_two_hosts {
             let lock_b = PetersonLock::init(mem_ptr).unwrap();
 
             lock_b.lock();
-            cxl_write!((counter_ptr, cxl_read_cacheline(counter_ptr).d[0] + 1));
+            cxl_write_sync!((counter_ptr, cxl_read_cacheline_sync(counter_ptr).d[0] + 1));
             lock_b.unlock();
 
-            while cxl_read_cacheline(barrier_b).d[0] == 3 {}
+            while cxl_read_cacheline_sync(barrier_b).d[0] == 3 {}
 
             println!("<<+B+>>");
         });
 
         // Await the barrier
-        while cxl_read_cacheline(counter).d[0] == 2 {}
+        while cxl_read_cacheline_sync(counter).d[0] == 2 {}
 
         // We act as host A
         lock.lock();
-        cxl_write!((counter, cxl_read_cacheline(counter).d[0] + 1));
+        cxl_write_sync!((counter, cxl_read_cacheline_sync(counter).d[0] + 1));
         lock.unlock();
 
         println!("<<+A+>>");
         h.join().unwrap();
 
         Cacheline::print_hex(counter);
-        assert!(cxl_read_cacheline(counter).d[0] == 4);
+        assert!(cxl_read_cacheline_sync(counter).d[0] == 4);
     }
 }
 
@@ -359,16 +358,16 @@ impl PetersonLightLock {
     }
 
     fn is_my_flag(&self) -> bool {
-        let cl = cxl_read_cacheline(PetersonLightLock::my_flag(&self));
+        let cl = cxl_read_cacheline_sync(PetersonLightLock::my_flag(&self));
         let i = PeerID::from_bytes([cl.d[6], cl.d[7]]);
         i.eq(&PeerID::whoami())
     }
 
     /// Sets the shared state to 0
     fn clear(&self) {
-        cl_set_zero(self.turn());
-        cl_set_zero(self.flag_0());
-        cl_set_zero(self.flag_1());
+        cl_set_zero_sync(self.turn());
+        cl_set_zero_sync(self.flag_0());
+        cl_set_zero_sync(self.flag_1());
     }
 
     /// Sets the PeerID of the given Flag. Used to determine correctness when unlocking the lock again.
@@ -378,7 +377,7 @@ impl PetersonLightLock {
             _ => self.flag_1(),
         };
         let b = id.to_bytes();
-        cxl_write!((f, 6, b[0]), (f, 7, b[1]));
+        cxl_write_sync!((f, 6, b[0]), (f, 7, b[1]));
     }
 
     pub fn print_state(&self) {
@@ -417,7 +416,7 @@ impl CXLMutex for PetersonLightLock {
             self.my_idx()
         );
 
-        let state = cxl_read_cacheline(self.my_flag());
+        let state = cxl_read_cacheline_sync(self.my_flag());
         if state.d[0] == LOCKED {
             panic!("lock already locked?");
         }
@@ -427,11 +426,11 @@ impl CXLMutex for PetersonLightLock {
 
         let other_id: u64 = self.my_idx() as u64 ^ 1;
 
-        cxl_write!((self.my_flag(), 1), (self.turn(), other_id));
+        cxl_write_sync!((self.my_flag(), 1), (self.turn(), other_id));
 
         let mut counter = 0;
-        while cxl_read_cacheline(self.other_flag()).d[0] == LOCKED
-            && cxl_read_cacheline(self.turn()).d[0] == other_id
+        while cxl_read_cacheline_sync(self.other_flag()).d[0] == LOCKED
+            && cxl_read_cacheline_sync(self.turn()).d[0] == other_id
         {
             counter += 1;
         }
@@ -456,7 +455,7 @@ impl CXLMutex for PetersonLightLock {
             panic!("unlock on flag with wrong PeerID");
         }
 
-        cxl_write!((self.my_flag()=>[(0, UNLOCKED),(6,0),(7,0)]));
+        cxl_write_sync!((self.my_flag()=>[(0, UNLOCKED),(6,0),(7,0)]));
     }
 }
 
@@ -513,7 +512,7 @@ impl TournamentPetersonLock {
     }
 
     pub fn from_cl(cl: *mut Cacheline) -> Self {
-        let state = cxl_read_cacheline(cl);
+        let state = cxl_read_cacheline_sync(cl);
         if state.d[0] != VALID_HEADER_MARKER {
             panic!("TournamentPetersonLock::from_cl Invalid header info");
         }
@@ -533,7 +532,7 @@ impl TournamentPetersonLock {
         };
         trace!("[{:}] init(hosts: {hosts})", cl_to_offset(base));
         t.init_locks(1, hosts / 2, hosts / 2);
-        cxl_write!((base, 0, VALID_HEADER_MARKER), (base, 1, hosts)); // Mark header as correctly initialized
+        cxl_write_sync!((base, 0, VALID_HEADER_MARKER), (base, 1, hosts)); // Mark header as correctly initialized
         t
     }
 
@@ -630,10 +629,10 @@ unsafe impl Sync for TournamentPetersonLock {}
 mod test_nhost {
     use crate::l0_api::cxl_mutex::TournamentPetersonLock;
     use crate::{
-        cxl_write,
+        cxl_write_sync,
+        host,
         l0_api::{
-            cxl_primitives::{Cacheline, cl_set, cxl_read_cacheline},
-            host,
+            cxl_primitives::{Cacheline, cl_set_sync, cxl_read_cacheline_sync},
         },
         utils::open_test_cxl_dev,
     };
@@ -645,20 +644,20 @@ mod test_nhost {
         let (mem, _) = open_test_cxl_dev();
 
         let barrier = mem as usize;
-        cxl_write!((barrier as *mut Cacheline, 0));
+        cxl_write_sync!((barrier as *mut Cacheline, 0));
 
         let cl_locks_header = unsafe { mem.add(1) };
         let cl_locks_start = unsafe { mem.add(2) };
         // TODO only correct for hosts == 4
         for i in 0..10 {
-            cl_set(unsafe { cl_locks_start.add(3 * i) }, 0x10101);
-            cl_set(unsafe { cl_locks_start.add(3 * i + 1) }, 0x10101);
-            cl_set(unsafe { cl_locks_start.add(3 * i + 2) }, 0x10101);
+            cl_set_sync(unsafe { cl_locks_start.add(3 * i) }, 0x10101);
+            cl_set_sync(unsafe { cl_locks_start.add(3 * i + 1) }, 0x10101);
+            cl_set_sync(unsafe { cl_locks_start.add(3 * i + 2) }, 0x10101);
         }
 
         let lock_slots = 8;
         let tpl = TournamentPetersonLock::init(cl_locks_header, lock_slots);
-        assert!(cxl_read_cacheline(cl_locks_header).d[0] == lock_slots as u64);
+        assert!(cxl_read_cacheline_sync(cl_locks_header).d[0] == lock_slots as u64);
         println!("<<+-+>>");
 
         let mut threads = vec![];
@@ -669,8 +668,8 @@ mod test_nhost {
 
                 tpl.lock();
 
-                let v = cxl_read_cacheline(barrier as *mut Cacheline).d[0];
-                cxl_write!((barrier as *mut Cacheline, v + 1));
+                let v = cxl_read_cacheline_sync(barrier as *mut Cacheline).d[0];
+                cxl_write_sync!((barrier as *mut Cacheline, v + 1));
 
                 tpl.print_state();
 
@@ -678,8 +677,8 @@ mod test_nhost {
 
                 tpl.lock();
 
-                let v = cxl_read_cacheline(barrier as *mut Cacheline).d[0];
-                cxl_write!((barrier as *mut Cacheline, v + 1));
+                let v = cxl_read_cacheline_sync(barrier as *mut Cacheline).d[0];
+                cxl_write_sync!((barrier as *mut Cacheline, v + 1));
 
                 tpl.print_state();
 
@@ -695,6 +694,6 @@ mod test_nhost {
 
         tpl.print_state();
 
-        assert!(cxl_read_cacheline(barrier as *mut Cacheline).d[0] == (lock_slots * 2) as u64);
+        assert!(cxl_read_cacheline_sync(barrier as *mut Cacheline).d[0] == (lock_slots * 2) as u64);
     }
 }

@@ -1,15 +1,15 @@
 use crate::header::AllocatorHeader;
-use crate::l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline, cxl_write_cl};
-use crate::l0_api::host::MAX_HOSTS;
-use crate::l0_api::host::{get_hostname, set_machine_id,set_machine_cnt};
-use crate::{ShmError, cxl_write};
-use linux_stat;
+use crate::host::{MAX_HOSTS, get_hostname, set_machine_cnt, set_machine_id};
+use crate::l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
+use crate::{ShmError, cxl_write_sync};
+use libc::{major, minor};
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
 use std::env;
+use std::ffi::CString;
 use std::fs::File;
 use std::fs::OpenOptions;
-use std::hash::{Hash, Hasher, BuildHasherDefault};
-use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::io;
 use std::io::BufReader;
 use std::io::prelude::*;
@@ -23,15 +23,18 @@ pub const DEFAULT_DEVDAX_PATH: &str = "/dev/dax0.0";
 pub const DEFAULT_DEVDAX_MEM_SIZE: usize = 256 << 30;
 
 pub fn get_daxdev_size(fname: &str) -> Result<usize, std::io::Error> {
-    let s = linux_stat::stat(fname);
-    if s.is_err() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            s.err().unwrap().description().unwrap(),
-        ));
+    let target_path = CString::new(fname).unwrap();
+    let mut stat_res: libc::stat = unsafe { std::mem::zeroed() };
+    let r = unsafe { libc::stat(target_path.as_ptr(), &mut stat_res) };
+    if r < 0 {
+        panic!(
+            "Stat on {} failed with {}",
+            fname,
+            std::io::Error::last_os_error()
+        );
     }
-    let major = s.unwrap().rdev_major();
-    let minor = s.unwrap().rdev_minor();
+    let major = major(stat_res.st_rdev);
+    let minor = minor(stat_res.st_rdev);
     let sp = format!("/sys/dev/char/{}:{}/size", major, minor);
     println!("looking at {sp}");
 
@@ -234,12 +237,12 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     let mut field = [0usize as *mut Cacheline; MAX_HOSTS];
     for i in 0..field.len() {
         field[i] = unsafe { base_addr.offset(i as isize) };
-        cxl_write_cl(field[i], &Cacheline::from_b0(0));
+        cxl_write_cl_sync(field[i], &Cacheline::from_b0(0));
     }
 
     let start_syncdata = unsafe { base_addr.offset(field.len() as isize) };
     for n in 0..MAX_HOSTS {
-        cxl_write_cl(
+        cxl_write_cl_sync(
             unsafe { start_syncdata.offset(n as isize) },
             &Cacheline::empty(),
         );
@@ -262,17 +265,18 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     println!("Searching nodes");
 
     loop {
-        cxl_write_cl(field[(myhostid as usize) % field.len()], &myid);
+        cxl_write_cl_sync(field[(myhostid as usize) % field.len()], &myid);
         // "waste" some time so the likelyhood of others overwriting is greater
         // doing something usefull here as we need that hostcnt anyway
         hostcnt = 0u32;
         for f in field {
-            if cxl_read_cacheline(f).d[0] > 0 {
+            if cxl_read_cacheline_sync(f).d[0] > 0 {
                 hostcnt += 1;
             }
         }
-        let t = cxl_read_cacheline(field[(myhostid as usize) % field.len()]);
-        if t.d[0] == 0 { //someone overwrote what i had written
+        let t = cxl_read_cacheline_sync(field[(myhostid as usize) % field.len()]);
+        if t.d[0] == 0 {
+            //someone overwrote what i had written
             println!("New node detected");
             sync_end = now_nsec() + time_to_stabilize_ns;
             continue;
@@ -289,11 +293,10 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
             } else {
                 //println!("Prevailed"); // it can happen that both with same d[0] stay const. better would be to sort all d0 to d7 (TODO)
             }
-        } else if wait_num>0 && hostcnt==wait_num as u32 {
+        } else if wait_num > 0 && hostcnt == wait_num as u32 {
             break; // we got all we are waiting for
-
         } else if now_nsec() > sync_end {
-            if wait_num>0 && wait_num as u32 != hostcnt { 
+            if wait_num > 0 && wait_num as u32 != hostcnt {
                 sync_end = now_nsec() + time_to_stabilize_ns; //keep waiting for other hosts
             } else {
                 break; // we are done here
@@ -306,11 +309,7 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     //thread::sleep(time::Duration::from_millis(5 * (myhostid as u64)));
 
     //sanity check
-    cxl_write!((
-        unsafe { start_syncdata.offset(myhostid as isize) },
-        0,
-        hostcnt
-    ));
+    cxl_write_sync!((start_syncdata.offset(myhostid as isize), 0, hostcnt));
 
     assert!(
         hostcnt > 1,
@@ -321,7 +320,7 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     loop {
         let mut cnt = 0;
         for i in 0..hostcnt {
-            if cxl_read_cacheline(unsafe { start_syncdata.offset(i as isize) }).d[0]
+            if cxl_read_cacheline_sync(unsafe { start_syncdata.offset(i as isize) }).d[0]
                 == (hostcnt as u64)
             {
                 cnt += 1;
@@ -336,14 +335,14 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
 
     if myhostid == 0 {
         thread::sleep(time::Duration::from_millis(1)); //wait till all are polling
-        cxl_write!((start_syncdata, 0, 0xACE0FBA5Eu64));
+        cxl_write_sync!((start_syncdata, 0, 0xACE0FBA5Eu64));
     } else {
-        while cxl_read_cacheline(start_syncdata).d[0] != 0xACE0FBA5Eu64 {} // wait
+        while cxl_read_cacheline_sync(start_syncdata).d[0] != 0xACE0FBA5Eu64 {} // wait
     }
 
     println!("Sync complete. I'm {myhostid} of {hostcnt} nodes");
     set_machine_cnt(hostcnt as u16);
-    set_machine_id(myhostid+1);
+    set_machine_id(myhostid + 1);
     //println!("machine id set");
 
     return myhostid;

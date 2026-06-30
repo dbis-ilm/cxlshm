@@ -5,9 +5,10 @@
 //!
 //! - Counters are monotonically increasing u64; index = counter % RING_CAPACITY.
 
-use crate::cxl_write;
+use crate::cxl::CXLSharedState;
+use crate::cxl_write_sync;
 use crate::l0_api::cxl_primitives::{
-    CXLSharedState, Cacheline, cl_set_zero, cxl_read_cacheline, cxl_write_cl,
+    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync,
 };
 use log::trace;
 
@@ -45,8 +46,8 @@ impl CXLRingBuffer {
             local_tail_counter: 0,
             local_head_counter: 0,
         };
-        rb.local_head_counter = cxl_read_cacheline(rb.head_cl()).d[0];
-        rb.local_tail_counter = cxl_read_cacheline(rb.tail_cl()).d[0];
+        rb.local_head_counter = cxl_read_cacheline_sync(rb.head_cl()).d[0];
+        rb.local_tail_counter = cxl_read_cacheline_sync(rb.tail_cl()).d[0];
         rb
     }
 
@@ -61,22 +62,22 @@ impl CXLRingBuffer {
         };
 
         // Clear head and tail cachelines
-        cl_set_zero(rb.head_cl());
-        cl_set_zero(rb.tail_cl());
+        cl_set_zero_sync(rb.head_cl());
+        cl_set_zero_sync(rb.tail_cl());
 
         rb
     }
 
     pub fn clear(base_cl: *mut Cacheline) {
         // clear head
-        cxl_write!((base_cl, 0, 0));
+        cxl_write_sync!((base_cl, 0, 0));
         // clear tail
-        cxl_write!((base_cl.add(1), 0, 0));
+        cxl_write_sync!((base_cl.add(1), 0, 0));
     }
 
     fn is_empty(&mut self) -> bool {
         if self.local_tail_counter == self.local_head_counter {
-            let counter = cxl_read_cacheline(self.tail_cl()).d[0];
+            let counter = cxl_read_cacheline_sync(self.tail_cl()).d[0];
             self.local_tail_counter = counter;
             if counter == self.local_head_counter {
                 return true;
@@ -91,7 +92,7 @@ impl CXLRingBuffer {
             .wrapping_sub(self.local_head_counter)) as usize
             >= RING_CAPACITY
         {
-            self.local_head_counter = cxl_read_cacheline(self.head_cl()).d[0];
+            self.local_head_counter = cxl_read_cacheline_sync(self.head_cl()).d[0];
             if (self
                 .local_tail_counter
                 .wrapping_sub(self.local_head_counter)) as usize
@@ -112,11 +113,11 @@ impl CXLRingBuffer {
 
         let idx = (self.local_tail_counter as usize) % RING_CAPACITY;
         let slot_cl = unsafe { self.slots().add(idx) };
-        cxl_write_cl(slot_cl, entry);
+        cxl_write_cl_sync(slot_cl, entry);
 
         // Update state
         self.local_tail_counter = self.local_tail_counter.wrapping_add(1);
-        cxl_write!((self.tail_cl(), self.local_tail_counter));
+        cxl_write_sync!((self.tail_cl(), self.local_tail_counter));
 
         Ok(())
     }
@@ -130,11 +131,11 @@ impl CXLRingBuffer {
         let idx = self.local_head_counter as usize % RING_CAPACITY;
         let slot_cl = unsafe { self.slots().add(idx) };
 
-        let cl = cxl_read_cacheline(slot_cl);
+        let cl = cxl_read_cacheline_sync(slot_cl);
 
         // Update state
         self.local_head_counter = self.local_head_counter.wrapping_add(1);
-        cxl_write!((self.head_cl(), self.local_head_counter));
+        cxl_write_sync!((self.head_cl(), self.local_head_counter));
 
         Ok(cl)
     }
@@ -153,7 +154,7 @@ impl CXLSharedState for CXLRingBuffer {
 #[cfg(test)]
 mod test {
     use crate::{
-        cxl_write,
+        cxl_write_sync,
         l0_api::{
             cxl_primitives::Cacheline,
             cxl_ring_buffer::{CXLRingBuffer, RING_CAPACITY, RingError},
@@ -220,7 +221,7 @@ mod test {
 
         rb.local_head_counter = u64::MAX - 1;
         rb.local_tail_counter = u64::MAX - 1;
-        cxl_write!(
+        cxl_write_sync!(
             (rb.head_cl(), rb.local_head_counter),
             (rb.tail_cl(), rb.local_tail_counter)
         );

@@ -36,7 +36,7 @@ impl Cacheline {
 
 /// Naive u64 -> CXL reads/writes a full cacheline!
 #[inline]
-pub fn cxl_read_cacheline(addr: *const Cacheline) -> Cacheline {
+pub fn cxl_read_cacheline_sync(addr: *const Cacheline) -> Cacheline {
     unsafe {
         #[cfg(target_arch = "x86_64")]
         std::arch::asm!(
@@ -71,11 +71,11 @@ pub fn cxl_read_cacheline(addr: *const Cacheline) -> Cacheline {
 ///Further ideas:
 /// group by cacheline, only append flush when leaving a cacheline boundary
 #[macro_export]
-macro_rules! cxl_write {
+macro_rules! cxl_write_sync {
     // base case that issues the MFENCE after all MOV + CLFLUSH groups
     ( $( $item:tt ),* ) => {
         unsafe {
-            $( cxl_write!(@item $item); )*
+            $( cxl_write_sync!(@item $item); )*
             #[cfg(target_arch = "x86_64")]
             std::arch::asm!("mfence", options(nostack, preserves_flags));
         }
@@ -96,19 +96,19 @@ macro_rules! cxl_write {
 
     // convenience with default u64 index 0: (ptr, val)
     (@item ($ptr:expr, $val:expr)) => {
-        cxl_write!(@item ($ptr => [(0, $val)]));
+        cxl_write_sync!(@item ($ptr => [(0, $val)]));
     };
 
     // write val at idx at addr ptr
     (@item ($ptr:expr, $idx:expr, $val:expr)) => {
-        cxl_write!(@item ($ptr => [($idx, $val)]));
+        cxl_write_sync!(@item ($ptr => [($idx, $val)]));
     };
 }
 
 /// Writes the given cacheline `cl` to `addr`
 #[inline]
-pub fn cxl_write_cl(addr: *mut Cacheline, cl: &Cacheline) {
-    cxl_write!((addr => [
+pub fn cxl_write_cl_sync(addr: *mut Cacheline, cl: &Cacheline) {
+    cxl_write_sync!((addr => [
         (0, cl.d[0]), (1, cl.d[1]), (2, cl.d[2]), (3, cl.d[3]),
         (4, cl.d[4]), (5, cl.d[5]), (6, cl.d[6]), (7, cl.d[7])
     ]));
@@ -116,8 +116,8 @@ pub fn cxl_write_cl(addr: *mut Cacheline, cl: &Cacheline) {
 
 /// Sets each u64 of the indicated Cacheline to v
 #[inline]
-pub fn cl_set(addr: *mut Cacheline, v: u64) {
-    cxl_write!((addr => [
+pub fn cl_set_sync(addr: *mut Cacheline, v: u64) {
+    cxl_write_sync!((addr => [
             (0, v),
             (1, v),
             (2, v),
@@ -131,14 +131,6 @@ pub fn cl_set(addr: *mut Cacheline, v: u64) {
 
 /// Sets the whole Cacheline to zero
 #[inline]
-pub fn cl_set_zero(addr: *mut Cacheline) {
-    cl_set(addr, 0)
-}
-
-pub trait CXLSharedState {
-    /// Returns amount of Cacheline are required for the static version
-    /// 0 -> indicate that this struct cant be used as static variant
-    fn required_cxl_shared_state_cachelines_static() -> usize;
-    /// Returns how many Cachelines this structure requires when used with dynamic size
-    fn required_cxl_shared_state_cachelines(&self) -> usize;
+pub fn cl_set_zero_sync(addr: *mut Cacheline) {
+    cl_set_sync(addr, 0)
 }

@@ -11,10 +11,11 @@
 //!   index 5:  2 -> 1
 //!
 
-use crate::cxl_write;
-use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline, cl_set_zero, cxl_read_cacheline};
+use crate::cxl::CXLSharedState;
+use crate::cxl_write_sync;
+use crate::host::{self, PeerID, PeerMachineID};
+use crate::l0_api::cxl_primitives::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::l0_api::cxl_ring_buffer::{CXLRingBuffer, RingError};
-use crate::l0_api::host::{self, PeerID, PeerMachineID};
 use anyhow::{Result, anyhow};
 use log::trace;
 use std::time::{Duration, Instant};
@@ -92,8 +93,8 @@ impl IpcEndpoint {
         trace!("init({base:?}, {n_hosts}) as {host_id}");
 
         // Init header line
-        cl_set_zero(base);
-        cxl_write!((base, n_hosts as u64));
+        cl_set_zero_sync(base);
+        cxl_write_sync!((base, n_hosts as u64));
 
         for src in 1..=n_hosts {
             for dst in 1..=n_hosts {
@@ -115,7 +116,7 @@ impl IpcEndpoint {
         let host_id = PeerID::whoami();
 
         // Get header to derive structure sizes
-        let header_cl = cxl_read_cacheline(base);
+        let header_cl = cxl_read_cacheline_sync(base);
         let n_hosts = header_cl.d[0] as u16;
         assert!(n_hosts >= 2);
 
@@ -286,9 +287,7 @@ impl CXLSharedState for IpcEndpoint {
 
 #[cfg(test)]
 mod test {
-    use crate::l0_api::host;
-    use crate::l0_api::host::PeerID;
-    use crate::l0_api::host::PeerMachineID;
+    use crate::host::{PeerID,PeerMachineID,set_machine_id};
     use crate::l1_api::ipc::Cacheline;
     use crate::l1_api::ipc::IpcEndpoint;
     use crate::utils::open_test_cxl_dev;
@@ -308,7 +307,7 @@ mod test {
         let mut threads = vec![];
         for machine_id in 1..hosts + 1 {
             threads.push(thread::spawn(move || {
-                host::set_machine_id(machine_id);
+                set_machine_id(machine_id);
                 let my_id = PeerID::whoami();
                 assert_eq!(my_id.machine_id, machine_id);
 

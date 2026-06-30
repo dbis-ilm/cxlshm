@@ -13,5 +13,4 @@ allocator-api2 = {version = "0.2.21"}
 bitflags = "2.11.0"
 anyhow = "1.0.102"
 mid = "5.0.1"
-linux-stat = "0.3.3"
 gethostname = "1.1.0"

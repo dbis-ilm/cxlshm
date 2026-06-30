@@ -1,9 +1,10 @@
-use crate::cxl_write;
-use crate::l0_api::cxl_mutex::{TournamentPetersonLock,PetersonLightLock};
-use crate::l0_api::cxl_primitives::cxl_read_cacheline;
-use crate::l0_api::cxl_primitives::{CXLSharedState, Cacheline};
+use crate::cxl::CXLSharedState;
+use crate::cxl_write_sync;
+use crate::host::MAX_HOSTS;
+use crate::l0_api::cxl_mutex::{PetersonLightLock, TournamentPetersonLock};
+use crate::l0_api::cxl_primitives::Cacheline;
+use crate::l0_api::cxl_primitives::cxl_read_cacheline_sync;
 use crate::l0_api::cxl_ring_buffer::{CXLRingBuffer, RingError};
-use crate::l0_api::host::MAX_HOSTS;
 use anyhow::Result;
 use llfree::TreesLock;
 use log::{debug, trace};
@@ -19,11 +20,11 @@ pub struct Pipe {
 
 impl Pipe {
     pub fn get_id(&self) -> u64 {
-        cxl_read_cacheline(self.base).d[0] as u64
+        cxl_read_cacheline_sync(self.base).d[0] as u64
     }
 
     fn set_id(&self, id: u64) {
-        cxl_write!((self.base, 0, id));
+        cxl_write_sync!((self.base, 0, id));
     }
 
     pub fn try_push(&mut self, data: &Cacheline) -> Result<(), RingError> {
@@ -39,10 +40,10 @@ impl Pipe {
         let tx = CXLRingBuffer::from_cl(unsafe {
             base_cl.add(1 + rx.required_cxl_shared_state_cachelines())
         });
-        let id = cxl_read_cacheline(base_cl).d[0];
-        let is_other = cxl_read_cacheline(base_cl).d[1];
+        let id = cxl_read_cacheline_sync(base_cl).d[0];
+        let is_other = cxl_read_cacheline_sync(base_cl).d[1];
         // assert!() /7 TODO assert is_other <=1
-        cxl_write!((base_cl, 1, is_other + 1));
+        cxl_write_sync!((base_cl, 1, is_other + 1));
         if is_other > 0 {
             Pipe {
                 base: base_cl,
@@ -59,14 +60,14 @@ impl Pipe {
     }
 
     pub fn destroy(&self) {
-        let refcnt = cxl_read_cacheline(self.base).d[1];
+        let refcnt = cxl_read_cacheline_sync(self.base).d[1];
         if refcnt > 0 {
-            cxl_write!((self.base, 1, refcnt - 1));
+            cxl_write_sync!((self.base, 1, refcnt - 1));
         } // TODO else throw because of double destroy
     }
 
     pub fn clear(base_cl: *mut Cacheline) {
-        cxl_write!((base_cl => [ (0,0) , (1,0u64)]));
+        cxl_write_sync!((base_cl => [ (0,0) , (1,0u64)]));
         unsafe {
             CXLRingBuffer::clear(base_cl.add(1));
             CXLRingBuffer::clear(
@@ -111,7 +112,7 @@ pub struct NamedPipes {
 impl NamedPipes {
     pub fn init(base: *mut Cacheline) -> Self {
         let header = base;
-        cxl_write!((header => [ (0,MAX_HOSTS), (0,MAX_PIPES) ]));
+        cxl_write_sync!((header => [ (0,MAX_HOSTS), (0,MAX_PIPES) ]));
         let mut next_cl = unsafe { base.add(1) };
 
         let cl_lock = next_cl;
@@ -132,7 +133,7 @@ impl NamedPipes {
     }
 
     pub fn from_cl(base: *mut Cacheline) -> Self {
-        let header = cxl_read_cacheline(base);
+        let header = cxl_read_cacheline_sync(base);
         let _hosts = header.d[0];
         let _pipes = header.d[1];
 
@@ -156,7 +157,7 @@ impl NamedPipes {
         self.lock.lock();
         for n in 0..MAX_PIPES {
             let offset = Pipe::required_cxl_shared_state_cachelines_static() * n;
-            let cl = cxl_read_cacheline(unsafe { self.cl_pipes.add(offset) });
+            let cl = cxl_read_cacheline_sync(unsafe { self.cl_pipes.add(offset) });
             let npid = cl.d[0];
             let refcnt = cl.d[1];
             //debug!("looking @ {n}: {npid}, refcnt {refcnt}, {free}");
@@ -189,8 +190,10 @@ impl NamedPipes {
 impl CXLSharedState for NamedPipes {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         //unimplemented!(); // returns worst-case storage for this use-case (we don't need sync for more than MAX_HOST!
-        let tlspace = 1 + ((MAX_HOSTS + MAX_HOSTS/2) * PetersonLightLock::required_cxl_shared_state_cachelines_static());
-        1+ tlspace + Pipe::required_cxl_shared_state_cachelines_static() * MAX_PIPES
+        let tlspace = 1
+            + ((MAX_HOSTS + MAX_HOSTS / 2)
+                * PetersonLightLock::required_cxl_shared_state_cachelines_static());
+        1 + tlspace + Pipe::required_cxl_shared_state_cachelines_static() * MAX_PIPES
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         // Header + lock + MAX_PIPES * Pipe

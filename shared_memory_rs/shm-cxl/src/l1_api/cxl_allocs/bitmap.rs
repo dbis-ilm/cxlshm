@@ -1,16 +1,14 @@
-use allocator_api2::alloc::Allocator;
-use llfree::TreesLock;
-use log::{debug, trace};
-
+use crate::cxl::CXLSharedState;
 use crate::{
-    cxl_write,
+    cxl_write_sync,
     l0_api::{
         cxl_mutex::TournamentPetersonLock,
-        cxl_primitives::{
-            CXLSharedState, Cacheline, cl_set_zero, cxl_read_cacheline, cxl_write_cl,
-        },
+        cxl_primitives::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync},
     },
 };
+use allocator_api2::alloc::Allocator;
+use llfree::TreesLock;
+use log::trace;
 
 use std::{
     ops::{BitAnd, BitOr},
@@ -55,7 +53,7 @@ impl CXLBitMapAlloc {
         hosts: usize,
     ) -> Result<Self, allocator_api2::alloc::AllocError> {
         // Meta
-        cxl_write!( (addr=>[(0, block_size), (1, memory_size), (2, hosts)]) );
+        cxl_write_sync!( (addr=>[(0, block_size), (1, memory_size), (2, hosts)]) );
         let mut next_cl = unsafe { addr.add(1) };
         // Locks
         let lock = TournamentPetersonLock::init(next_cl, hosts);
@@ -73,7 +71,7 @@ impl CXLBitMapAlloc {
         }
         // Clear the bitmap
         for i in 0..bit_map_cls {
-            cl_set_zero(unsafe { bit_map_start_cl.add(i) });
+            cl_set_zero_sync(unsafe { bit_map_start_cl.add(i) });
         }
         next_cl = unsafe { next_cl.add(bit_map_cls) };
 
@@ -90,7 +88,7 @@ impl CXLBitMapAlloc {
     }
 
     pub fn from_cl(base: *mut Cacheline) -> Self {
-        let meta = cxl_read_cacheline(base);
+        let meta = cxl_read_cacheline_sync(base);
         let mut next_cl = unsafe { base.add(1) };
         let block_size = meta.d[0] as usize;
         let memory_size = meta.d[1] as usize;
@@ -131,7 +129,7 @@ impl CXLBitMapAlloc {
         let mask = CXLBitMapAlloc::create_alloc_mask(u64_bit_offset, requested_blocks);
         trace!("reserve_blocks: mask => {mask:#b}");
         cl_v.d[u64_idx] = cl_v.d[u64_idx].bitor(mask);
-        cxl_write_cl(cl, cl_v);
+        cxl_write_cl_sync(cl, cl_v);
 
         let reserved_blocks = mask.count_ones() as usize;
 
@@ -176,7 +174,7 @@ impl CXLBitMapAlloc {
         // Iterate through cachelines
         for cl_idx in cacheline_idx..self.bit_map_cls {
             let cl_addr = unsafe { self.bit_map_start.add(cl_idx) };
-            let mut cl_v = cxl_read_cacheline(cl_addr);
+            let mut cl_v = cxl_read_cacheline_sync(cl_addr);
             trace!("try_alloc cl[{cl_idx}]:{cl_addr:p} -> {cl_v:?}");
             for u64_idx in 0..8 {
                 let v = cl_v.d[u64_idx];
@@ -265,11 +263,11 @@ impl CXLBitMapAlloc {
         );
 
         let cl_addr = unsafe { self.bit_map_start.add(cl_bitmap_idx) };
-        let mut cl = cxl_read_cacheline(cl_addr);
+        let mut cl = cxl_read_cacheline_sync(cl_addr);
         for i in bitmap_cl_u64_idx..8 {
             cl.d[i] = cl.d[i].bitand(mask_flipped);
         }
-        cxl_write_cl(cl_addr, &cl);
+        cxl_write_cl_sync(cl_addr, &cl);
 
         self.lock.unlock();
     }
@@ -282,7 +280,7 @@ impl CXLBitMapAlloc {
 
         for i in 0..self.bit_map_cls {
             let cl_addr = unsafe { self.bit_map_start.add(i) };
-            let v = cxl_read_cacheline(cl_addr);
+            let v = cxl_read_cacheline_sync(cl_addr);
             for j in 0..8 {
                 res = res + (v.d[j].count_ones() as usize * self.block_size);
             }
@@ -359,7 +357,8 @@ mod tests {
         let mem = unsafe { std::alloc::alloc(Layout::from_size_align(mem_size, 64).unwrap()) };
         info!("{mem:?}");
 
-        let alloc = CXLBitMapAlloc::try_new(mem as *mut Cacheline, block_size, mem_size, 4).unwrap();
+        let alloc =
+            CXLBitMapAlloc::try_new(mem as *mut Cacheline, block_size, mem_size, 4).unwrap();
         info!("{alloc:?}");
 
         let first_8_bytes = alloc.try_alloc(8).unwrap();

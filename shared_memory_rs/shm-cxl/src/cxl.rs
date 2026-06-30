@@ -1,10 +1,7 @@
-use crate::cxl_write;
-use crate::l0_api::cxl_primitives::CXLSharedState;
+use crate::cxl_write_sync;
+use crate::host::{MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID};
 use crate::l0_api::cxl_primitives::Cacheline;
-use crate::l0_api::cxl_primitives::cxl_read_cacheline;
-use crate::l0_api::host::MACHINE_ID_INVALID;
-use crate::l0_api::host::MAX_HOSTS;
-use crate::l0_api::host::PeerMachineID;
+use crate::l0_api::cxl_primitives::cxl_read_cacheline_sync;
 use crate::l1_api::barrier::{Barrier, set_barrier};
 use crate::l1_api::cxl_allocs::bitmap::CXLBitMapAlloc;
 use crate::l1_api::ipc::IpcEndpoint;
@@ -12,23 +9,34 @@ use crate::l1_api::mm_alloc_cxl::CXL_ALLOC_MIN_SIZE;
 use crate::l1_api::pipe::NamedPipes;
 use log::debug;
 use std::mem::transmute;
-use std::time::SystemTime;
 use std::sync::{Arc, OnceLock};
+use std::time::SystemTime;
 
 static GLOBAL_OFFSET_BASE: OnceLock<u64> = OnceLock::new();
 pub fn set_global_offset(offset_base: u64) {
-    GLOBAL_OFFSET_BASE.set(offset_base).expect("GLOBAL_OFFSET_BASE can be set only once");
+    GLOBAL_OFFSET_BASE
+        .set(offset_base)
+        .expect("GLOBAL_OFFSET_BASE can be set only once");
 }
 pub fn cl_to_offset(cl: *mut Cacheline) -> u64 {
-    (cl as u64 - GLOBAL_OFFSET_BASE.get().unwrap())/64
+    (cl as u64 - GLOBAL_OFFSET_BASE.get().unwrap()) / 64
 }
 pub fn offset_to_cl(offset: u64) -> *mut Cacheline {
-    unsafe{(*GLOBAL_OFFSET_BASE.get().unwrap() as *mut Cacheline).add(offset as usize)}
+    unsafe { (*GLOBAL_OFFSET_BASE.get().unwrap() as *mut Cacheline).add(offset as usize) }
 }
 
 // ------------------------------------------------------
 // CXL Shared Memory Data Structures
 // ------------------------------------------------------
+
+//
+pub trait CXLSharedState {
+    /// Returns amount of Cacheline are required for the static version
+    /// 0 -> indicate that this struct cant be used as static variant
+    fn required_cxl_shared_state_cachelines_static() -> usize;
+    /// Returns how many Cachelines this structure requires when used with dynamic size
+    fn required_cxl_shared_state_cachelines(&self) -> usize;
+}
 
 /// Header to describe persistent allocation state stored within CXL shared memory.
 /// Using this struct will yield a copy which represents the state during intial read.
@@ -60,7 +68,7 @@ impl CXLSharedStateHeader {
 
     /// Transmute Cacheline into the CXLSharedStateHeader
     pub fn from_cl(addr: *mut Cacheline) -> Self {
-        let cl = cxl_read_cacheline(addr);
+        let cl = cxl_read_cacheline_sync(addr);
         unsafe { transmute::<Cacheline, CXLSharedStateHeader>(cl) }
     }
 
@@ -80,7 +88,7 @@ impl CXLSharedStateHeader {
 
         // Reset shared state to known inital state
         // TODO add SystemTime and init_param_size
-        cxl_write!(
+        cxl_write_sync!(
             (addr_as_cl => [
                 (0, CXLSharedStateHeader::MAGIC),
                 (1, 1),
@@ -287,8 +295,8 @@ impl PersistantDataStructs {
 
 #[cfg(test)]
 mod test {
-    use crate::l0_api::host::set_machine_id;
-    use crate::l1_api::cxl::PersistantDataStructs;
+    use crate::host::set_machine_id;
+    use crate::cxl::PersistantDataStructs;
 
     #[test]
     fn base() {

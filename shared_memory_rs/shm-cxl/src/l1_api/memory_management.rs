@@ -1,7 +1,7 @@
-use crate::cxl_write;
+use crate::cxl::PersistantDataStructs;
+use crate::cxl_write_sync;
 use crate::l0_api::cxl_primitives::Cacheline;
-use crate::l0_api::host::PeerID;
-use crate::l1_api::cxl::PersistantDataStructs;
+use crate::host::PeerID;
 use crate::l1_api::mm_alloc_os;
 use allocator_api2::alloc::Allocator;
 use anyhow::Result;
@@ -44,7 +44,7 @@ impl MemoryObject {
                 // Maybe we should read once again?
                 // Maybe we should check he ownership?
                 let b = self.owner.to_bytes();
-                cxl_write!((meta, 1, b[0]), (meta, 2, b[1]));
+                cxl_write_sync!((meta, 1, b[0]), (meta, 2, b[1]));
             }
             MemProviderType::ACCEL => {}
         }

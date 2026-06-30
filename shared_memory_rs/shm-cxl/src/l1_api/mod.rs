@@ -1,4 +1,3 @@
-pub mod cxl;
 pub mod ipc;
 pub mod pipe;
 pub mod barrier;

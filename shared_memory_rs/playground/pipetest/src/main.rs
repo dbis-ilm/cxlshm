@@ -1,59 +1,48 @@
-use shm_cxl::l0_api::cxl_primitives::CXLSharedState;
+use shm_cxl::cxl::PersistantDataStructs;
 use shm_cxl::l0_api::cxl_primitives::Cacheline;
-use shm_cxl::l0_api::host::MAX_HOSTS;
 use shm_cxl::l1_api::barrier::barrier_wait_all;
-use shm_cxl::l1_api::pipe::{NamedPipes};
-use shm_cxl::l1_api::cxl::PersistantDataStructs;
-use shm_cxl::l1_api::mm_alloc_os::OSAlloc;
+use shm_cxl::utils::{init_n_host_ids, open_test_cxl_dev};
 use std::{env, thread, time};
 
-use shm_cxl::utils::{now_nsec, open_test_cxl_dev,  init_n_host_ids};
-
 fn main() {
-
     let mut force_reset = false;
     let mut channels = Vec::new();
 
     let mut it = env::args().skip(1);
-    let mut num_hosts=0;
+    let mut num_hosts = 0;
     while let Some(a) = it.next() {
         if let Some(r) = a.strip_prefix("id=") {
             let id = r.to_string().parse::<u64>().unwrap();
             channels.push(id);
             println!("got id {id}");
-        }
-        else if let Some(r) = a.strip_prefix("num_hosts=") {
-            num_hosts =  r.to_string().parse::<u16>().unwrap();
+        } else if let Some(r) = a.strip_prefix("num_hosts=") {
+            num_hosts = r.to_string().parse::<u16>().unwrap();
             println!("using num_hosts={num_hosts:?}");
-        }
-        else if a == "reset" {
+        } else if a == "reset" {
             force_reset = true;
         }
     }
     println!("Reset? {force_reset}");
 
-
     let (dev, size) = open_test_cxl_dev();
-    let myid=init_n_host_ids(dev,num_hosts,Some(5000))-1;
+    let myid = init_n_host_ids(dev, num_hosts, Some(5000)) - 1;
     if myid > 1 {
         thread::sleep(time::Duration::from_millis(50)); // "force" 0 to be first
     }
-    let persist : PersistantDataStructs;
+    let persist: PersistantDataStructs;
     //if force_reset {
-    if myid==0 {
+    if myid == 0 {
         persist = PersistantDataStructs::init(dev, size);
-    }
-    else
-    {
+    } else {
         persist = PersistantDataStructs::from_cl(dev);
     }
 
-    let named_pipes=persist.named_pipes;
+    let named_pipes = persist.named_pipes;
 
     println!("cxl init done");
     barrier_wait_all();
 
-    thread::sleep(time::Duration::from_millis(1000+5*(myid as u64)));
+    thread::sleep(time::Duration::from_millis(1000 + 5 * (myid as u64)));
     println!("done sleeping");
     barrier_wait_all();
 
@@ -69,7 +58,7 @@ fn main() {
 
             for n in 0..64 {
                 myc.try_push(&Cacheline::from_b0(c + n));
-                let r=myc.try_pop().unwrap();
+                let r = myc.try_pop().unwrap();
                 assert_eq!(c + n, r.d[0]);
             }
             for n in 0..64 {

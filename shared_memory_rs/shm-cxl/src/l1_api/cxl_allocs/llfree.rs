@@ -1,13 +1,12 @@
+use crate::cxl::CXLSharedState;
+use crate::host::{MAX_HOSTS, PeerID};
 use crate::l0_api::cxl_mutex::TournamentPetersonLock;
-use crate::l0_api::cxl_primitives::CXLSharedState;
 use crate::l0_api::cxl_primitives::Cacheline;
-use crate::l0_api::cxl_primitives::cxl_read_cacheline;
-use crate::l0_api::cxl_primitives::cxl_write_cl;
-use crate::l0_api::host::MAX_HOSTS;
-use crate::l0_api::host::PeerID;
+use crate::l0_api::cxl_primitives::cxl_read_cacheline_sync;
+use crate::l0_api::cxl_primitives::cxl_write_cl_sync;
+use crate::l1_api::mm_alloc_cxl::CXL_ALLOC_MIN_SIZE;
 use crate::utils::align_down_mut;
 use crate::utils::align_up_mut;
-use crate::l1_api::mm_alloc_cxl::CXL_ALLOC_MIN_SIZE;
 
 use allocator_api2::alloc::Allocator;
 use allocator_api2::alloc::Layout;
@@ -17,7 +16,6 @@ use llfree::{
 };
 use log::{debug, error, warn};
 use std::slice;
-
 
 /// Based on the NvmAlloc which is a Persistent memory allocator, that is able to recover its state from the memory it manages.
 /// Adapted to work on CXL shared memory.
@@ -125,7 +123,7 @@ impl<'a> CXLAlloc<'a> {
     }
 
     pub fn from_cl(base: *mut Cacheline, os_alloc: impl Allocator) -> Self {
-        let header = cxl_read_cacheline(base);
+        let header = cxl_read_cacheline_sync(base);
         let cxl_mem_size = header.d[0] as usize;
         let CXLLayout {
             header,
@@ -234,7 +232,7 @@ impl<'a> CXLAlloc<'a> {
         debug!("{alloc:?}");
 
         // Write header
-        cxl_write_cl(header, &init_data);
+        cxl_write_cl_sync(header, &init_data);
 
         Self {
             header,
@@ -320,6 +318,7 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::l1_api::memory_management::{ExternalMemProvider, Flags, MemoryManager};
     use crate::utils::{DEFAULT_DEVDAX_MEM_SIZE, DEFAULT_DEVDAX_PATH, open_cxl_daxdev};
     use allocator_api2::alloc::{Allocator, Layout};
@@ -327,15 +326,13 @@ mod tests {
     use log::{debug, error, info};
     use std::os::fd::IntoRawFd;
     use std::ptr::NonNull;
-    use super::*;
 
     #[test]
     fn base() {
         let (cxl_dev, cxl_mem_size) = crate::utils::open_test_cxl_dev();
 
         let os_alloc = crate::l1_api::mm_alloc_os::OSAlloc::create();
-        let cxl_alloc =
-            CXLAlloc::init(cxl_dev, cxl_mem_size, os_alloc);
+        let cxl_alloc = CXLAlloc::init(cxl_dev, cxl_mem_size, os_alloc);
         info!("CXLAlloc::create");
 
         assert_eq!(
