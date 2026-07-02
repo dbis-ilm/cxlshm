@@ -4,6 +4,7 @@ use crate::l0_api::cxl_mutex::TournamentPetersonLock;
 use crate::l0_api::cxl_primitives::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync,
 };
+use crate::l0_api::cxl_primitives_v2::{range_invalidate};
 use allocator_api2::alloc::Allocator;
 use llfree::TreesLock;
 use log::trace;
@@ -160,15 +161,6 @@ where
         }
     }
 
-    pub fn full_flush(&self) {
-        for i in 0..self.buckets {
-            let bucket_offset = self.get_bucket_offset(i as usize);
-            if bucket_offset != 0 {
-                CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone()).flush();
-            }
-        }
-    }
-
     pub fn calc_bucket_idx(&self, key: u64) -> usize {
         let mut hasher = crate::utils::FnvHasher::default();
         key.hash(&mut hasher);
@@ -212,8 +204,9 @@ where
         );
     }
 
-    ///
-    pub fn insert(&self, key: u64, value: u64) {
+    /// This insert ensures that each update to the data structure is presisted into CXL
+    /// and directly purged from local caches to ensure next updates read from remote memory first.
+    pub fn insert_sync(&self, key: u64, value: u64) {
         if key == 1156 {
             log::info!("insert(key:{key}, value:{value})");
         }
@@ -237,18 +230,55 @@ where
             // Append to existing bucket
             false => CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone()),
         }
-        .insert(key, value);
+        .insert_sync(key, value);
 
         lock.unlock();
     }
 
     ///
+    pub fn remove_sync(&self, key: u64) {
+        let bucket_idx = self.calc_bucket_idx(key);
+
+        let lock = self.get_lock_of_bucket(bucket_idx);
+        lock.lock();
+
+        let bucket_offset = self.get_bucket_offset(bucket_idx);
+
+        match bucket_offset == 0 {
+            true => {}
+            false => CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone())
+                .remove(key),
+        };
+
+        lock.unlock();
+    }
+
+    /// In anticipation of an upcoming probe phase we invalidate all of our local cache entries
+    pub fn prep_for_probe(&self){
+        for i in 0..self.buckets {
+            let bucket_offset = self.get_bucket_offset(i as usize);
+            match bucket_offset == 0 {
+                true => {}
+                false => CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone())
+                    .invalidate(),
+            };
+        }
+    }
+
+    /*pub fn full_flush(&self) {
+        for i in 0..self.buckets {
+            let bucket_offset = self.get_bucket_offset(i as usize);
+            if bucket_offset != 0 {
+                CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone()).flush();
+            }
+        }
+    }*/
+
+    /// This function assumes that the backing memory does not change anymore
+    /// allowing caching and prefetching.
     pub fn get_values(&mut self, key: u64) -> Vec<(u64, u64)> {
         let bucket_idx = self.calc_bucket_idx(key);
 
-        //let lock = self.get_lock_of_bucket(bucket_idx);
-        //lock.lock();
-        //
         if self.read_cache[bucket_idx].is_some() {
             //return self.read_cache[bucket_idx].unwrap().get_values(key);
         }
@@ -264,26 +294,7 @@ where
             }
         };
 
-        //lock.unlock();
-
         result
-    }
-
-    pub fn remove(&self, key: u64) {
-        let bucket_idx = self.calc_bucket_idx(key);
-
-        let lock = self.get_lock_of_bucket(bucket_idx);
-        lock.lock();
-
-        let bucket_offset = self.get_bucket_offset(bucket_idx);
-
-        match bucket_offset == 0 {
-            true => {}
-            false => CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone())
-                .remove(key),
-        };
-
-        lock.unlock();
     }
 }
 
@@ -372,9 +383,8 @@ where
         }
     }
 
-    pub fn flush(&self) {}
-
-    pub fn insert(&self, key: u64, value: u64) {
+    ///
+    pub fn insert_sync(&self, key: u64, value: u64) {
         let free_space_cl = unsafe { self.get_data_start().add((self.elem_counter / 4) as usize) };
         let mut cl = cxl_read_cacheline_sync(free_space_cl);
         let kv_pair = (self.elem_counter % 4) as usize * 2;
@@ -391,6 +401,11 @@ where
         cxl_write_sync!((self.alloc_base, BUCKET_COUNTER_IDX, self.elem_counter + 1));
     }
 
+    pub fn invalidate(&self) {
+        range_invalidate(self.get_data_start(), (self.elem_counter / 4) as usize);
+    }
+
+    /// This function caches read values from CXL shared memory.
     pub fn get_values(&self, key: u64) -> Vec<(u64, u64)> {
         trace!(
             "bucket::get_values(key:{key}) -> elems:{}",
@@ -465,13 +480,13 @@ mod tests {
         .unwrap();
         info!("{hm:?}");
 
-        hm.insert(1, 10);
-        hm.insert(1, 11);
-        hm.insert(2, 12);
-        hm.insert(3, 13);
-        hm.insert(1, 14);
-        hm.insert(1, 15);
-        hm.insert(1, 16);
+        hm.insert_sync(1, 10);
+        hm.insert_sync(1, 11);
+        hm.insert_sync(2, 12);
+        hm.insert_sync(3, 13);
+        hm.insert_sync(1, 14);
+        hm.insert_sync(1, 15);
+        hm.insert_sync(1, 16);
 
         let k = hm.get_values(2);
         assert_eq!(k.len(), 1);
@@ -503,13 +518,13 @@ mod tests {
         .unwrap();
         info!("{hm:?}");
 
-        hm.insert(1, 10);
-        hm.insert(1, 11);
-        hm.insert(2, 12);
-        hm.insert(3, 13);
-        hm.insert(1, 14);
-        hm.insert(1, 15);
-        hm.insert(1, 16);
+        hm.insert_sync(1, 10);
+        hm.insert_sync(1, 11);
+        hm.insert_sync(2, 12);
+        hm.insert_sync(3, 13);
+        hm.insert_sync(1, 14);
+        hm.insert_sync(1, 15);
+        hm.insert_sync(1, 16);
 
         let k = hm.get_values(2);
         assert_eq!(k.len(), 1);

@@ -72,8 +72,9 @@ where
     let start = time::SystemTime::now();
     for i in build_slice_start..build_slice_end {
         let e: &TableRow = &build_table[i];
-        hm.insert(e.join_key.0, e.row.0);
+        hm.insert_sync(e.join_key.0, e.row.0);
     }
+    hm.prep_for_probe();
     let build_time = start.elapsed();
     println!("local cxl_build_time: {build_time:?}");
     barrier_wait_all();
