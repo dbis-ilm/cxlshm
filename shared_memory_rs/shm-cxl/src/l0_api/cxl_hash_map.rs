@@ -207,9 +207,6 @@ where
     /// This insert ensures that each update to the data structure is presisted into CXL
     /// and directly purged from local caches to ensure next updates read from remote memory first.
     pub fn insert_sync(&self, key: u64, value: u64) {
-        if key == 1156 {
-            log::info!("insert(key:{key}, value:{value})");
-        }
         trace!("insert(key:{key}, value:{value})");
 
         let bucket_idx = self.calc_bucket_idx(key);
@@ -280,7 +277,7 @@ where
         let bucket_idx = self.calc_bucket_idx(key);
 
         if self.read_cache[bucket_idx].is_some() {
-            //return self.read_cache[bucket_idx].unwrap().get_values(key);
+            return self.read_cache[bucket_idx].as_ref().unwrap().get_values(key);
         }
 
         let bucket_offset = self.get_bucket_offset(bucket_idx);
@@ -289,8 +286,8 @@ where
             true => vec![],
             false => {
                 let b = CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone());
-                //self.read_cache[bucket_idx] = Some(b);
-                b.get_values(key)
+                self.read_cache[bucket_idx] = Some(b);
+                self.get_values(key)
             }
         };
 
@@ -322,7 +319,7 @@ where
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CXLHashMapBucket<A>
 where
     A: Allocator,
