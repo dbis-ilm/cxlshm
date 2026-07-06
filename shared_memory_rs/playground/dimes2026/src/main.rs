@@ -74,11 +74,12 @@ where
         let e: &TableRow = &build_table[i];
         hm.insert_sync(e.join_key.0, e.row.0);
     }
-    hm.prep_for_probe();
     let build_time = start.elapsed();
-    println!("local cxl_build_time: {build_time:?}");
+    println!("[cxl_build_time] local build: {build_time:?}");
     barrier_wait_all();
-    println!("barrier cxl_build_time: {:?}", start.elapsed());
+    hm.prep_for_probe();
+    barrier_wait_all();
+    println!("[cxl_build_time] 2xbarrier+prep: {:?}", start.elapsed());
 
     println!("Starting probe phase... elems:{}", probe_table.len());
     let mut result = vec![];
@@ -97,9 +98,9 @@ where
         }
     }
     let probe_time = probe_start.elapsed();
-    println!("local cxl_probe_time: {probe_time:?}");
+    println!("[cxl_probe_time] local probe: {probe_time:?}");
     barrier_wait_all();
-    println!("barrier cxl_probe_time: {:?}", probe_start.elapsed());
+    println!("[cxl_probe_time] barrier: {:?}", probe_start.elapsed());
 
     result
 }
@@ -246,7 +247,7 @@ fn main() {
                     .ipc
                     .try_pop_from(1 as PeerMachineID, Some(Duration::from_millis(100)))
                     .unwrap();
-                hm = CXLHashMap::from_cl(dev, offset_to_cl(cl_hm.d[0]), persist.alloc.clone());
+                hm = CXLHashMap::from_cl_sync(dev, offset_to_cl(cl_hm.d[0]), persist.alloc.clone());
             }
             println!("-- init done --");
 

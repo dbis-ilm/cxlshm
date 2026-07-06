@@ -128,7 +128,7 @@ where
         })
     }
 
-    pub fn from_cl(offset_base: *mut Cacheline, addr: *mut Cacheline, alloc: Arc<A>) -> Self {
+    pub fn from_cl_sync(offset_base: *mut Cacheline, addr: *mut Cacheline, alloc: Arc<A>) -> Self {
         let cl = cxl_read_cacheline_sync(addr);
         if cl.d[0] != HM_VALID_MARKER {
             panic!("CXLHashMap::from_cl encountered invalid header");
@@ -169,12 +169,12 @@ where
         idx
     }
 
-    pub fn get_lock_of_bucket(&self, bucket_idx: usize) -> TournamentPetersonLock {
+    pub fn get_lock_of_bucket_sync(&self, bucket_idx: usize) -> TournamentPetersonLock {
         let lock_cl = unsafe { self.cl_bucket_locks.add(self.lock_size_in_cls * bucket_idx) };
         TournamentPetersonLock::from_cl(lock_cl)
     }
 
-    pub fn get_bucket_offset(&self, bucket_idx: usize) -> u64 {
+    pub fn get_bucket_offset_sync(&self, bucket_idx: usize) -> u64 {
         let cl_idx = bucket_idx / OFFSETS_PER_CL;
         let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
         let cl = cxl_read_cacheline_sync(bucket_cl);
@@ -182,14 +182,14 @@ where
 
         let offset = cl.d[u64_idx];
         trace!(
-            "get_bucket_offset(bucket_idx:{bucket_idx}) -> start:{:p} bucket_cl_offset:{:} u64_idx:{u64_idx} {cl:?} -> offset_is:{offset}",
+            "get_bucket_offset_sync(bucket_idx:{bucket_idx}) -> start:{:p} bucket_cl_offset:{:} u64_idx:{u64_idx} {cl:?} -> offset_is:{offset}",
             self.cl_bucket_offsets,
             cl_to_offset(bucket_cl),
         );
         offset
     }
 
-    pub fn set_bucket_offset(&self, bucket_idx: usize, offset: u64) {
+    pub fn set_bucket_offset_sync(&self, bucket_idx: usize, offset: u64) {
         let cl_idx = bucket_idx / OFFSETS_PER_CL;
         let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
         let mut cl = cxl_read_cacheline_sync(bucket_cl);
@@ -211,17 +211,17 @@ where
 
         let bucket_idx = self.calc_bucket_idx(key);
 
-        let lock = self.get_lock_of_bucket(bucket_idx);
+        let lock = self.get_lock_of_bucket_sync(bucket_idx);
         lock.lock();
 
-        let bucket_offset = self.get_bucket_offset(bucket_idx);
+        let bucket_offset = self.get_bucket_offset_sync(bucket_idx);
 
         match bucket_offset == 0 {
             // Need to alloc new bucket and set offset to allocated bucket
             true => {
                 let bucket =
                     CXLHashMapBucket::new(self.bucket_default_capacity, self.alloc.clone());
-                self.set_bucket_offset(bucket_idx, cl_to_offset(bucket.get_base()));
+                self.set_bucket_offset_sync(bucket_idx, cl_to_offset(bucket.get_base()));
                 bucket
             }
             // Append to existing bucket
@@ -236,10 +236,10 @@ where
     pub fn remove_sync(&self, key: u64) {
         let bucket_idx = self.calc_bucket_idx(key);
 
-        let lock = self.get_lock_of_bucket(bucket_idx);
+        let lock = self.get_lock_of_bucket_sync(bucket_idx);
         lock.lock();
 
-        let bucket_offset = self.get_bucket_offset(bucket_idx);
+        let bucket_offset = self.get_bucket_offset_sync(bucket_idx);
 
         match bucket_offset == 0 {
             true => {}
@@ -248,6 +248,23 @@ where
         };
 
         lock.unlock();
+    }
+
+    /// A variant that potentially uses locally cached data for bucket offsets.
+    /// Should only be used once all write operations have been flushed from all participants
+    pub fn get_bucket_offset(&self, bucket_idx: usize) -> u64 {
+        let cl_idx = bucket_idx / OFFSETS_PER_CL;
+        let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
+        let cl = unsafe{*bucket_cl};
+        let u64_idx = bucket_idx % OFFSETS_PER_CL;
+
+        let offset = cl.d[u64_idx];
+        trace!(
+            "get_bucket_offset(bucket_idx:{bucket_idx}) -> start:{:p} bucket_cl_offset:{:} u64_idx:{u64_idx} {cl:?} -> offset_is:{offset}",
+            self.cl_bucket_offsets,
+            cl_to_offset(bucket_cl),
+        );
+        offset
     }
 
     /// In anticipation of an upcoming probe phase we invalidate all of our local cache entries
