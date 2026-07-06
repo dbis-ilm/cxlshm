@@ -78,7 +78,6 @@ where
     println!("[cxl_build_time] local build: {build_time:?}");
     barrier_wait_all();
     hm.prep_for_probe();
-    barrier_wait_all();
     println!("[cxl_build_time] 2xbarrier+prep: {:?}", start.elapsed());
 
     println!("Starting probe phase... elems:{}", probe_table.len());

@@ -225,7 +225,7 @@ where
                 bucket
             }
             // Append to existing bucket
-            false => CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone()),
+            false => CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone()),
         }
         .insert_sync(key, value);
 
@@ -243,7 +243,7 @@ where
 
         match bucket_offset == 0 {
             true => {}
-            false => CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone())
+            false => CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone())
                 .remove(key),
         };
 
@@ -273,7 +273,7 @@ where
             let bucket_offset = self.get_bucket_offset(i as usize);
             match bucket_offset == 0 {
                 true => {}
-                false => CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone())
+                false => CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone())
                     .invalidate(),
             };
         }
@@ -302,7 +302,7 @@ where
         let result = match bucket_offset == 0 {
             true => vec![],
             false => {
-                let b = CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone());
+                let b = CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone());
                 self.read_cache[bucket_idx] = Some(b);
                 self.get_values(key)
             }
@@ -384,7 +384,7 @@ where
         }
     }
 
-    pub fn from_cl(addr: *mut Cacheline, alloc: Arc<A>) -> Self {
+    pub fn from_cl_sync(addr: *mut Cacheline, alloc: Arc<A>) -> Self {
         let meta = cxl_read_cacheline_sync(addr);
         if meta.d[0] != HMB_VALID_MARKER {
             panic!("CXLHashMapBucket encountered invalid haeder");
@@ -397,7 +397,7 @@ where
         }
     }
 
-    ///
+    ///Inserts the given Elment into CXL shared memory
     pub fn insert_sync(&self, key: u64, value: u64) {
         let free_space_cl = unsafe { self.get_data_start().add((self.elem_counter / 4) as usize) };
         let mut cl = cxl_read_cacheline_sync(free_space_cl);
