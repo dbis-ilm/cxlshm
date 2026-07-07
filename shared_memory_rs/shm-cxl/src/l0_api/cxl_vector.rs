@@ -59,7 +59,7 @@ const VEC_CL_START_IDX: usize = 3;
 impl<T, A> CXLVector<T, A>
 where
     A: Allocator,
-    T: Sized + Debug,
+    T: Sized,
 {
     /// Used to calculate the offset to this struct in shared memory
     #[inline]
@@ -130,7 +130,8 @@ where
 
     // Should only be called internally -> Meta has been synced already
     fn grow_sync(&mut self) {
-        let new_mem = self.alloc
+        let new_mem = self
+            .alloc
             .allocate(Layout::from_size_align(self.cap() * 2, 64).unwrap())
             .unwrap();
 
@@ -153,7 +154,7 @@ where
         self.load_metadata_sync();
 
         trace!(
-            "CXLVec::push_sync(e:{e:?}) -> marker:{} len:{} cap:{}",
+            "CXLVec::push_sync(e:?) -> marker:{} len:{} cap:{}",
             self.meta_cache.unwrap().d[VEC_MARKER_IDX],
             self.len(),
             self.cap()
@@ -180,14 +181,46 @@ where
 
         cxl_write_sync!((self.get_base(), VEC_LEN_IDX, self.len() - 1));
 
-        unsafe {
-            Some(std::ptr::read(self.get_data_start().add(self.len())))
-        }
+        unsafe { Some(std::ptr::read(self.get_data_start().add(self.len()))) }
     }
 
     /// Invalidates all cached entries based on local knowledge of the data
     pub fn invalidate(&self) {
-        range_invalidate(self.get_data_start() as *mut Cacheline, self.len() / (size_of::<T>() / 8));
+        range_invalidate(
+            self.get_data_start() as *mut Cacheline,
+            self.len() / (size_of::<T>() / 8),
+        );
+    }
+}
+
+// Sync
+
+impl<T: Sized, A: Allocator> Drop for CXLVector<T,A> {
+    fn drop(&mut self) {
+        if self.cap() != 0 {
+            while let Some(_) = self.pop_sync() {}
+            let layout = Layout::array::<T>(self.cap()).unwrap();
+            unsafe {
+                self.alloc.deallocate(std::ptr::NonNull::new_unchecked(self.get_data_start() as *mut u8), layout);
+            }
+        }
+    }
+}
+
+// Does not enforce sync
+
+use std::ops::Deref;
+impl<T: Sized + Debug, A: Allocator> Deref for CXLVector<T, A> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        unsafe { std::slice::from_raw_parts(self.get_data_start(), self.len()) }
+    }
+}
+
+use std::ops::DerefMut;
+impl<T: Sized + Debug, A: Allocator> DerefMut for CXLVector<T, A> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        unsafe { std::slice::from_raw_parts_mut(self.get_data_start(), self.len()) }
     }
 }
 
