@@ -1,10 +1,9 @@
+use crate::core::mutex::CXLMutex;
+use crate::core::{
+    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync, range_invalidate,
+};
 use crate::cxl::{CXLSharedState, cl_to_offset, offset_to_cl};
 use crate::cxl_write_sync;
-use crate::l0_api::cxl_mutex::TournamentPetersonLock;
-use crate::l0_api::cxl_primitives::{
-    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync,
-};
-use crate::l0_api::cxl_primitives_v2::{range_invalidate};
 use allocator_api2::alloc::Allocator;
 use llfree::TreesLock;
 use log::trace;
@@ -16,11 +15,11 @@ use std::sync::Arc;
 const OFFSETS_PER_CL: usize = 8;
 
 /// CXL State data:
-///--------------------------------
-/// | MetaData (Buckets) |
-/// --------------------------------
-/// | Offset to bucket 0 | Offset |
-/// --------------------------------
+///----------------------------------
+/// | MetaData (Buckets)            |
+/// ---------------------------------
+/// | Offset to bucket 0 | Offset   |
+/// ---------------------------------
 
 #[derive(Debug)]
 pub struct CXLHashMap<A>
@@ -104,7 +103,7 @@ where
         let mut next_cl = cl_bucket_locks;
         let mut lock_size = 0;
         for _ in 0..buckets {
-            let l = TournamentPetersonLock::init(next_cl, hosts);
+            let l = CXLMutex::init(next_cl, hosts);
             lock_size = l.required_cxl_shared_state_cachelines();
             next_cl = unsafe { next_cl.add(lock_size) };
         }
@@ -141,7 +140,7 @@ where
         let cl_bucket_locks = unsafe { cl_bucket_offsets.add(required_cl_for_buckets) };
 
         let next_cl = cl_bucket_locks;
-        let lock_at_idx_1 = TournamentPetersonLock::from_cl(next_cl);
+        let lock_at_idx_1 = CXLMutex::from_cl_sync(next_cl).unwrap();
         let lock_size_in_cls = lock_at_idx_1.required_cxl_shared_state_cachelines();
 
         let mut v = Vec::with_capacity(buckets);
@@ -169,9 +168,9 @@ where
         idx
     }
 
-    pub fn get_lock_of_bucket_sync(&self, bucket_idx: usize) -> TournamentPetersonLock {
+    pub fn get_lock_of_bucket_sync(&self, bucket_idx: usize) -> CXLMutex {
         let lock_cl = unsafe { self.cl_bucket_locks.add(self.lock_size_in_cls * bucket_idx) };
-        TournamentPetersonLock::from_cl(lock_cl)
+        CXLMutex::from_cl_sync(lock_cl).unwrap()
     }
 
     pub fn get_bucket_offset_sync(&self, bucket_idx: usize) -> u64 {
@@ -225,7 +224,9 @@ where
                 bucket
             }
             // Append to existing bucket
-            false => CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone()),
+            false => {
+                CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone())
+            }
         }
         .insert_sync(key, value);
 
@@ -243,8 +244,10 @@ where
 
         match bucket_offset == 0 {
             true => {}
-            false => CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone())
-                .remove(key),
+            false => {
+                CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone())
+                    .remove(key)
+            }
         };
 
         lock.unlock();
@@ -255,7 +258,7 @@ where
     pub fn get_bucket_offset(&self, bucket_idx: usize) -> u64 {
         let cl_idx = bucket_idx / OFFSETS_PER_CL;
         let bucket_cl = unsafe { self.cl_bucket_offsets.add(cl_idx) };
-        let cl = unsafe{*bucket_cl};
+        let cl = unsafe { *bucket_cl };
         let u64_idx = bucket_idx % OFFSETS_PER_CL;
 
         let offset = cl.d[u64_idx];
@@ -268,13 +271,15 @@ where
     }
 
     /// In anticipation of an upcoming probe phase we invalidate all of our local cache entries
-    pub fn prep_for_probe(&self){
+    pub fn prep_for_probe(&self) {
         for i in 0..self.buckets {
             let bucket_offset = self.get_bucket_offset(i as usize);
             match bucket_offset == 0 {
                 true => {}
-                false => CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone())
-                    .invalidate(),
+                false => {
+                    CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone())
+                        .invalidate()
+                }
             };
         }
     }
@@ -294,7 +299,10 @@ where
         let bucket_idx = self.calc_bucket_idx(key);
 
         if self.read_cache[bucket_idx].is_some() {
-            return self.read_cache[bucket_idx].as_ref().unwrap().get_values(key);
+            return self.read_cache[bucket_idx]
+                .as_ref()
+                .unwrap()
+                .get_values(key);
         }
 
         let bucket_offset = self.get_bucket_offset(bucket_idx);
@@ -302,7 +310,8 @@ where
         let result = match bucket_offset == 0 {
             true => vec![],
             false => {
-                let b = CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone());
+                let b =
+                    CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone());
                 self.read_cache[bucket_idx] = Some(b);
                 self.get_values(key)
             }
@@ -333,6 +342,9 @@ where
         //(self.free_memory_start as usize - self.bit_map_start as usize) / 64
         unimplemented!()
         //1 + Buckets / CL + Buckets * Locks
+    }
+    fn get_cxl_type_id() -> u64 {
+        HM_VALID_MARKER
     }
 }
 
@@ -463,13 +475,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-
     use crate::{
-        host::{MAX_HOSTS, set_machine_id},
-        l1_api::{cxl_allocs::bitmap::CXLBitMapAlloc, mm_alloc_cxl::CXL_ALLOC_MIN_SIZE},
+        core::host::{MAX_HOSTS, set_machine_id},
+        core::allocator::CXL_ALLOC_MIN_SIZE,
+        core::allocator::bitmap::CXLBitMapAlloc,
         utils::open_test_cxl_dev,
     };
-
     use log::*;
     use std::alloc::Layout;
 

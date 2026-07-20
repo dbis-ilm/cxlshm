@@ -1,12 +1,10 @@
+use crate::core::com::{ipc::IpcEndpoint, pipe::NamedPipes};
+use crate::core::{Cacheline, cxl_read_cacheline_sync};
 use crate::cxl_write_sync;
-use crate::host::{MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID};
-use crate::l0_api::cxl_primitives::Cacheline;
-use crate::l0_api::cxl_primitives::cxl_read_cacheline_sync;
-use crate::l1_api::barrier::{Barrier, set_barrier};
-use crate::l1_api::cxl_allocs::bitmap::CXLBitMapAlloc;
-use crate::l1_api::ipc::IpcEndpoint;
-use crate::l1_api::mm_alloc_cxl::CXL_ALLOC_MIN_SIZE;
-use crate::l1_api::pipe::NamedPipes;
+use crate::core::host::{MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID};
+use crate::core::allocator::bitmap::CXLBitMapAlloc;
+use crate::core::allocator::CXL_ALLOC_MIN_SIZE;
+use crate::mpi::barrier::{CXLBarrier, set_barrier};
 use log::debug;
 use std::mem::transmute;
 use std::sync::{Arc, OnceLock};
@@ -36,6 +34,56 @@ pub trait CXLSharedState {
     fn required_cxl_shared_state_cachelines_static() -> usize;
     /// Returns how many Cachelines this structure requires when used with dynamic size
     fn required_cxl_shared_state_cachelines(&self) -> usize;
+    /// A unique ID to identify the type
+    fn get_cxl_type_id() -> u64;
+}
+
+// Functions to be used by the CXLSharedState trait implementors.
+
+const TYPE_ID_IDX: usize = 0;
+const REF_COUNTER_IDX: usize = 1;
+const CUSTOM_FIELD_IDX_START: usize = 2;
+const CUSTOM_FIELD_IDX_END: usize = 2;
+/// Creates the allocation metadata for a newly created data structure
+/// Requires external locking.
+pub fn cxl_typed_new_sync<S: CXLSharedState>(
+    base_cl: *mut Cacheline,
+    build: impl FnOnce() -> S,
+) -> S {
+    cxl_write_sync!((base_cl => [
+        (TYPE_ID_IDX, S::get_cxl_type_id()),
+        (REF_COUNTER_IDX, 1)
+    ]));
+    build()
+}
+///Increments the reference counter resident in shared memory.
+/// `build` allows using the unused fields in the `base_cl`.
+/// Requires external locking.
+pub fn cxl_typed_from_cl_sync<S: CXLSharedState>(
+    base_cl: *mut Cacheline,
+    build: impl FnOnce(Cacheline) -> S,
+) -> Option<S> {
+    let meta = cxl_read_cacheline_sync(base_cl);
+    if meta.d[TYPE_ID_IDX] != S::get_cxl_type_id() {
+        log::error!(
+            "cxl type mismatch: expected {}, found {}",
+            S::get_cxl_type_id(),
+            meta.d[TYPE_ID_IDX]
+        );
+        return None;
+    }
+    cxl_write_sync!((base_cl, REF_COUNTER_IDX, meta.d[REF_COUNTER_IDX] + 1));
+    Some(build(meta))
+}
+///A ref counter implementation
+pub fn cxl_typed_drop_guard<S: CXLSharedState>(base_cl: *mut Cacheline) -> bool {
+    let meta = cxl_read_cacheline_sync(base_cl);
+    if meta.d[1] > 1 {
+        cxl_write_sync!((base_cl, 1, meta.d[1] - 1));
+        false
+    } else {
+        true
+    }
 }
 
 /// Header to describe persistent allocation state stored within CXL shared memory.
@@ -116,6 +164,9 @@ impl CXLSharedState for CXLSharedStateHeader {
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         CXLSharedStateHeader::required_cxl_shared_state_cachelines_static()
+    }
+    fn get_cxl_type_id() -> u64 {
+        CXLSharedStateHeader::MAGIC as u64
     }
 }
 
@@ -206,8 +257,8 @@ impl PersistantDataStructs {
 
         // Barrier state structure
         let cl_barrier = next_cl;
-        let barrier = Barrier::init(cl_barrier);
-        next_cl = unsafe { next_cl.add(Barrier::required_cxl_shared_state_cachelines_static()) };
+        let barrier = CXLBarrier::init(cl_barrier);
+        next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
         set_barrier(barrier);
 
         // IPC state structure
@@ -223,7 +274,7 @@ impl PersistantDataStructs {
         // Last is the Allocator
         //next_cl = unsafe{next_cl.add(next_cl.align_offset(CXL_ALLOC_MIN_SIZE))};
 
-        let mut remaining_space = (cxl_shm_size - (next_cl as usize - base as usize)) * 8;
+        let remaining_space = (cxl_shm_size - (next_cl as usize - base as usize)) * 8;
         //println!("ALLOC_MIN_SIZE {CXL_ALLOC_MIN_SIZE}");
         //println!("before remaining_space {remaining_space}");
         //remaining_space -= remaining_space % CXL_ALLOC_MIN_SIZE;
@@ -261,8 +312,8 @@ impl PersistantDataStructs {
 
         // Barrier state structure
         let cl_barrier = next_cl;
-        let barrier = Barrier::from_cl(cl_barrier);
-        next_cl = unsafe { next_cl.add(Barrier::required_cxl_shared_state_cachelines_static()) };
+        let barrier = CXLBarrier::from_cl(cl_barrier).unwrap();
+        next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
         set_barrier(barrier);
 
         // IPC state
@@ -293,10 +344,120 @@ impl PersistantDataStructs {
     }
 }
 
+// +++++++
+
+/// Offset type — relative to the start of the mmap'd region.
+/// Offset 0 == the AllocatorState header itself.
+/// u64::MAX == NULL (unset).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShmOffset(pub u64);
+
+impl ShmOffset {
+    pub const NULL: ShmOffset = ShmOffset(u64::MAX);
+
+    pub fn is_null(self) -> bool {
+        self == Self::NULL
+    }
+}
+
+/// shm_obj_t equivalent — a typed offset + byte length pair.
+/// Upper layer interprets what lives at that offset.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct ShmObj {
+    pub v: ShmOffset,
+}
+
+impl ShmObj {
+    pub const EMPTY: ShmObj = ShmObj { v: ShmOffset::NULL };
+
+    pub fn is_set(self) -> bool {
+        !self.v.is_null()
+    }
+}
+
+/// Magic value written at offset 0 to mark an initialized region.
+/// Choose something distinctive — 0xCXL + version byte.
+pub const ALLOCATOR_MAGIC: u32 = 0xCE110001;
+
+/// The header that lives at byte offset 0 of the mmap'd DAX region.
+///
+/// IMPORTANT: No _Atomic fields. On CXL 2.0 without cache coherency,
+/// Rust/C atomics give you CPU-local ordering only. Visibility across
+/// hosts requires explicit CLWB+SFENCE or non-temporal stores.
+/// Callers are responsible for flush/fence around any field they write.
+///
+/// Layout must stay ABI-stable across hosts — both must agree on this
+/// exact struct. repr(C) + explicit padding if needed.
+#[repr(C)]
+pub struct AllocatorHeader {
+    /// Written last during init, checked first on attach.
+    /// Plain u32 — caller must CLWB+SFENCE after writing, LFENCE before reading.
+    pub magic: u32,
+
+    pub _pad0: u32, // align created to 8 bytes
+
+    /// Unix timestamp of region creation (informational).
+    pub created: i64, // time_t = i64 on 64-bit Linux
+
+    /// Total size of the DAX device as seen at creation time.
+    pub creation_size_bytes: u64,
+
+    /// Bytes currently allocated (maintained by allocator).
+    pub used_bytes: u64,
+
+    /// Soft cap — allocator refuses to go beyond this.
+    pub max_bytes: u64,
+
+    // --- v2 fields ---
+    /// Offset to the first bitvec page (from region start).
+    pub start_bitvec: ShmOffset,
+
+    /// Number of consecutive bitvec pages.
+    pub bitvec_pages: u32,
+
+    pub _pad1: u32,
+
+    /// Offset to start of allocatable memory (after header + bitvec).
+    pub start_mem: ShmOffset,
+
+    /// Lifetime allocation counter — informational / debug only.
+    /// Not safe for cross-host synchronization without explicit flush.
+    pub lifetime_allocations: u64,
+
+    /// Monotonically increasing ID for objects allocated in this region.
+    pub shm_id_counter: u64,
+
+    /// Up to 5 "root pointers" — upper layer registers its top-level
+    /// data structures here so any attaching host can find them.
+    pub user_data: [ShmObj; 5],
+}
+
+impl AllocatorHeader {
+    /// Minimum region size needed to hold just the header.
+    pub const MIN_SIZE: usize = std::mem::size_of::<AllocatorHeader>();
+
+    /// Check if this header looks valid.
+    pub fn is_initialized(&self) -> bool {
+        self.magic == ALLOCATOR_MAGIC
+    }
+}
+
+// Sanity check at compile time — if you add fields and forget padding
+// this will catch layout surprises between C and Rust builds.
+const _: () = {
+    assert!(std::mem::align_of::<AllocatorHeader>() == 8);
+    // Add size assertions here if you pin the C struct size:
+    // assert!(std::mem::size_of::<AllocatorHeader>() == 128);
+};
+
+//++++++++
+
 #[cfg(test)]
 mod test {
-    use crate::host::set_machine_id;
     use crate::cxl::PersistantDataStructs;
+    use crate::core::host::set_machine_id;
 
     #[test]
     fn base() {

@@ -1,10 +1,9 @@
+use crate::core::mutex::CXLMutex;
 use crate::cxl::CXLSharedState;
 use crate::cxl_write_sync;
-use crate::host::MAX_HOSTS;
-use crate::l0_api::cxl_mutex::{PetersonLightLock, TournamentPetersonLock};
-use crate::l0_api::cxl_primitives::Cacheline;
-use crate::l0_api::cxl_primitives::cxl_read_cacheline_sync;
-use crate::l0_api::cxl_ring_buffer::{CXLRingBuffer, RingError};
+use crate::core::host::MAX_HOSTS;
+use crate::core::{Cacheline,cxl_read_cacheline_sync};
+use crate::core::ring_buffer::{CXLRingBuffer, RingError};
 use anyhow::Result;
 use llfree::TreesLock;
 use log::{debug, trace};
@@ -19,27 +18,38 @@ pub struct Pipe {
 }
 
 impl Pipe {
+    #[inline]
     pub fn get_id(&self) -> u64 {
         cxl_read_cacheline_sync(self.base).d[0] as u64
     }
-
+    #[inline]
     fn set_id(&self, id: u64) {
         cxl_write_sync!((self.base, 0, id));
     }
-
+    #[inline]
     pub fn try_push(&mut self, data: &Cacheline) -> Result<(), RingError> {
         self.tx.try_push(data)
     }
-
+    #[inline]
     pub fn try_pop(&mut self) -> Result<Cacheline, RingError> {
         self.rx.try_pop()
     }
 
-    pub fn from_cl(base_cl: *mut Cacheline) -> Self {
-        let rx = CXLRingBuffer::from_cl(unsafe { base_cl.add(1) });
+    pub fn init(base_cl: *mut Cacheline, id: u64) -> Self {
+        trace!("init(pipe {id:?})");
+
+        let p = Pipe::from_cl_sync(base_cl);
+
+        p.set_id(id);
+
+        p
+    }
+
+    pub fn from_cl_sync(base_cl: *mut Cacheline) -> Self {
+        let rx = CXLRingBuffer::from_cl(unsafe { base_cl.add(1) }).unwrap();
         let tx = CXLRingBuffer::from_cl(unsafe {
             base_cl.add(1 + rx.required_cxl_shared_state_cachelines())
-        });
+        }).unwrap();
         let id = cxl_read_cacheline_sync(base_cl).d[0];
         let is_other = cxl_read_cacheline_sync(base_cl).d[1];
         // assert!() /7 TODO assert is_other <=1
@@ -66,28 +76,14 @@ impl Pipe {
         } // TODO else throw because of double destroy
     }
 
-    pub fn clear(base_cl: *mut Cacheline) {
-        cxl_write_sync!((base_cl => [ (0,0) , (1,0u64)]));
-        unsafe {
-            CXLRingBuffer::clear(base_cl.add(1));
-            CXLRingBuffer::clear(
-                base_cl.add(1 + CXLRingBuffer::required_cxl_shared_state_cachelines_static()),
-            );
-        }
+    pub fn clear(&self) {
+        cxl_write_sync!((self.base => [ (0,0) , (1,0u64)]));
+        self.tx.clear_sync();
+        self.rx.clear_sync();
         //let total = Pipe::default().required_cxl_shared_state_cachelines();
         //for i in 0..total {
         //    cl_set_zero(unsafe { base_cl.add(i) });
         //}
-    }
-
-    pub fn init(base_cl: *mut Cacheline, id: u64) -> Self {
-        trace!("init(pipe {id:?})");
-
-        let p = Pipe::from_cl(base_cl);
-
-        p.set_id(id);
-
-        p
     }
 }
 
@@ -99,13 +95,16 @@ impl CXLSharedState for Pipe {
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         Pipe::required_cxl_shared_state_cachelines_static()
     }
+    fn get_cxl_type_id() -> u64 {
+        0x12344321
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct NamedPipes {
     header: *mut Cacheline,
     cl_lock: *mut Cacheline,
-    lock: TournamentPetersonLock,
+    lock: CXLMutex,
     cl_pipes: *mut Cacheline,
 }
 
@@ -116,12 +115,13 @@ impl NamedPipes {
         let mut next_cl = unsafe { base.add(1) };
 
         let cl_lock = next_cl;
-        let tpl = TournamentPetersonLock::init(cl_lock, MAX_HOSTS);
+        let tpl = CXLMutex::init(cl_lock, MAX_HOSTS);
         next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
 
         let pipe_size = Pipe::default().required_cxl_shared_state_cachelines();
         for n in 0..MAX_PIPES {
-            Pipe::clear(unsafe { next_cl.add(n * pipe_size) });
+            // TODO this should be init instead?
+            Pipe::from_cl_sync(unsafe { next_cl.add(n * pipe_size) });
         }
 
         NamedPipes {
@@ -140,7 +140,7 @@ impl NamedPipes {
         let mut next_cl = unsafe { base.add(1) };
 
         let cl_lock = next_cl;
-        let tpl = TournamentPetersonLock::from_cl(cl_lock);
+        let tpl = CXLMutex::from_cl_sync(cl_lock).unwrap();
         next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
 
         Self {
@@ -166,7 +166,7 @@ impl NamedPipes {
             }
             if (refcnt > 0) && (npid == id) {
                 debug!("found id {id} @ {n}");
-                let p = Pipe::from_cl(unsafe { self.cl_pipes.add(offset) });
+                let p = Pipe::from_cl_sync(unsafe { self.cl_pipes.add(offset) });
                 self.lock.unlock();
                 return Some(p);
             }
@@ -192,13 +192,16 @@ impl CXLSharedState for NamedPipes {
         //unimplemented!(); // returns worst-case storage for this use-case (we don't need sync for more than MAX_HOST!
         let tlspace = 1
             + ((MAX_HOSTS + MAX_HOSTS / 2)
-                * PetersonLightLock::required_cxl_shared_state_cachelines_static());
+                * CXLMutex::required_cxl_shared_state_cachelines_static());
         1 + tlspace + Pipe::required_cxl_shared_state_cachelines_static() * MAX_PIPES
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         // Header + lock + MAX_PIPES * Pipe
         1 + self.lock.required_cxl_shared_state_cachelines()
             + Pipe::required_cxl_shared_state_cachelines_static() * MAX_PIPES
+    }
+    fn get_cxl_type_id() -> u64 {
+        0x789456
     }
 }
 
@@ -208,7 +211,7 @@ unsafe impl Sync for NamedPipes {}
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::l0_api::cxl_primitives::Cacheline;
+    use crate::core::Cacheline;
     use crate::utils::open_test_cxl_dev;
     use std::thread;
     use std::time::Duration;

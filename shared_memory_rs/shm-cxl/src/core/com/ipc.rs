@@ -13,9 +13,9 @@
 
 use crate::cxl::CXLSharedState;
 use crate::cxl_write_sync;
-use crate::host::{self, PeerID, PeerMachineID};
-use crate::l0_api::cxl_primitives::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
-use crate::l0_api::cxl_ring_buffer::{CXLRingBuffer, RingError};
+use crate::core::host::{self, PeerID, PeerMachineID};
+use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
+use crate::core::ring_buffer::{CXLRingBuffer, RingError};
 use anyhow::{Result, anyhow};
 use log::trace;
 use std::time::{Duration, Instant};
@@ -81,6 +81,7 @@ impl IpcEndpoint {
         let idx = IpcEndpoint::ring_index(src, dst, n) as isize;
         trace!("ring_base_cl {src} {dst} {n} -> {idx}");
         let stride = CXLRingBuffer::from_cl(IpcEndpoint::rb_start(base))
+            .unwrap()
             .required_cxl_shared_state_cachelines() as isize;
         unsafe { IpcEndpoint::rb_start(base).offset(idx * stride) }
     }
@@ -128,20 +129,26 @@ impl IpcEndpoint {
                 continue;
             }
             let peer_id = PeerID::from_machine_id(peer_id_m);
-            let rb_write = Some(CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
-                base,
-                host_id.machine_id,
-                peer_id.machine_id,
-                n_hosts.into(),
-            )));
+            let rb_write = Some(
+                CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
+                    base,
+                    host_id.machine_id,
+                    peer_id.machine_id,
+                    n_hosts.into(),
+                ))
+                .unwrap(),
+            );
             writers[(peer_id_m - 1) as usize] = rb_write;
             trace!("{} - {peer_id_m}: {rb_write:?}", host_id.machine_id);
-            let rb_read = Some(CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
-                base,
-                peer_id.machine_id,
-                host_id.machine_id,
-                n_hosts.into(),
-            )));
+            let rb_read = Some(
+                CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
+                    base,
+                    peer_id.machine_id,
+                    host_id.machine_id,
+                    n_hosts.into(),
+                ))
+                .unwrap(),
+            );
             readers[(peer_id_m - 1) as usize] = rb_read;
             trace!("{} - {peer_id_m}: {rb_read:?}", host_id.machine_id);
         }
@@ -283,13 +290,16 @@ impl CXLSharedState for IpcEndpoint {
         let rings_needed = (self.n_hosts * (self.n_hosts.saturating_sub(1))) as usize / 2;
         1 + rings_needed
     }
+    fn get_cxl_type_id() -> u64 {
+        1234
+    }
 }
 
 #[cfg(test)]
 mod test {
-    use crate::host::{PeerID,PeerMachineID,set_machine_id};
-    use crate::l1_api::ipc::Cacheline;
-    use crate::l1_api::ipc::IpcEndpoint;
+    use crate::core::host::{PeerID, PeerMachineID, set_machine_id};
+    use crate::core::Cacheline;
+    use crate::core::com::ipc::IpcEndpoint;
     use crate::utils::open_test_cxl_dev;
     use std::thread;
 

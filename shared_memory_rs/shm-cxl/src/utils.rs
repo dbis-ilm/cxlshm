@@ -1,6 +1,6 @@
-use crate::header::AllocatorHeader;
-use crate::host::{MAX_HOSTS, get_hostname, set_machine_cnt, set_machine_id};
-use crate::l0_api::cxl_primitives::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
+use crate::core::host::{MAX_HOSTS, get_hostname, set_machine_cnt, set_machine_id};
+use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
+use crate::cxl::AllocatorHeader;
 use crate::{ShmError, cxl_write_sync};
 use libc::{major, minor};
 use std::collections::hash_map::DefaultHasher;
@@ -206,11 +206,6 @@ pub fn now_sec() -> u64 {
         .duration_since(time::SystemTime::UNIX_EPOCH)
         .unwrap()
         .as_secs()
-}
-
-///Uses CXL shared memory to coordinate IDs with another host using the same function
-pub fn two_host_sync_barrier(base_addr: *mut Cacheline) -> u16 {
-    return init_n_host_ids(base_addr, 2, None);
 }
 
 ///Uses CXL shared memory to coordinate IDs with another host using the same function

@@ -1,8 +1,8 @@
 use crate::cxl::PersistantDataStructs;
 use crate::cxl_write_sync;
-use crate::l0_api::cxl_primitives::Cacheline;
-use crate::host::PeerID;
-use crate::l1_api::mm_alloc_os;
+use crate::core::Cacheline;
+use crate::core::host::PeerID;
+use crate::core::allocator::os::OSAlloc;
 use allocator_api2::alloc::Allocator;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -159,7 +159,7 @@ impl MemoryManager {
     pub fn mm_init(provider: Vec<ExternalMemProvider>) -> Result<Self> {
         // LOCAL mem handling
         // Is there actually anythig we need to do?
-        let os_alloc = mm_alloc_os::OSAlloc::create();
+        let os_alloc = OSAlloc::create();
         let box_os_alloc = Box::new(os_alloc);
         let mut box_cxl_alloc: Box<dyn Allocator> = Box::new(os_alloc);
         let box_accel_alloc = Box::new(os_alloc);

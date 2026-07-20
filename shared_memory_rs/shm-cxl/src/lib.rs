@@ -1,10 +1,14 @@
-pub mod error;
-pub mod header;
-pub mod l0_api;
-pub mod l1_api;
-pub mod utils;
 pub mod cxl;
-pub mod host;
+
+// The base crate
+pub mod core;
+// Implements MPI primitives
+pub mod mpi;
+// Implements IP-over-CXL
+pub mod ip;
+
+pub mod utils;
+pub mod error;
 
 pub use error::{Result, ShmError};
 

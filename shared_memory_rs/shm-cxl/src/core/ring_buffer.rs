@@ -5,14 +5,14 @@
 //!
 //! - Counters are monotonically increasing u64; index = counter % RING_CAPACITY.
 
+use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::CXLSharedState;
 use crate::cxl_write_sync;
-use crate::l0_api::cxl_primitives::{
-    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync,
-};
-use log::trace;
+use log::{error, trace};
 
 pub const RING_CAPACITY: usize = 13;
+
+const VALID_MARKER: u64 = 0x12120013;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingError {
@@ -24,55 +24,64 @@ pub enum RingError {
 /// It also ensures that only authorized PeerIDs read or write.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CXLRingBuffer {
-    base: *mut Cacheline,
+    meta: *mut Cacheline,
     local_tail_counter: u64,
     local_head_counter: u64,
 }
 
 impl CXLRingBuffer {
+    #[inline]
+    fn meta(&self) -> *mut Cacheline {
+        self.meta
+    }
+    #[inline]
     fn head_cl(&self) -> *mut Cacheline {
-        self.base
+        unsafe { self.meta.add(1) }
     }
+    #[inline]
     fn tail_cl(&self) -> *mut Cacheline {
-        unsafe { self.base.add(1) }
+        unsafe { self.meta.add(2) }
     }
+    #[inline]
     fn slots(&self) -> *mut Cacheline {
-        unsafe { self.base.add(2) }
+        unsafe { self.meta.add(3) }
     }
 
-    pub fn from_cl(base_cl: *mut Cacheline) -> Self {
+    /// Create a ringbuffer structue at `base_cl`.
+    pub fn init(base_cl: *mut Cacheline) -> Self {
+        trace!("CXLRingBuffer::init({base_cl:?})");
+
+        let rb = CXLRingBuffer {
+            meta: base_cl,
+            local_tail_counter: 0,
+            local_head_counter: 0,
+        };
+        cxl_write_cl_sync(rb.meta(), &Cacheline::from_b0(VALID_MARKER));
+        rb.clear_sync();
+        rb
+    }
+
+    /// Recreate a RingBuffer from its shared state
+    pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
+        let meta = cxl_read_cacheline_sync(base_cl);
+        if meta.d[0] != VALID_MARKER {
+            error!("invalid marker at given Cacheline");
+            return None;
+        }
         let mut rb = CXLRingBuffer {
-            base: base_cl,
+            meta: base_cl,
             local_tail_counter: 0,
             local_head_counter: 0,
         };
         rb.local_head_counter = cxl_read_cacheline_sync(rb.head_cl()).d[0];
         rb.local_tail_counter = cxl_read_cacheline_sync(rb.tail_cl()).d[0];
-        rb
+        Some(rb)
     }
 
-    /// Create a ringbuffer structue at `base_cl`.
-    pub fn init(base_cl: *mut Cacheline) -> Self {
-        trace!("init({base_cl:?})");
-
-        let rb = CXLRingBuffer {
-            base: base_cl,
-            local_tail_counter: 0,
-            local_head_counter: 0,
-        };
-
-        // Clear head and tail cachelines
-        cl_set_zero_sync(rb.head_cl());
-        cl_set_zero_sync(rb.tail_cl());
-
-        rb
-    }
-
-    pub fn clear(base_cl: *mut Cacheline) {
-        // clear head
-        cxl_write_sync!((base_cl, 0, 0));
-        // clear tail
-        cxl_write_sync!((base_cl.add(1), 0, 0));
+    #[inline]
+    pub fn clear_sync(&self) {
+        cl_set_zero_sync(self.head_cl());
+        cl_set_zero_sync(self.tail_cl());
     }
 
     fn is_empty(&mut self) -> bool {
@@ -149,18 +158,17 @@ impl CXLSharedState for CXLRingBuffer {
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         CXLRingBuffer::required_cxl_shared_state_cachelines_static()
     }
+    fn get_cxl_type_id() -> u64 {
+        VALID_MARKER
+    }
 }
 
 #[cfg(test)]
 mod test {
-    use crate::{
-        cxl_write_sync,
-        l0_api::{
-            cxl_primitives::Cacheline,
-            cxl_ring_buffer::{CXLRingBuffer, RING_CAPACITY, RingError},
-        },
-        utils::open_test_cxl_dev,
-    };
+    use super::*;
+    use crate::cxl_write_sync;
+    use crate::core::{Cacheline};
+    use crate::utils::open_test_cxl_dev;
     use std::thread;
     use std::time::SystemTime;
 
@@ -291,7 +299,7 @@ mod test {
             );
         });
         let con = thread::spawn(move || {
-            let mut rb = CXLRingBuffer::from_cl(mem_ptr as *mut Cacheline);
+            let mut rb = CXLRingBuffer::from_cl(mem_ptr as *mut Cacheline).unwrap();
             let mut stalled = 0;
             let start = SystemTime::now();
             for _i in 0..target {

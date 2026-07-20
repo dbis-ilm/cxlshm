@@ -1,10 +1,8 @@
+use crate::core::allocator::common::CXL_ALLOC_MIN_SIZE;
+use crate::core::host::{MAX_HOSTS, PeerID};
+use crate::core::mutex::CXLMutex;
+use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::CXLSharedState;
-use crate::host::{MAX_HOSTS, PeerID};
-use crate::l0_api::cxl_mutex::TournamentPetersonLock;
-use crate::l0_api::cxl_primitives::Cacheline;
-use crate::l0_api::cxl_primitives::cxl_read_cacheline_sync;
-use crate::l0_api::cxl_primitives::cxl_write_cl_sync;
-use crate::l1_api::mm_alloc_cxl::CXL_ALLOC_MIN_SIZE;
 use crate::utils::align_down_mut;
 use crate::utils::align_up_mut;
 
@@ -88,7 +86,7 @@ impl<'a> CXLAlloc<'a> {
 
         // Lock
         let cl_tpl = next_cl;
-        let lock_cachelines = TournamentPetersonLock::calc_size(MAX_HOSTS);
+        let lock_cachelines = CXLMutex::calc_size(MAX_HOSTS);
         next_cl = unsafe { next_cl.add(lock_cachelines) };
 
         // Cast all required pointers for metadata management
@@ -133,7 +131,7 @@ impl<'a> CXLAlloc<'a> {
             pages,
         } = Self::calc_layout(base, cxl_mem_size);
 
-        let tpl = Box::new(TournamentPetersonLock::from_cl(lock));
+        let tpl = Box::new(CXLMutex::from_cl_sync(lock).unwrap());
 
         let tiering = CXLAlloc::node_policy();
         let meta = LLFree::metadata_size(&tiering, pages);
@@ -194,7 +192,7 @@ impl<'a> CXLAlloc<'a> {
         init_data.d[0] = cxl_mem_size as u64;
 
         // Lock
-        let tpl = Box::new(TournamentPetersonLock::init(lock, MAX_HOSTS));
+        let tpl = Box::new(CXLMutex::init(lock, MAX_HOSTS));
 
         let tiering = CXLAlloc::node_policy();
         let meta = LLFree::metadata_size(&tiering, pages);
@@ -250,6 +248,9 @@ impl CXLSharedState for CXLAlloc<'_> {
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         (self.free_space_start as usize - self.header as usize) / 64
+    }
+    fn get_cxl_type_id() -> u64 {
+        0x876543210
     }
 }
 
@@ -319,7 +320,8 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::l1_api::memory_management::{ExternalMemProvider, Flags, MemoryManager};
+    use crate::core::allocator::os::OSAlloc;
+    use crate::core::allocator::memory_management::{ExternalMemProvider, Flags, MemoryManager};
     use crate::utils::{DEFAULT_DEVDAX_MEM_SIZE, DEFAULT_DEVDAX_PATH, open_cxl_daxdev};
     use allocator_api2::alloc::{Allocator, Layout};
     use llfree::{Alloc, TREE_FRAMES, frame::Frame};
@@ -331,7 +333,7 @@ mod tests {
     fn base() {
         let (cxl_dev, cxl_mem_size) = crate::utils::open_test_cxl_dev();
 
-        let os_alloc = crate::l1_api::mm_alloc_os::OSAlloc::create();
+        let os_alloc = OSAlloc::create();
         let cxl_alloc = CXLAlloc::init(cxl_dev, cxl_mem_size, os_alloc);
         info!("CXLAlloc::create");
 

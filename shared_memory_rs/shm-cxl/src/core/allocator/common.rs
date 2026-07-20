@@ -1,4 +1,4 @@
-use crate::l0_api::cxl_primitives::Cacheline;
+use crate::core::Cacheline;
 
 pub const CXL_ALLOC_MIN_SIZE: usize = 2 << 20;
 

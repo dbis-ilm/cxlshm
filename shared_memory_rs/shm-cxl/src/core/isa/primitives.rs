@@ -1,4 +1,4 @@
-use crate::l0_api::cxl_primitives::Cacheline;
+use crate::core::Cacheline;
 
 // Call a flush on the given address to ensure data is written to the backing memory
 #[inline]
@@ -50,18 +50,6 @@ pub fn store_fence() {
     }
 }
 
-// sync
-#[inline]
-pub fn flush_sync(ptr: *mut Cacheline) {
-    flush(ptr);
-    store_fence(); // TODO not sure if this is correct?
-}
-#[inline]
-pub fn invalidate_sync(ptr: *mut Cacheline) {
-    invalidate(ptr);
-    load_fence();
-}
-
 // range variants
 
 pub fn range_flush(ptr: *mut Cacheline, len: usize) {
@@ -73,18 +61,4 @@ pub fn range_invalidate(ptr: *mut Cacheline, len: usize) {
     for i in 0..len {
         invalidate(unsafe { ptr.add(i) });
     }
-}
-
-pub fn range_flush_sync(ptr: *mut Cacheline, len: usize) {
-    for i in 0..len {
-        flush(unsafe { ptr.add(i) });
-    }
-    store_fence();
-}
-
-pub fn range_invalidate_sync(ptr: *mut Cacheline, len: usize) {
-    for i in 0..len {
-        flush(unsafe { ptr.add(i) });
-    }
-    store_fence();
 }

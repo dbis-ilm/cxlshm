@@ -3,19 +3,19 @@ use dimes2026::utils::{
     Cli, JoinKey, RowID, TableRow, get_build_table_simple, get_probe_table_simple,
 };
 use shm_cxl::allocator_api2::alloc::Allocator;
-use shm_cxl::l0_api::cxl_hash_map::CXLHashMap;
-use shm_cxl::l0_api::cxl_primitives::Cacheline;
-use shm_cxl::host::{
+use shm_cxl::core::hash_map::CXLHashMap;
+use shm_cxl::core::Cacheline;
+use shm_cxl::core::host::{
     PeerMachineID, get_machine_cnt, get_machine_id, set_machine_cnt, set_machine_id,
 };
-use shm_cxl::l1_api::barrier::barrier_wait_all;
+use shm_cxl::mpi::barrier::barrier_wait_all;
 use shm_cxl::cxl::{PersistantDataStructs, cl_to_offset, offset_to_cl};
-use shm_cxl::l1_api::cxl_allocs::bitmap::CXLBitMapAlloc;
+use shm_cxl::core::allocator::CXLBitMapAlloc;
 use shm_cxl::utils::{FnvBuildHasher, FnvHashMap, init_n_host_ids, open_test_cxl_dev};
 use std::alloc::Layout;
 use std::fs::File;
 use std::hash::{Hash, Hasher};
-use std::io::{self, BufReader, prelude::*};
+use std::io::{BufReader, prelude::*};
 use std::process::exit;
 use std::time::{self, Duration};
 
