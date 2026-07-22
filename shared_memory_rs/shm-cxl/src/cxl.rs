@@ -10,6 +10,13 @@ use std::mem::transmute;
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
+
+// ---------------------------------------------------------------------
+// Global offset is used to determine correct pointers from CXL offsets
+// ---------------------------------------------------------------------
+
+
+
 static GLOBAL_OFFSET_BASE: OnceLock<u64> = OnceLock::new();
 pub fn set_global_offset(offset_base: u64) {
     GLOBAL_OFFSET_BASE
@@ -23,11 +30,15 @@ pub fn offset_to_cl(offset: u64) -> *mut Cacheline {
     unsafe { (*GLOBAL_OFFSET_BASE.get().unwrap() as *mut Cacheline).add(offset as usize) }
 }
 
+
 // ------------------------------------------------------
 // CXL Shared Memory Data Structures
 // ------------------------------------------------------
 
-//
+
+/// A trait that enables CXL functionality for shared data structures
+/// Implementing it allows using cxl_typed_* functions to have
+/// ref counter behaviour.
 pub trait CXLSharedState {
     /// Returns amount of Cacheline are required for the static version
     /// 0 -> indicate that this struct cant be used as static variant
@@ -38,15 +49,16 @@ pub trait CXLSharedState {
     fn get_cxl_type_id() -> u64;
 }
 
-// Functions to be used by the CXLSharedState trait implementors.
-
 const TYPE_ID_IDX: usize = 0;
 const REF_COUNTER_IDX: usize = 1;
-const CUSTOM_FIELD_IDX_START: usize = 2;
-const CUSTOM_FIELD_IDX_END: usize = 2;
-/// Creates the allocation metadata for a newly created data structure
+
+pub const CUSTOM_FIELD_IDX_START: usize = 2;
+pub const CUSTOM_FIELD_IDX_END: usize = 7;
+
+/// Creates the allocation metadata for a newly created data structure.
+/// Allows
 /// Requires external locking.
-pub fn cxl_typed_new_sync<S: CXLSharedState>(
+pub fn cxl_typed_new_sync_with_builder<S: CXLSharedState>(
     base_cl: *mut Cacheline,
     build: impl FnOnce() -> S,
 ) -> S {
@@ -56,6 +68,18 @@ pub fn cxl_typed_new_sync<S: CXLSharedState>(
     ]));
     build()
 }
+
+/// Creates the allocation metadata for a newly created data structure.
+/// Requires external locking.
+pub fn cxl_typed_new_sync<S: CXLSharedState>(
+    base_cl: *mut Cacheline,
+) {
+    cxl_write_sync!((base_cl => [
+        (TYPE_ID_IDX, S::get_cxl_type_id()),
+        (REF_COUNTER_IDX, 1)
+    ]));
+}
+
 ///Increments the reference counter resident in shared memory.
 /// `build` allows using the unused fields in the `base_cl`.
 /// Requires external locking.
@@ -75,6 +99,7 @@ pub fn cxl_typed_from_cl_sync<S: CXLSharedState>(
     cxl_write_sync!((base_cl, REF_COUNTER_IDX, meta.d[REF_COUNTER_IDX] + 1));
     Some(build(meta))
 }
+
 ///A ref counter implementation
 pub fn cxl_typed_drop_guard<S: CXLSharedState>(base_cl: *mut Cacheline) -> bool {
     let meta = cxl_read_cacheline_sync(base_cl);
@@ -85,6 +110,12 @@ pub fn cxl_typed_drop_guard<S: CXLSharedState>(base_cl: *mut Cacheline) -> bool 
         true
     }
 }
+
+
+// ------------------------------------------------------
+// CXL Shared State Header
+// ------------------------------------------------------
+
 
 /// Header to describe persistent allocation state stored within CXL shared memory.
 /// Using this struct will yield a copy which represents the state during intial read.
@@ -248,6 +279,7 @@ impl PersistantDataStructs {
         debug!("<------------------------------------------->");
     }
 
+    ///
     pub fn init(base: *mut Cacheline, cxl_shm_size: usize) -> PersistantDataStructs {
         set_global_offset(base as u64);
 
@@ -304,7 +336,7 @@ impl PersistantDataStructs {
     }
 
     ///
-    pub fn from_cl(base: *mut Cacheline) -> PersistantDataStructs {
+    pub fn from_cl_sync(base: *mut Cacheline) -> PersistantDataStructs {
         set_global_offset(base as u64);
 
         let header = CXLSharedStateHeader::from_cl(base);
@@ -468,7 +500,7 @@ mod test {
         let pds = PersistantDataStructs::init(dev, size);
         println!("{pds:?}");
 
-        let pds2 = PersistantDataStructs::from_cl(dev);
+        let pds2 = PersistantDataStructs::from_cl_sync(dev);
         println!("{pds2:?}");
 
         assert_eq!(pds.base, pds2.base);

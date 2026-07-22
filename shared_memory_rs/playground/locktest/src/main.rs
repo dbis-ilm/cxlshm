@@ -176,7 +176,7 @@ fn main() {
         persist = PersistantDataStructs::init(dev, size);
     } else {
         thread::sleep(time::Duration::from_millis(100)); // "force" 0 to be first
-        persist = PersistantDataStructs::from_cl(dev);
+        persist = PersistantDataStructs::from_cl_sync(dev);
     }
 
     println!("cxl init done");

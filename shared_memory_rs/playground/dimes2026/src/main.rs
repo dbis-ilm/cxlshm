@@ -223,7 +223,7 @@ fn main() {
                     }
                 }
             } else {
-                persist = PersistantDataStructs::from_cl(dev);
+                persist = PersistantDataStructs::from_cl_sync(dev);
                 /*
                 // Get shared build side table
                 let (_,bt_cl) = persist

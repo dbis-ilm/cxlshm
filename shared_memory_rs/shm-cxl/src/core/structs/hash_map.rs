@@ -38,7 +38,7 @@ where
     // Remote state
     // ------------
     // Metadata
-    base: *mut Cacheline,
+    base_cl: *mut Cacheline,
     // Cachlines that contain the offsets
     cl_bucket_offsets: *mut Cacheline,
     // Per Bucket lock
@@ -58,8 +58,9 @@ impl<A> CXLHashMap<A>
 where
     A: Allocator,
 {
+    #[inline]
     pub fn get_base(&self) -> *mut Cacheline {
-        self.base
+        self.base_cl
     }
 
     /// `offset_base` is used to calculate all offsets.
@@ -119,7 +120,7 @@ where
             bucket_default_capacity,
             offset_base,
             alloc,
-            base,
+            base_cl: base,
             cl_bucket_offsets,
             cl_bucket_locks,
             lock_size_in_cls: lock_size,
@@ -152,7 +153,7 @@ where
             bucket_default_capacity,
             offset_base,
             alloc,
-            base: addr,
+            base_cl: addr,
             cl_bucket_offsets,
             cl_bucket_locks,
             lock_size_in_cls,

@@ -1,9 +1,8 @@
+use crate::core::host::MAX_HOSTS;
 use crate::core::mutex::CXLMutex;
+use crate::core::{CXLRingBuffer, Cacheline, RingError, cxl_read_cacheline_sync};
 use crate::cxl::CXLSharedState;
 use crate::cxl_write_sync;
-use crate::core::host::MAX_HOSTS;
-use crate::core::{Cacheline,cxl_read_cacheline_sync};
-use crate::core::ring_buffer::{CXLRingBuffer, RingError};
 use anyhow::Result;
 use llfree::TreesLock;
 use log::{debug, trace};
@@ -49,7 +48,8 @@ impl Pipe {
         let rx = CXLRingBuffer::from_cl(unsafe { base_cl.add(1) }).unwrap();
         let tx = CXLRingBuffer::from_cl(unsafe {
             base_cl.add(1 + rx.required_cxl_shared_state_cachelines())
-        }).unwrap();
+        })
+        .unwrap();
         let id = cxl_read_cacheline_sync(base_cl).d[0];
         let is_other = cxl_read_cacheline_sync(base_cl).d[1];
         // assert!() /7 TODO assert is_other <=1

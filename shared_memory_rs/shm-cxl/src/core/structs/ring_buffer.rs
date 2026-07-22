@@ -6,13 +6,11 @@
 //! - Counters are monotonically increasing u64; index = counter % RING_CAPACITY.
 
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
-use crate::cxl::CXLSharedState;
+use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync_with_builder};
 use crate::cxl_write_sync;
-use log::{error, trace};
+use log::trace;
 
 pub const RING_CAPACITY: usize = 13;
-
-const VALID_MARKER: u64 = 0x12120013;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingError {
@@ -31,10 +29,6 @@ pub struct CXLRingBuffer {
 
 impl CXLRingBuffer {
     #[inline]
-    fn meta(&self) -> *mut Cacheline {
-        self.meta
-    }
-    #[inline]
     fn head_cl(&self) -> *mut Cacheline {
         unsafe { self.meta.add(1) }
     }
@@ -49,33 +43,29 @@ impl CXLRingBuffer {
 
     /// Create a ringbuffer structue at `base_cl`.
     pub fn init(base_cl: *mut Cacheline) -> Self {
-        trace!("CXLRingBuffer::init({base_cl:?})");
-
-        let rb = CXLRingBuffer {
-            meta: base_cl,
-            local_tail_counter: 0,
-            local_head_counter: 0,
-        };
-        cxl_write_cl_sync(rb.meta(), &Cacheline::from_b0(VALID_MARKER));
-        rb.clear_sync();
-        rb
+        cxl_typed_new_sync_with_builder::<Self>(base_cl, || {
+            let rb = CXLRingBuffer {
+                meta: base_cl,
+                local_tail_counter: 0,
+                local_head_counter: 0,
+            };
+            rb.clear_sync();
+            rb
+        })
     }
 
     /// Recreate a RingBuffer from its shared state
     pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
-        let meta = cxl_read_cacheline_sync(base_cl);
-        if meta.d[0] != VALID_MARKER {
-            error!("invalid marker at given Cacheline");
-            return None;
-        }
-        let mut rb = CXLRingBuffer {
-            meta: base_cl,
-            local_tail_counter: 0,
-            local_head_counter: 0,
-        };
-        rb.local_head_counter = cxl_read_cacheline_sync(rb.head_cl()).d[0];
-        rb.local_tail_counter = cxl_read_cacheline_sync(rb.tail_cl()).d[0];
-        Some(rb)
+        cxl_typed_from_cl_sync::<Self>(base_cl, |_m| {
+            let mut rb = CXLRingBuffer {
+                meta: base_cl,
+                local_tail_counter: 0,
+                local_head_counter: 0,
+            };
+            rb.local_head_counter = cxl_read_cacheline_sync(rb.head_cl()).d[0];
+            rb.local_tail_counter = cxl_read_cacheline_sync(rb.tail_cl()).d[0];
+            rb
+        })
     }
 
     #[inline]
@@ -115,7 +105,7 @@ impl CXLRingBuffer {
 
     ///
     pub fn try_push(&mut self, entry: &Cacheline) -> Result<(), RingError> {
-        trace!("try_push");
+        trace!("CXLRingBuffer::try_push");
         if self.is_full() {
             return Err(RingError::Full);
         }
@@ -131,8 +121,9 @@ impl CXLRingBuffer {
         Ok(())
     }
 
+    ///
     pub fn try_pop(&mut self) -> Result<Cacheline, RingError> {
-        trace!("try_pop");
+        trace!("CXLRingBuffer::try_pop");
         if self.is_empty() {
             return Err(RingError::Empty);
         }
@@ -159,15 +150,15 @@ impl CXLSharedState for CXLRingBuffer {
         CXLRingBuffer::required_cxl_shared_state_cachelines_static()
     }
     fn get_cxl_type_id() -> u64 {
-        VALID_MARKER
+        0x12120013
     }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::core::Cacheline;
     use crate::cxl_write_sync;
-    use crate::core::{Cacheline};
     use crate::utils::open_test_cxl_dev;
     use std::thread;
     use std::time::SystemTime;

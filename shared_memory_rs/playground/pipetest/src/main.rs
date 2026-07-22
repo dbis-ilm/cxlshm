@@ -34,7 +34,7 @@ fn main() {
     if myid == 0 {
         persist = PersistantDataStructs::init(dev, size);
     } else {
-        persist = PersistantDataStructs::from_cl(dev);
+        persist = PersistantDataStructs::from_cl_sync(dev);
     }
 
     let named_pipes = persist.named_pipes;

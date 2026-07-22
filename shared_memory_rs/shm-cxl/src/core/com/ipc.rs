@@ -15,7 +15,7 @@ use crate::cxl::CXLSharedState;
 use crate::cxl_write_sync;
 use crate::core::host::{self, PeerID, PeerMachineID};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
-use crate::core::ring_buffer::{CXLRingBuffer, RingError};
+use crate::core::structs::{CXLRingBuffer, RingError};
 use anyhow::{Result, anyhow};
 use log::trace;
 use std::time::{Duration, Instant};
