@@ -2,7 +2,7 @@ use crate::core::mutex::CXLMutex;
 use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync, range_invalidate,
 };
-use crate::cxl::{CXLSharedState, cl_to_offset, offset_to_cl};
+use crate::cxl::{CXLSharedState};
 use crate::cxl_write_sync;
 use allocator_api2::alloc::Allocator;
 use llfree::TreesLock;
@@ -184,7 +184,7 @@ where
         trace!(
             "get_bucket_offset_sync(bucket_idx:{bucket_idx}) -> start:{:p} bucket_cl_offset:{:} u64_idx:{u64_idx} {cl:?} -> offset_is:{offset}",
             self.cl_bucket_offsets,
-            cl_to_offset(bucket_cl),
+            Cacheline::ptr_to_offset(bucket_cl),
         );
         offset
     }
@@ -200,7 +200,7 @@ where
         trace!(
             "set_bucket_offset(bucket_idx:{bucket_idx} offset:{offset}) -> start:{:p} bucket_cl_offset:{:} u64_idx:{u64_idx} {cl:?}",
             self.cl_bucket_offsets,
-            cl_to_offset(bucket_cl),
+            Cacheline::ptr_to_offset(bucket_cl),
         );
     }
 
@@ -221,12 +221,12 @@ where
             true => {
                 let bucket =
                     CXLHashMapBucket::new(self.bucket_default_capacity, self.alloc.clone());
-                self.set_bucket_offset_sync(bucket_idx, cl_to_offset(bucket.get_base()));
+                self.set_bucket_offset_sync(bucket_idx, Cacheline::ptr_to_offset(bucket.get_base()));
                 bucket
             }
             // Append to existing bucket
             false => {
-                CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone())
+                CXLHashMapBucket::from_cl_sync(Cacheline::ptr_from_offset(bucket_offset), self.alloc.clone())
             }
         }
         .insert_sync(key, value);
@@ -246,7 +246,7 @@ where
         match bucket_offset == 0 {
             true => {}
             false => {
-                CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone())
+                CXLHashMapBucket::from_cl_sync(Cacheline::ptr_from_offset(bucket_offset), self.alloc.clone())
                     .remove(key)
             }
         };
@@ -266,7 +266,7 @@ where
         trace!(
             "get_bucket_offset(bucket_idx:{bucket_idx}) -> start:{:p} bucket_cl_offset:{:} u64_idx:{u64_idx} {cl:?} -> offset_is:{offset}",
             self.cl_bucket_offsets,
-            cl_to_offset(bucket_cl),
+            Cacheline::ptr_to_offset(bucket_cl),
         );
         offset
     }
@@ -278,7 +278,7 @@ where
             match bucket_offset == 0 {
                 true => {}
                 false => {
-                    CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone())
+                    CXLHashMapBucket::from_cl_sync(Cacheline::ptr_from_offset(bucket_offset), self.alloc.clone())
                         .invalidate()
                 }
             };
@@ -289,7 +289,7 @@ where
         for i in 0..self.buckets {
             let bucket_offset = self.get_bucket_offset(i as usize);
             if bucket_offset != 0 {
-                CXLHashMapBucket::from_cl(offset_to_cl(bucket_offset), self.alloc.clone()).flush();
+                CXLHashMapBucket::from_cl(Cacheline::ptr_from_offset(bucket_offset), self.alloc.clone()).flush();
             }
         }
     }*/
@@ -312,7 +312,7 @@ where
             true => vec![],
             false => {
                 let b =
-                    CXLHashMapBucket::from_cl_sync(offset_to_cl(bucket_offset), self.alloc.clone());
+                    CXLHashMapBucket::from_cl_sync(Cacheline::ptr_from_offset(bucket_offset), self.alloc.clone());
                 self.read_cache[bucket_idx] = Some(b);
                 self.get_values(key)
             }

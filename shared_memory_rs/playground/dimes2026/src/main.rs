@@ -9,7 +9,7 @@ use shm_cxl::core::host::{
     PeerMachineID, get_machine_cnt, get_machine_id, set_machine_cnt, set_machine_id,
 };
 use shm_cxl::mpi::barrier::barrier_wait_all;
-use shm_cxl::cxl::{PersistantDataStructs, cl_to_offset, offset_to_cl};
+use shm_cxl::cxl::PersistantDataStructs;
 use shm_cxl::core::allocator::CXLBitMapAlloc;
 use shm_cxl::utils::{FnvBuildHasher, FnvHashMap, init_n_host_ids, open_test_cxl_dev};
 use std::alloc::Layout;
@@ -217,7 +217,7 @@ fn main() {
                             .ipc
                             .try_send_to(
                                 i as PeerMachineID,
-                                &Cacheline::from_b0(cl_to_offset(hm.get_base())),
+                                &Cacheline::from_b0(Cacheline::ptr_to_offset(hm.get_base())),
                             )
                             .unwrap();
                     }
@@ -246,7 +246,7 @@ fn main() {
                     .ipc
                     .try_pop_from(1 as PeerMachineID, Some(Duration::from_millis(100)))
                     .unwrap();
-                hm = CXLHashMap::from_cl_sync(dev, offset_to_cl(cl_hm.d[0]), persist.alloc.clone());
+                hm = CXLHashMap::from_cl_sync(dev, Cacheline::ptr_from_offset(cl_hm.d[0]), persist.alloc.clone());
             }
             println!("-- init done --");
 

@@ -1,7 +1,7 @@
 use crate::core::host::{MAX_HOSTS, PeerID, get_machine_id};
 use crate::core::mutex::common::CXLMutex;
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
-use crate::cxl::{CXLSharedState, cl_to_offset, cxl_typed_from_cl_sync};
+use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync};
 use crate::cxl_write_sync;
 use llfree::TreesLock;
 use log::trace;
@@ -91,7 +91,7 @@ impl PetersonLightLock {
     }
 
     pub fn print_state(&self) {
-        println!("[{:#}] PetersonLightLock", cl_to_offset(self.state));
+        println!("[{:#}] PetersonLightLock", Cacheline::ptr_to_offset(self.state));
         Cacheline::print_hex(self.turn());
         Cacheline::print_hex(self.flag_0());
         Cacheline::print_hex(self.flag_1());
@@ -118,13 +118,13 @@ impl CXLMutex for PetersonLightLock {
             state: base_ptr,
         };
         l.clear();
-        trace!("[{:}] init()", cl_to_offset(l.state));
+        trace!("[{:}] init()", Cacheline::ptr_to_offset(l.state));
         Ok(l)
     }
     fn lock(&self) {
         trace!(
             "[{:}] [{:?}] >> lock(F{:?})",
-            cl_to_offset(self.state),
+            Cacheline::ptr_to_offset(self.state),
             PeerID::whoami(),
             self.my_idx()
         );
@@ -151,7 +151,7 @@ impl CXLMutex for PetersonLightLock {
 
         trace!(
             "[{:}] [{:?}] >!  got lock after {}",
-            cl_to_offset(self.state),
+            Cacheline::ptr_to_offset(self.state),
             PeerID::whoami(),
             counter
         );
@@ -159,7 +159,7 @@ impl CXLMutex for PetersonLightLock {
     fn unlock(&self) {
         trace!(
             "[{:}] [{:?}] !< unlock(F{:?})",
-            cl_to_offset(self.state),
+            Cacheline::ptr_to_offset(self.state),
             PeerID::whoami(),
             self.my_idx()
         );
@@ -235,7 +235,7 @@ impl TournamentPetersonLock {
             hosts,
             state: unsafe { base.add(1) },
         };
-        trace!("[{:}] init(hosts: {hosts})", cl_to_offset(base));
+        trace!("[{:}] init(hosts: {hosts})", Cacheline::ptr_to_offset(base));
         t.init_locks(1, hosts / 2, hosts / 2);
         cxl_write_sync!((base, 0, VALID_HEADER_MARKER), (base, 1, hosts)); // Mark header as correctly initialized
         t
@@ -256,7 +256,7 @@ impl TournamentPetersonLock {
         if index < self.hosts {
             trace!(
                 "[{:}] init_locks(index: {index}, lt:{less_than}, size:{size}) -> is_leaf_index:{}",
-                cl_to_offset(self.state),
+                Cacheline::ptr_to_offset(self.state),
                 self.is_leaf_index(index)
             );
             // init Peterson lock at specified node

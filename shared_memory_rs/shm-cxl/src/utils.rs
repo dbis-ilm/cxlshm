@@ -1,6 +1,5 @@
 use crate::core::host::{MAX_HOSTS, get_hostname, set_machine_cnt, set_machine_id};
 use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
-use crate::cxl::AllocatorHeader;
 use crate::{ShmError, cxl_write_sync};
 use libc::{major, minor};
 use std::collections::hash_map::DefaultHasher;
@@ -169,11 +168,6 @@ pub fn mmap_cxl_dev(
     len: usize,
     offset: usize,
 ) -> Result<(*mut Cacheline, usize), Box<dyn std::error::Error>> {
-    if len < AllocatorHeader::MIN_SIZE {
-        return Err(
-            ShmError::GenericError(format!("{len} < {:}", AllocatorHeader::MIN_SIZE)).into(),
-        );
-    }
 
     let ptr = unsafe {
         libc::mmap(

@@ -25,4 +25,33 @@ impl Cacheline {
         }
         println!("");
     }
+
+    pub fn ptr_to_offset(c: *mut Cacheline) -> ShmOffset {
+        cl_to_offset(c)
+    }
+    pub fn ptr_from_offset(o: ShmOffset) -> *mut Cacheline {
+        offset_to_cl(o)
+    }
+}
+
+// ---------------------------------------------------------------------
+// Global offset is used to determine correct pointers from CXL offsets
+// ---------------------------------------------------------------------
+
+use std::sync::OnceLock;
+
+type ShmOffset = u64;
+
+static GLOBAL_OFFSET_BASE: OnceLock<ShmOffset> = OnceLock::new();
+pub fn set_global_offset(offset_base: ShmOffset) {
+    log::trace!("set_global_offset(offset_base={offset_base})");
+    GLOBAL_OFFSET_BASE
+        .set(offset_base)
+        .expect("GLOBAL_OFFSET_BASE can be set only once");
+}
+fn cl_to_offset(cl: *mut Cacheline) -> ShmOffset {
+    (cl as u64 - GLOBAL_OFFSET_BASE.get().unwrap()) / 64
+}
+fn offset_to_cl(offset: ShmOffset) -> *mut Cacheline {
+    unsafe { (*GLOBAL_OFFSET_BASE.get().unwrap() as *mut Cacheline).add(offset as usize) }
 }
