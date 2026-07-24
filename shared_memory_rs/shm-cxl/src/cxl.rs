@@ -80,11 +80,13 @@ pub fn cxl_typed_from_cl_sync<S: CXLSharedState>(
 ///A ref counter implementation
 pub fn cxl_typed_drop_guard<S: CXLSharedState>(base_cl: *mut Cacheline) -> bool {
     let meta = cxl_read_cacheline_sync(base_cl);
-    if meta.d[1] > 1 {
-        cxl_write_sync!((base_cl, 1, meta.d[1] - 1));
-        false
-    } else {
+    let updated_ref_counter = meta.d[REF_COUNTER_IDX];
+    if updated_ref_counter == 0 {
         true
+    } else {
+        let updated_ref_counter = meta.d[REF_COUNTER_IDX] - 1;
+        cxl_write_sync!((base_cl, REF_COUNTER_IDX, updated_ref_counter));
+        if updated_ref_counter > 1 { false } else { true }
     }
 }
 

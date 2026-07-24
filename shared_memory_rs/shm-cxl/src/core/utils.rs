@@ -1,3 +1,6 @@
+
+pub const CACHELINE_SIZE: usize = 64;
+
 /// Should be created from a pointer created from mmap.
 ///
 /// Once a cacheline is loaded even when just the first byte was accessed the whole line should be present in the cache.
@@ -31,6 +34,10 @@ impl Cacheline {
     }
     pub fn ptr_from_offset(o: ShmOffset) -> *mut Cacheline {
         offset_to_cl(o)
+    }
+    /// Calculates the containing cacheline of the given pointer
+    pub fn to_containing_cl(ptr: *mut u8) -> *mut Cacheline {
+        (ptr as usize & !(CACHELINE_SIZE - 1)) as *mut Cacheline
     }
 }
 

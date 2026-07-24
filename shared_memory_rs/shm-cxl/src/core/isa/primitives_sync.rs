@@ -27,7 +27,7 @@ pub fn cxl_read_cacheline_sync(addr: *const Cacheline) -> Cacheline {
 /// cxl_write!(
 ///    (ptr_a, 1),                      // single write, default index 0
 ///    (ptr_b, 3, 42),                  // single write, explicit index
-///    ptr_c => [(0, 1), (3, 42)]       // cacheline group (i, v), one flush
+///    (ptr_c => [(0, 1), (3, 42)])     // cacheline group (i, v), one flush
 /// );
 /// `
 ///

@@ -1,8 +1,10 @@
-use crate::core::{Cacheline, cxl_read_cacheline_sync, range_invalidate};
+use crate::core::{
+    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, invalidate, range_flush, range_invalidate,
+};
 use crate::cxl::{
     CXLSharedState, cxl_typed_drop_guard, cxl_typed_from_cl_sync, cxl_typed_new_sync,
 };
-use crate::cxl_write_sync;
+use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::trace;
 use std::alloc::Layout;
@@ -32,9 +34,6 @@ where
     // Local
     alloc: Arc<A>,
 
-    // Holds the fields indexed by VEC_*
-    meta_cache: Option<Cacheline>,
-
     // Pointer to the immovable CXL memory shared state
     base_cl: *mut Cacheline,
 
@@ -46,11 +45,11 @@ unsafe impl<T: Send, A: Allocator> Send for CXLVector<T, A> {}
 unsafe impl<T: Sync, A: Allocator> Sync for CXLVector<T, A> {}
 
 // How many elements are currently in the vector
-const VEC_LEN_IDX: usize = 5;
+const VEC_LEN_IDX: usize = 4;
 // Capacity of this vector with the current allocation
-const VEC_CAP_IDX: usize = 6;
-// Offset to new CL after growth call
-const VEC_CL_NEW_IDX: usize = 7;
+const VEC_CAP_IDX: usize = 5;
+// Offset to the data
+const VEC_CL_IDX: usize = 6;
 
 pub const VEC_DEFAULT_CAPACITY: usize = 1;
 
@@ -66,43 +65,24 @@ where
     }
     #[inline]
     pub fn len(&self) -> usize {
-        self.meta_cache.unwrap().d[VEC_LEN_IDX] as usize
+        unsafe { *self.base_cl }.d[VEC_LEN_IDX] as usize
     }
     #[inline]
     pub fn cap(&self) -> usize {
-        self.meta_cache.unwrap().d[VEC_CAP_IDX] as usize
+        unsafe { *self.base_cl }.d[VEC_CAP_IDX] as usize
     }
     /// Pointer to the start of the actual memory of this vector.
-    /// Follows directly after the meta data cacheline
+    /// Should only be called after reloading shared state
     #[inline]
-    pub fn get_data_start(&self) -> *mut T {
-        let ptr = unsafe { self.get_base_cl().add(1) };
+    fn get_data_start(&self) -> *mut T {
+        let cl_offset = unsafe { *self.base_cl }.d[VEC_CL_IDX];
+        let ptr = Cacheline::ptr_from_offset(cl_offset);
         ptr as *mut T
     }
-    pub fn load_metadata_sync(&mut self) {
-        self.meta_cache = Some(cxl_read_cacheline_sync(self.get_base_cl()));
-        trace!(
-            "CXLVec::load_metadata_sync() -> base:{:p} marker:{:x} {} {}",
-            self.get_base_cl(),
-            self.meta_cache.unwrap().d[0],
-            self.meta_cache.unwrap().d[1],
-            self.meta_cache.unwrap().d[2]
-        );
-        // Make sure that we check for a growth that has happened
-        let potential_new_meta = self.meta_cache.unwrap().d[VEC_CL_NEW_IDX]; // TODO should be an offset instead
-        if potential_new_meta != 0 {
-            let new_base_cl = Cacheline::ptr_from_offset(potential_new_meta);
-            trace!(
-                "CXLVec::load_metadata_sync(base_cl={:p}) detected new data location at {:p}",
-                self.base_cl, new_base_cl
-            );
-            // Set new location
-            self.base_cl = new_base_cl;
-            // Drop previous allcoation
-            // TODO this leaks the old allocation ...
-            // Reload from the new location
-            self.load_metadata_sync();
-        }
+    /// Retrieve most recent shared state from CXL shared memory
+    #[inline]
+    fn load_metadata_sync(&mut self) {
+        cxl_read_cacheline_sync(self.base_cl);
     }
 
     /// `alloc` is the Allocator to use.
@@ -113,6 +93,9 @@ where
     /// `default_capacity` space that is allocated by default for this CXLVector instance.
     /// `alloc` is the Allocator to use.
     pub fn new_with_capacity(mut default_capacity: usize, alloc: Arc<A>) -> Self {
+        // Maybe we do two allocations here:
+        // First for the meta data anchor Cacheline.
+        // Second for the moving data storage.
         if default_capacity == 0 {
             default_capacity = VEC_DEFAULT_CAPACITY;
         }
@@ -129,28 +112,25 @@ where
 
         cxl_typed_new_sync::<Self>(base_cl);
 
-        cxl_write_sync!((base_cl => [
+        cxl_write_flush!((base_cl => [
             (VEC_LEN_IDX, 0),
             (VEC_CAP_IDX, alloc_size),
-            (VEC_CL_NEW_IDX, 0)
+            (VEC_CL_IDX, Cacheline::ptr_to_offset(base_cl.add(1))) // TODO for now we place the data directly ahead of the anchor cl
         ]));
         CXLVector {
             base_cl,
             alloc,
             _t: PhantomData,
-            meta_cache: None,
         }
     }
 
     /// Recreate a CXLVector from a cacheline.
     pub fn from_cl_sync(addr: *mut Cacheline, alloc: Arc<A>) -> Option<Self> {
         trace!("CXLVec::from_cl_sync(addr={addr:p})");
-        // TODO follow new CLs here!
-        cxl_typed_from_cl_sync::<Self>(addr, |meta| CXLVector {
+        cxl_typed_from_cl_sync::<Self>(addr, |_meta| CXLVector {
             alloc,
             base_cl: addr,
             _t: PhantomData,
-            meta_cache: Some(meta),
         })
     }
 
@@ -164,39 +144,33 @@ where
     // Then calls drop on the previous allocation.
     //
     fn grow_sync(&mut self) {
+        let old_data_ptr = self.get_data_start();
+
         let new_mem = self
             .alloc
             .allocate(Layout::from_size_align(self.cap() * 2, 64).unwrap())
             .unwrap();
 
-        let new_base_cl = new_mem.as_ptr() as *mut Cacheline;
-        let new_alloc_size = new_mem.len();
-        // Copy meta data to new vector
-        cxl_typed_new_sync::<Self>(new_base_cl);
-        cxl_write_sync!((new_base_cl => [
-            (VEC_LEN_IDX, self.len()),
+        let new_data_cl = new_mem.as_ptr() as *mut Cacheline;
+        let new_alloc_size = new_mem.len() as u64;
+        // Update remote state
+        cxl_write_flush!((self.get_base_cl() => [
             (VEC_CAP_IDX, new_alloc_size),
-            (VEC_CL_NEW_IDX, 0)
+            (VEC_CL_IDX, Cacheline::ptr_to_offset(new_data_cl))
         ]));
-        // Update previous allocation to indicate growth
-        cxl_write_sync!((
-            self.get_base_cl(),
-            VEC_CL_NEW_IDX,
-            Cacheline::ptr_to_offset(new_base_cl)
-        ));
-        // Copy data to new vector
+
+        // Copy data to new vector and make sure that new data gets written to CXL shared memory without local cache eviction
         unsafe {
-            std::ptr::copy(
-                self.get_data_start() as *mut Cacheline,
-                new_base_cl.add(1), // Target is the new data pointer!
-                self.len(),
-            );
+            std::ptr::copy(old_data_ptr as *mut Cacheline, new_data_cl, self.len());
         }
-        self.base_cl = new_base_cl;
+        range_flush(new_data_cl, self.len());
 
-        // TODO Call drop on previous vector
+        // TODO Call drop on previous vector elements?
+        // do this once we actually use a double alloc
 
-        trace!("CXLVec::grow_sync() -> new base:{new_base_cl:p} size:{new_alloc_size}");
+        trace!(
+            "CXLVec::grow_sync() -> new_data_cl:{new_data_cl:p} new_alloc_size:{new_alloc_size}"
+        );
     }
 
     /// Pushes a `T`. Grows the backing memory if required.
@@ -207,8 +181,8 @@ where
 
         trace!(
             "CXLVec::push_sync() -> marker:{:x} refs:{} | len:{} cap:{}",
-            self.meta_cache.unwrap().d[0],
-            self.meta_cache.unwrap().d[1],
+            (unsafe { *self.base_cl }).d[0],
+            (unsafe { *self.base_cl }).d[1],
             self.len(),
             self.cap()
         );
@@ -224,10 +198,8 @@ where
             *data_ptr = e
         };
 
-        // Update meta data
-        cxl_write_sync!((self.get_base_cl(), VEC_LEN_IDX, self.len() + 1));
-        // Update local state
-        self.meta_cache.unwrap().d[VEC_LEN_IDX] = self.meta_cache.unwrap().d[VEC_LEN_IDX] + 1;
+        // Update shared state
+        cxl_write_flush!((self.get_base_cl(), VEC_LEN_IDX, self.len() + 1));
     }
 
     /// Pops a T if possible.
@@ -236,8 +208,8 @@ where
 
         trace!(
             "CXLVec::pop_sync() ->  marker:{:x} refs:{} | len:{} cap:{}",
-            self.meta_cache.unwrap().d[0],
-            self.meta_cache.unwrap().d[1],
+            (unsafe { *self.base_cl }).d[0],
+            (unsafe { *self.base_cl }).d[1],
             self.len(),
             self.cap()
         );
@@ -246,19 +218,14 @@ where
             return None;
         }
 
-        cxl_write_sync!((self.get_base_cl(), VEC_LEN_IDX, self.len() - 1));
-
         // Get the data pointer
-        let d = unsafe {
-            let data_ptr = self.get_data_start().add(self.len() - 1);
-            //trace!("{:p} {} -> {data_ptr:p}", self.get_data_start(), self.len()-1);
-            Some(std::ptr::read(data_ptr))
-        };
-        if d.is_some() {
-            // Update local counter state
-            self.meta_cache.unwrap().d[VEC_LEN_IDX] = self.meta_cache.unwrap().d[VEC_LEN_IDX] - 1;
-        }
-        d
+        let data_ptr = unsafe { self.get_data_start().add(self.len() - 1) };
+        // Invalidate data pointer to enforce reloading from shared state
+        invalidate(Cacheline::to_containing_cl(data_ptr as *mut u8));
+        // Update shared state
+        cxl_write_flush!((self.get_base_cl(), VEC_LEN_IDX, self.len() - 1));
+        //trace!("{:p} {} -> {data_ptr:p}", self.get_data_start(), self.len()-1);
+        Some(unsafe { std::ptr::read(data_ptr) })
     }
 
     /// Invalidates all cached entries based on local knowledge of the data
@@ -268,30 +235,35 @@ where
             self.len() / (size_of::<T>() / 8),
         );
     }
-
-    /// Reloads the metadata from the shared state
-    pub fn reload(&mut self) {
-        self.load_metadata_sync();
-    }
 }
 
 // Sync
 
 impl<T: Sized, A: Allocator> Drop for CXLVector<T, A> {
     fn drop(&mut self) {
-        trace!("CXLVec::drop(addr={:p})", self.get_base_cl());
-        if cxl_typed_drop_guard::<Self>(self.get_base_cl()) {
+        let full_drop = cxl_typed_drop_guard::<Self>(self.get_base_cl());
+        trace!(
+            "CXLVec::drop(addr={:p}) -> full_drop:{full_drop}",
+            self.get_base_cl()
+        );
+        if full_drop {
             if self.cap() != 0 {
+                // Drop data allocation
+                let capa = self.cap();
                 // Drop each individual element
                 while let Some(_) = self.pop_sync() {}
                 // Drop the allocation
-                let layout = Layout::array::<T>(self.cap()).unwrap();
+                let layout = Layout::array::<T>(capa).unwrap();
                 unsafe {
                     self.alloc.deallocate(
                         std::ptr::NonNull::new_unchecked(self.get_base_cl() as *mut u8),
                         layout,
                     );
                 }
+
+                // TODO drop anchor
+                // Kill the metadata
+                cl_set_zero_sync(self.get_base_cl());
             }
         }
     }
@@ -330,12 +302,16 @@ impl<T, A: Allocator> CXLSharedState for CXLVector<T, A> {
 
 #[cfg(test)]
 mod test {
+    use log::trace;
+
     use super::CXLVector;
     use crate::core::{allocator::os::OSAlloc, utils::set_global_offset};
     use std::sync::Arc;
 
     #[test]
     fn base() {
+        // This test does not verify correct cross host behaviour!
+
         let _ = env_logger::try_init();
 
         let os_alloc = OSAlloc::create();
@@ -359,7 +335,6 @@ mod test {
         for i in 0..=v.cap() {
             v.push_sync(i as u64 + 1);
         }
-        v.reload(); // Last push hasnt been locally updated yet
         // Capacity should have increased
         assert!(v.cap() >= 10);
         assert!(v.len() < v.cap());
@@ -387,9 +362,30 @@ mod test {
 
         for i in v.iter() {
             let value = *i;
+            trace!("value {:}", *i);
             assert!(value != 0);
         }
+        //drop(v);
+        //drop(v2);
 
-        // TODO test: from_sync -> grow on org -> check that new from_sync on old ptr yields new state
+        // from_sync -> grow on org -> check that new from_sync on old ptr yields new state
+        let mut new_vec: CXLVector<u64, OSAlloc> = CXLVector::new(Arc::new(os_alloc));
+        let org_cap = new_vec.cap();
+        for i in 0..org_cap {
+            new_vec.push_sync(i as u64);
+        }
+        let current_base = new_vec.get_base_cl();
+        let mut new_vec_ref2 = CXLVector::from_cl_sync(current_base, Arc::new(os_alloc)).unwrap();
+        new_vec_ref2.push_sync(1 as u64);
+        // Reconstruct from old base_cl -> should use the update base_cl instead!
+        let new_vec_ref3: CXLVector<u64, OSAlloc> =
+            CXLVector::from_cl_sync(current_base, Arc::new(os_alloc)).unwrap();
+        assert!(
+            new_vec.get_base_cl() == new_vec_ref2.get_base_cl()
+                && new_vec_ref2.get_base_cl() == new_vec_ref3.get_base_cl()
+        );
+        // Ensure that the new meta data is used!
+        assert!(new_vec.get_data_start() == new_vec_ref3.get_data_start());
+        assert!(new_vec_ref3.cap() != org_cap);
     }
 }
