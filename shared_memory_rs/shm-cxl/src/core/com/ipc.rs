@@ -11,11 +11,12 @@
 //!   index 5:  2 -> 1
 //!
 
-use crate::cxl::CXLSharedState;
-use crate::cxl_write_sync;
 use crate::core::host::{self, PeerID, PeerMachineID};
-use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::core::structs::{CXLRingBuffer, RingError};
+use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
+use crate::cxl::cxl_typed_new_sync;
+use crate::cxl::{CXLSharedState};
+use crate::{cxl_write_flush, cxl_write_sync};
 use anyhow::{Result, anyhow};
 use log::trace;
 use std::time::{Duration, Instant};
@@ -26,7 +27,7 @@ pub const IPC_NO_OFFSET: u64 = u64::MAX;
 ///
 #[derive(Debug)]
 pub struct IpcEndpoint {
-    base: *mut Cacheline,
+    base_cl: *mut Cacheline,
 
     n_hosts: u16, // Assumed to be constant during lifetime
 
@@ -79,7 +80,7 @@ impl IpcEndpoint {
         n: PeerMachineID,
     ) -> *mut Cacheline {
         let idx = IpcEndpoint::ring_index(src, dst, n) as isize;
-        trace!("ring_base_cl {src} {dst} {n} -> {idx}");
+        trace!("ring_base_cl(base={base:p} src={src} dst={dst} n={n}) -> {idx}");
         let stride = CXLRingBuffer::from_cl(IpcEndpoint::rb_start(base))
             .unwrap()
             .required_cxl_shared_state_cachelines() as isize;
@@ -87,37 +88,38 @@ impl IpcEndpoint {
     }
 
     /// Creates all necessary data structure for the given number of `n_hosts` starting at `base`.
-    pub fn init(base: *mut Cacheline, n_hosts: PeerMachineID) -> Self {
+    pub fn init(base_cl: *mut Cacheline, n_hosts: PeerMachineID) -> Self {
         assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
         let host_id = PeerID::whoami().machine_id;
 
-        trace!("init({base:?}, {n_hosts}) as {host_id}");
+        trace!("init(base_cl={base_cl:?}, n_hosts={n_hosts}) host_id={host_id}");
 
         // Init header line
-        cl_set_zero_sync(base);
-        cxl_write_sync!((base, n_hosts as u64));
+        cxl_typed_new_sync::<Self>(base_cl);
+        // TODO this could be a flush instead?
+        cxl_write_sync!((base_cl, n_hosts as u64));
 
         for src in 1..=n_hosts {
             for dst in 1..=n_hosts {
                 if src == dst {
                     continue;
                 }
-                let ring_addr = IpcEndpoint::ring_base_cl(base, src, dst, n_hosts);
+                let ring_addr = IpcEndpoint::ring_base_cl(base_cl, src, dst, n_hosts);
                 let rb = CXLRingBuffer::init(ring_addr);
                 trace!("{src} -> {dst} @ {ring_addr:?}: {rb:?}");
             }
         }
 
-        IpcEndpoint::from_cl(base)
+        IpcEndpoint::from_cl(base_cl)
     }
 
     /// Creates the Endpoint using `base` assuming that all shared state has already been created.
     /// Uses `base` as a header to derive necessary parameters.
-    pub fn from_cl(base: *mut Cacheline) -> Self {
+    pub fn from_cl(base_cl: *mut Cacheline) -> Self {
         let host_id = PeerID::whoami();
 
         // Get header to derive structure sizes
-        let header_cl = cxl_read_cacheline_sync(base);
+        let header_cl = cxl_read_cacheline_sync(base_cl);
         let n_hosts = header_cl.d[0] as u16;
         assert!(n_hosts >= 2);
 
@@ -131,7 +133,7 @@ impl IpcEndpoint {
             let peer_id = PeerID::from_machine_id(peer_id_m);
             let rb_write = Some(
                 CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
-                    base,
+                    base_cl,
                     host_id.machine_id,
                     peer_id.machine_id,
                     n_hosts.into(),
@@ -142,7 +144,7 @@ impl IpcEndpoint {
             trace!("{} - {peer_id_m}: {rb_write:?}", host_id.machine_id);
             let rb_read = Some(
                 CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
-                    base,
+                    base_cl,
                     peer_id.machine_id,
                     host_id.machine_id,
                     n_hosts.into(),
@@ -157,7 +159,7 @@ impl IpcEndpoint {
         trace!("readers: {readers:?}");
 
         IpcEndpoint {
-            base,
+            base_cl,
             n_hosts,
             writers,
             readers,
@@ -297,9 +299,9 @@ impl CXLSharedState for IpcEndpoint {
 
 #[cfg(test)]
 mod test {
-    use crate::core::host::{PeerID, PeerMachineID, set_machine_id};
     use crate::core::Cacheline;
     use crate::core::com::ipc::IpcEndpoint;
+    use crate::core::host::{PeerID, PeerMachineID, set_machine_id};
     use crate::utils::open_test_cxl_dev;
     use std::thread;
 

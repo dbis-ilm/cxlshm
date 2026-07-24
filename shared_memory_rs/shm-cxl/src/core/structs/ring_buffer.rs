@@ -6,7 +6,7 @@
 //! - Counters are monotonically increasing u64; index = counter % RING_CAPACITY.
 
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
-use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync_with_builder};
+use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
 use log::trace;
 
@@ -22,7 +22,7 @@ pub enum RingError {
 /// It also ensures that only authorized PeerIDs read or write.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CXLRingBuffer {
-    meta: *mut Cacheline,
+    base_cl: *mut Cacheline,
     local_tail_counter: u64,
     local_head_counter: u64,
 }
@@ -30,35 +30,36 @@ pub struct CXLRingBuffer {
 impl CXLRingBuffer {
     #[inline]
     fn head_cl(&self) -> *mut Cacheline {
-        unsafe { self.meta.add(1) }
+        unsafe { self.base_cl.add(1) }
     }
     #[inline]
     fn tail_cl(&self) -> *mut Cacheline {
-        unsafe { self.meta.add(2) }
+        unsafe { self.base_cl.add(2) }
     }
     #[inline]
     fn slots(&self) -> *mut Cacheline {
-        unsafe { self.meta.add(3) }
+        unsafe { self.base_cl.add(3) }
     }
 
     /// Create a ringbuffer structue at `base_cl`.
     pub fn init(base_cl: *mut Cacheline) -> Self {
-        cxl_typed_new_sync_with_builder::<Self>(base_cl, || {
-            let rb = CXLRingBuffer {
-                meta: base_cl,
-                local_tail_counter: 0,
-                local_head_counter: 0,
-            };
-            rb.clear_sync();
-            rb
-        })
+        cxl_typed_new_sync::<Self>(base_cl);
+        let rb = CXLRingBuffer {
+            base_cl,
+            local_tail_counter: 0,
+            local_head_counter: 0,
+        };
+        // Reset remote state
+        rb.clear_sync();
+        rb
     }
 
-    /// Recreate a RingBuffer from its shared state
+    /// Recreate a RingBuffer from its shared state.
+    /// Increments the reference counter.
     pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
         cxl_typed_from_cl_sync::<Self>(base_cl, |_m| {
             let mut rb = CXLRingBuffer {
-                meta: base_cl,
+                base_cl,
                 local_tail_counter: 0,
                 local_head_counter: 0,
             };
@@ -105,7 +106,7 @@ impl CXLRingBuffer {
 
     ///
     pub fn try_push(&mut self, entry: &Cacheline) -> Result<(), RingError> {
-        trace!("CXLRingBuffer::try_push");
+        trace!("CXLRingBuffer::try_push()");
         if self.is_full() {
             return Err(RingError::Full);
         }
@@ -123,7 +124,7 @@ impl CXLRingBuffer {
 
     ///
     pub fn try_pop(&mut self) -> Result<Cacheline, RingError> {
-        trace!("CXLRingBuffer::try_pop");
+        trace!("CXLRingBuffer::try_pop()");
         if self.is_empty() {
             return Err(RingError::Empty);
         }

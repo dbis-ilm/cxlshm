@@ -35,20 +35,6 @@ pub const CUSTOM_FIELD_IDX_START: usize = 2;
 pub const CUSTOM_FIELD_IDX_END: usize = 7;
 
 /// Creates the allocation metadata for a newly created data structure.
-/// Allows
-/// Requires external locking.
-pub fn cxl_typed_new_sync_with_builder<S: CXLSharedState>(
-    base_cl: *mut Cacheline,
-    build: impl FnOnce() -> S,
-) -> S {
-    cxl_write_sync!((base_cl => [
-        (TYPE_ID_IDX, S::get_cxl_type_id()),
-        (REF_COUNTER_IDX, 1)
-    ]));
-    build()
-}
-
-/// Creates the allocation metadata for a newly created data structure.
 /// Requires external locking.
 pub fn cxl_typed_new_sync<S: CXLSharedState>(base_cl: *mut Cacheline) {
     cxl_write_sync!((base_cl => [

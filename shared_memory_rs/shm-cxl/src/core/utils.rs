@@ -51,7 +51,7 @@ type ShmOffset = u64;
 
 static GLOBAL_OFFSET_BASE: OnceLock<ShmOffset> = OnceLock::new();
 pub fn set_global_offset(offset_base: ShmOffset) {
-    log::trace!("set_global_offset(offset_base={offset_base})");
+    log::trace!("set_global_offset(offset_base={offset_base:x})");
     GLOBAL_OFFSET_BASE
         .set(offset_base)
         .expect("GLOBAL_OFFSET_BASE can be set only once");

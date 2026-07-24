@@ -187,7 +187,6 @@ fn main() {
             if myid == 1 {
                 persist = PersistantDataStructs::init(dev, size);
                 hm = CXLHashMap::try_new(
-                    dev,
                     args.ht_buckets,
                     args.ht_bucket_capacity,
                     args.num_hosts,
@@ -246,7 +245,7 @@ fn main() {
                     .ipc
                     .try_pop_from(1 as PeerMachineID, Some(Duration::from_millis(100)))
                     .unwrap();
-                hm = CXLHashMap::from_cl_sync(dev, Cacheline::ptr_from_offset(cl_hm.d[0]), persist.alloc.clone());
+                hm = CXLHashMap::from_cl_sync(Cacheline::ptr_from_offset(cl_hm.d[0]), persist.alloc.clone());
             }
             println!("-- init done --");
 
