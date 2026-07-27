@@ -1,15 +1,16 @@
 use crate::core::host::{MAX_HOSTS, get_machine_cnt, get_machine_id};
-use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
+use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
 use allocator_api2::alloc::Allocator;
-use log::{error, trace};
+use log::trace;
 use std::sync::{Arc,OnceLock};
 use std::alloc::Layout;
 
 static GLOBAL_BARRIER: OnceLock<CXLBarrier> = OnceLock::new();
 
 pub fn barrier_wait_all() {
+    trace!("barrier_wait_all() -> id:{}", get_machine_id());
     let nhosts = get_machine_cnt();
     GLOBAL_BARRIER
         .get()
@@ -17,6 +18,7 @@ pub fn barrier_wait_all() {
         .waitfor(nhosts);
 }
 pub fn barrier_wait_for(nhosts: u16) {
+    trace!("barrier_wait_for(nhosts={nhosts}) -> id:{}", get_machine_id());
     GLOBAL_BARRIER
         .get()
         .expect("lib not correctly initialized. Must use `set_barrier` before calling this function.")
@@ -79,9 +81,9 @@ impl CXLBarrier {
 
     /// Tries to create a CXLBarrier from the given `base_cl`.
     pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
+        let id = get_machine_id() - 1;
+        trace!("CXLBarrier::from_cl(b:{base_cl:?}) -> id:{id}");
         cxl_typed_from_cl_sync::<Self>(base_cl, |_meta|{
-            let id = get_machine_id() - 1;
-            trace!("CXLBarrier::from_cl(b:{base_cl:?}) -> id:{id}");
             CXLBarrier {
                 base_cl,
                 cached_idx: id,
@@ -90,8 +92,8 @@ impl CXLBarrier {
     }
 
     pub fn waitfor(&self, nhosts: u16) {
-        trace!("waitfor(nhosts:{nhosts}) -> idx:{}", self.cached_idx);
         if self.cached_idx == 0 {
+            trace!("CXLBarrier::waitfor(nhosts={nhosts}) -> Coordinator idx:{}", self.cached_idx);
             // I'm the coordinator
             cxl_write_sync!((self.start_cl(), 0, 1)); // Tell others to sync
             loop {
@@ -106,6 +108,7 @@ impl CXLBarrier {
             }
             cxl_write_sync!((self.start_cl(), 0, 0)); // release all waiting
         } else {
+            trace!("CXLBarrier::waitfor(nhosts={nhosts}) -> idx:{}", self.cached_idx);
             // I'm another node
             while cxl_read_cacheline_sync(self.start_cl()).d[0] != 1 {} //wait on coordinator
             let my_barrier_cl = unsafe { self.start_cl().add(self.cached_idx.into()) };
@@ -134,9 +137,9 @@ impl CXLSharedState for CXLBarrier {
 
 #[cfg(test)]
 mod test {
-    use log::{info, trace};
+    use log::info;
     use super::*;
-    use crate::core::{allocator::os::{OSAlloc}, host::{PeerMachineID, set_machine_id}, utils::set_global_offset};
+    use crate::core::{allocator::os::OSAlloc, host::{PeerMachineID, set_machine_cnt, set_machine_id}, utils::set_global_offset};
     use std::sync::Arc;
 
     #[test]
@@ -149,26 +152,30 @@ mod test {
 
         set_global_offset(0);
 
+        set_machine_id(1);
+        set_machine_cnt(MAX_HOSTS as u16);
+
         let barrier = CXLBarrier::new(Arc::new(os_alloc));
+        let base_cl = barrier.base_cl as u64;
         set_global_barrier(barrier);
 
         let mut join_handles = vec![];
         for i in 1..MAX_HOSTS {
             join_handles.push(std::thread::spawn(move ||{
                 set_machine_id(i as PeerMachineID + 1);
+                let b = CXLBarrier::from_cl(base_cl as *mut Cacheline).unwrap();
                 info!("[{}] Now starting to wait in barrier...", get_machine_id());
-                barrier_wait_all();
+                b.waitfor(MAX_HOSTS as u16);
                 info!("[{}] Through the barrier", get_machine_id());
             }));
         }
 
-        set_machine_id(1);
         info!("[{}] Now starting to wait in barrier...", get_machine_id());
         barrier_wait_all();
         info!("[{}] Through the barrier", get_machine_id());
 
         for i in join_handles {
-            i.join();
+            i.join().unwrap();
         }
     }
 }
