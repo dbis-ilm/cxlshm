@@ -19,7 +19,6 @@ use std::time::SystemTime;
 /// Implementing it allows using cxl_typed_* functions to have
 /// ref counter behaviour.
 pub trait CXLSharedState {
-
     /// Returns amount of Cacheline are required for the static version
     fn required_cxl_shared_state_cachelines_static() -> usize;
     /// Returns how many Cachelines this structure requires when used with dynamic size `n`
@@ -82,7 +81,7 @@ pub fn cxl_typed_drop_guard<S: CXLSharedState>(base_cl: *mut Cacheline) -> bool 
 
 /// Allows interaction with the shared state stored in CXL shared memory
 pub struct CXLSharedObjectState {
-    base_cl: *mut Cacheline
+    base_cl: *mut Cacheline,
 }
 impl CXLSharedObjectState {
     pub fn new_sync(base_cl: *mut Cacheline, cxl_type_id: u64) -> Self {
@@ -106,7 +105,6 @@ impl CXLSharedObjectState {
         Some(CXLSharedObjectState { base_cl })
     }
 }
-
 
 // ------------------------------------------------------
 // CXL Shared State Header
@@ -283,24 +281,28 @@ impl PersistantDataStructs {
 
         // First Element is the header
         let header = CXLSharedStateHeader::init(base, cxl_shm_size, MAX_HOSTS as u16);
-        let mut next_cl =
-            unsafe { base.add(CXLSharedStateHeader::required_cxl_shared_state_cachelines_static()) };
+        let mut next_cl = unsafe {
+            base.add(CXLSharedStateHeader::required_cxl_shared_state_cachelines_static())
+        };
 
         // Barrier state structure
         let cl_barrier = next_cl;
         let barrier = CXLBarrier::init(cl_barrier);
         next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
         set_global_barrier(barrier);
+        debug!("Barrier: {cl_barrier:p} <-> {next_cl:p}");
 
         // IPC state structure
         let cl_ipc = next_cl;
         let ipc = CXLIpc::init(cl_ipc, header.num_hosts);
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
+        debug!("IPC: {cl_ipc:p} <-> {next_cl:p}");
 
         // Named pipes stuff
         let cl_named_pipes_base = next_cl;
         let named_pipes = NamedPipes::init(cl_named_pipes_base);
         next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
+        debug!("NamedPipes: {cl_named_pipes_base:p} <-> {next_cl:p}");
 
         // Last is the Allocator
         //next_cl = unsafe{next_cl.add(next_cl.align_offset(CXL_ALLOC_MIN_SIZE))};
@@ -335,34 +337,39 @@ impl PersistantDataStructs {
     }
 
     ///
-    pub fn from_cl_sync(base: *mut Cacheline) -> PersistantDataStructs {
-        set_global_offset(base as u64);
+    pub fn from_cl_sync(base_cl: *mut Cacheline) -> PersistantDataStructs {
+        //#[cfg(not(test))]
+        set_global_offset(base_cl as u64);
 
-        let header = CXLSharedStateHeader::from_cl(base);
-        let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
+        let header = CXLSharedStateHeader::from_cl(base_cl);
+        let mut next_cl = unsafe { base_cl.add(header.required_cxl_shared_state_cachelines()) };
 
         // Barrier state structure
         let cl_barrier = next_cl;
         let barrier = CXLBarrier::from_cl(cl_barrier).unwrap();
         next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
+        //#[cfg(not(test))]
         set_global_barrier(barrier);
+        debug!("from_cl_sync Barrier: {cl_barrier:p} <-> {next_cl:p}");
 
         // IPC state
         let cl_ipc = next_cl;
         let ipc = CXLIpc::from_cl(cl_ipc).unwrap();
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
+        debug!("from_cl_sync IPC: {cl_ipc:p} <-> {next_cl:p}");
 
         // Named pipes stuff
         let cl_named_pipes_base = next_cl;
         let named_pipes = NamedPipes::from_cl(cl_named_pipes_base);
         next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
+        debug!("from_cl_sync IPC: {cl_named_pipes_base:p} <-> {next_cl:p}");
 
         // alloc state
         let cl_alloc = next_cl;
         let alloc = CXLBitMapAlloc::from_cl(cl_alloc);
 
         PersistantDataStructs {
-            base,
+            base: base_cl,
             header,
             cl_barrier,
             cl_ipc,
@@ -377,11 +384,38 @@ impl PersistantDataStructs {
 
 #[cfg(test)]
 mod test {
+    use crate::core::Cacheline;
+    use crate::core::allocator::os::OSAlloc;
     use crate::core::host::set_machine_id;
     use crate::cxl::PersistantDataStructs;
+    use allocator_api2::alloc::Allocator;
 
     #[test]
     fn base() {
+        //
+        // NOTE To run this test the from_cl_sync need to not try to set global stuff...
+        //
+        let _ = env_logger::try_init();
+        set_machine_id(1);
+
+        let mem_request = std::alloc::Layout::from_size_align(0x1_000_000_000, 64).unwrap();
+        let os_alloc = OSAlloc::create();
+        let mem = os_alloc.allocate(mem_request).unwrap();
+        let base_cl = mem.as_ptr() as *mut Cacheline;
+
+        let pds = PersistantDataStructs::init(base_cl, mem.len());
+
+        let pds2 = PersistantDataStructs::from_cl_sync(base_cl);
+
+        assert_eq!(pds.base, pds2.base);
+        assert_eq!(pds.cl_alloc, pds2.cl_alloc);
+        assert_eq!(pds.cl_barrier, pds2.cl_barrier);
+        assert_eq!(pds.cl_ipc, pds2.cl_ipc);
+        assert_eq!(pds.cl_named_pipes_base, pds2.cl_named_pipes_base);
+    }
+
+    #[test]
+    fn base_cxl() {
         set_machine_id(1);
 
         let (dev, size) = crate::utils::open_test_cxl_dev();

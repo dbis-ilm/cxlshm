@@ -123,7 +123,6 @@ impl CXLBarrier {
     }
 }
 
-const VALID_MARKER: u64 = 0x34567321;
 impl CXLSharedState for CXLBarrier {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         MAX_HOSTS
@@ -135,7 +134,7 @@ impl CXLSharedState for CXLBarrier {
         CXLBarrier::required_cxl_shared_state_cachelines_static()
     }
     fn get_cxl_type_id() -> u64 {
-        VALID_MARKER
+        0x34567321
     }
 }
 

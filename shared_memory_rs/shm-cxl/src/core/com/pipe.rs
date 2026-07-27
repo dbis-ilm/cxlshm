@@ -7,7 +7,7 @@ use anyhow::Result;
 use llfree::TreesLock;
 use log::{debug, trace};
 
-pub const MAX_PIPES: usize = 256;
+pub const MAX_PIPES: usize = 12;//256;
 
 const PIPE_ID_IDX: usize = 7;
 
@@ -51,8 +51,8 @@ impl Pipe {
 
     pub fn from_cl_sync(base_cl: *mut Cacheline) -> Self {
         debug!("Pipe::from_cl_sync(base_cl={base_cl:p})");
-        let rx = CXLRingBuffer::from_cl(unsafe { base_cl.add(1) }).unwrap();
-        let tx = CXLRingBuffer::from_cl(unsafe {
+        let rx = CXLRingBuffer::from_cl_sync(unsafe { base_cl.add(1) }).unwrap();
+        let tx = CXLRingBuffer::from_cl_sync(unsafe {
             base_cl.add(1 + rx.required_cxl_shared_state_cachelines())
         })
         .unwrap();

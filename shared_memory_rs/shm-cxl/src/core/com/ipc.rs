@@ -19,7 +19,7 @@ use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync};
 use crate::cxl_write_sync;
 use allocator_api2::alloc::Allocator;
 use anyhow::{Result, anyhow};
-use log::{debug, trace};
+use log::{debug, info, trace};
 use std::alloc::Layout;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -83,9 +83,10 @@ impl CXLIpc {
         n: PeerMachineID,
     ) -> *mut Cacheline {
         let idx = CXLIpc::ring_index(src, dst, n) as isize;
-        trace!("ring_base_cl(base={base:p} src={src} dst={dst} n={n}) -> {idx}");
         let stride = CXLRingBuffer::required_cxl_shared_state_cachelines_static() as isize;
-        unsafe { CXLIpc::rb_start(base).offset(idx * stride) }
+        let result = unsafe { CXLIpc::rb_start(base).offset(idx * stride) };
+        trace!("ring_base_cl(base={base:p}, src={src}, dst={dst}, n={n}) -> {idx} @ {:p}", result);
+        result
     }
 
     /// Create a new IPC strucutre to interconnect `n_hosts` using `alloc` for memory allocations.
@@ -107,9 +108,8 @@ impl CXLIpc {
         assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
         let host_id = PeerID::whoami().machine_id;
 
-        debug!("CXLIpc::init(base_cl={base_cl:?}, n_hosts={n_hosts}), host_id={host_id})");
+        debug!("CXLIpc::init(base_cl={base_cl:?}, n_hosts={n_hosts}) -> host_id:{host_id}");
 
-        // Init header line
         cxl_typed_new_sync::<Self>(base_cl);
         cxl_write_sync!((base_cl, IPC_N_HOSTS_IDX, n_hosts as u64));
 
@@ -128,9 +128,10 @@ impl CXLIpc {
                     n_hosts as u16,
                 );
                 let rb = CXLRingBuffer::init(ring_addr);
-                trace!("{src} -> {dst} @ {ring_addr:?}: {rb:?}");
+                trace!("src:{src} -> dst:{dst} @ {ring_addr:?}: {rb:?}");
 
-                // TODO correct init
+                // TODO correct init?
+                // We know who we are so we could throw that into the vec already?
             }
         }
 
@@ -146,9 +147,9 @@ impl CXLIpc {
     /// Creates the Endpoint using `base` assuming that all shared state has already been created.
     /// Uses `base` as a header to derive necessary parameters.
     pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
-        debug!("CXLIpc::from_cl(base_cl={base_cl:?})");
-
         let host_id = PeerID::whoami();
+
+        debug!("CXLIpc::from_cl(base_cl={base_cl:?}) -> host_id:{}", host_id.machine_id);
 
         let res = cxl_typed_from_cl_sync(base_cl, |meta| {
             let n_hosts = meta.d[IPC_N_HOSTS_IDX] as usize;
@@ -172,28 +173,30 @@ impl CXLIpc {
             if peer_id_m == host_id.machine_id {
                 continue;
             }
-            let peer_id = PeerID::from_machine_id(peer_id_m);
-            writers[(peer_id_m - 1) as usize] = Some(
-                CXLRingBuffer::from_cl(CXLIpc::ring_base_cl(
+            let peer_id = PeerID::from_machine_id(peer_id_m).machine_id;
+            let idx = (peer_id_m - 1) as usize;
+
+            writers[idx] = Some(
+                CXLRingBuffer::from_cl_sync(CXLIpc::ring_base_cl(
                     base_cl,
                     host_id.machine_id,
-                    peer_id.machine_id,
+                    peer_id,
                     ipc.n_hosts as u16,
                 ))
                 .unwrap(),
             );
-            //trace!("{} - {peer_id_m}: {rb_write:?}", host_id.machine_id);
-            let rb_read = Some(
-                CXLRingBuffer::from_cl(CXLIpc::ring_base_cl(
+            trace!("Writer self {} -> {peer_id} peer", host_id.machine_id);
+
+            readers[idx] = Some(
+                CXLRingBuffer::from_cl_sync(CXLIpc::ring_base_cl(
                     base_cl,
-                    peer_id.machine_id,
+                    peer_id,
                     host_id.machine_id,
                     ipc.n_hosts as u16,
                 ))
                 .unwrap(),
             );
-            readers[(peer_id_m - 1) as usize] = rb_read;
-            //trace!("{} - {peer_id_m}: {rb_read:?}", host_id.machine_id);
+            trace!("Reader peer {peer_id} -> {} self", host_id.machine_id);
         }
 
         trace!("writers: {writers:?}");
@@ -202,7 +205,7 @@ impl CXLIpc {
         Some(ipc)
     }
 
-    /// Send `Payload` to the `target_peer`
+    /// Send `Payload` to the `target_peer`.
     pub fn try_send_to(&mut self, target_peer: PeerMachineID, payload: &Cacheline) -> Result<()> {
         if target_peer == host::MACHINE_ID_INVALID {
             return Err(anyhow!("ipc send: cannot send invalid machine id"));
@@ -324,9 +327,10 @@ impl CXLSharedState for CXLIpc {
         unimplemented!()
     }
     fn required_cxl_shared_state_cachelines_n(n: usize) -> usize {
-        // Header + (N * (N-1)) / 2 Ringbuffer for full mesh of N hosts
-        let rings_needed = (n * (n.saturating_sub(1))) as usize / 2;
-        1 + rings_needed
+        // Header + (N * (N-1)) * Ringbuffer for full mesh of N hosts.
+        // We have unidirectional buffers requiring two per connection.
+        let rings_needed = (n * (n.saturating_sub(1))) as usize;
+        1 + (rings_needed * CXLRingBuffer::required_cxl_shared_state_cachelines_static())
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         CXLIpc::required_cxl_shared_state_cachelines_n(self.n_hosts)

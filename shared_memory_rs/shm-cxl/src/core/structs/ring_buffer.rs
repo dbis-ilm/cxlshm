@@ -9,7 +9,7 @@ use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_writ
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
 use allocator_api2::alloc::Allocator;
-use log::trace;
+use log::{debug, trace};
 use std::alloc::Layout;
 use std::sync::Arc;
 
@@ -45,9 +45,15 @@ impl CXLRingBuffer {
     fn slots(&self) -> *mut Cacheline {
         unsafe { self.base_cl.add(3) }
     }
+    #[inline]
+    pub fn clear_sync(&self) {
+        cl_set_zero_sync(self.head_cl());
+        cl_set_zero_sync(self.tail_cl());
+    }
 
     /// Create a ringbuffer structue allocating memory from `alloc`.
     pub fn new(alloc: Arc<impl Allocator>) -> Self {
+        debug!("CXLRingBuffer::new()");
         let mem_layout = Layout::from_size_align(
             CXLRingBuffer::required_cxl_shared_state_cachelines_static(),
             64,
@@ -55,27 +61,28 @@ impl CXLRingBuffer {
         .unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
-        let alloc_size = mem.len();
 
         CXLRingBuffer::init(base_cl)
     }
 
     /// Treat `base_cl` as the start of a CXLRingBuffer.
     pub fn init(base_cl: *mut Cacheline) -> Self {
+        debug!("CXLRingBuffer::init(base_cl={base_cl:p})");
         cxl_typed_new_sync::<Self>(base_cl);
         let rb = CXLRingBuffer {
             base_cl,
             local_tail_counter: 0,
             local_head_counter: 0,
         };
-        // Reset remote state
         rb.clear_sync();
         rb
     }
 
     /// Recreate a RingBuffer from its shared state.
     /// Increments the reference counter.
-    pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline) -> Option<Self> {
+        let cl = cxl_read_cacheline_sync(base_cl);
+        debug!("CXLRingBuffer::from_cl(base_cl={base_cl:p}) -> {}", cl.d[0]);
         cxl_typed_from_cl_sync::<Self>(base_cl, |_m| {
             let mut rb = CXLRingBuffer {
                 base_cl,
@@ -86,12 +93,6 @@ impl CXLRingBuffer {
             rb.local_tail_counter = cxl_read_cacheline_sync(rb.tail_cl()).d[0];
             rb
         })
-    }
-
-    #[inline]
-    pub fn clear_sync(&self) {
-        cl_set_zero_sync(self.head_cl());
-        cl_set_zero_sync(self.tail_cl());
     }
 
     ///
@@ -367,7 +368,7 @@ mod test {
             );
         });
         let con = thread::spawn(move || {
-            let mut rb = CXLRingBuffer::from_cl(mem_ptr as *mut Cacheline).unwrap();
+            let mut rb = CXLRingBuffer::from_cl_sync(mem_ptr as *mut Cacheline).unwrap();
             let mut stalled = 0;
             let start = SystemTime::now();
             for _i in 0..target {
