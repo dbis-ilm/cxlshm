@@ -19,7 +19,7 @@ use crate::cxl::cxl_typed_new_sync;
 use crate::{cxl_write_flush, cxl_write_sync};
 use allocator_api2::alloc::Allocator;
 use anyhow::{Result, anyhow};
-use log::trace;
+use log::{debug, trace};
 use std::alloc::Layout;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -93,12 +93,13 @@ impl CXLIpc {
     /// Create a new IPC strucutre to interconnect `n_hosts` using `alloc` for memory allocations.
     /// Once created this structure remains static.
     pub fn new(n_hosts: usize, alloc: Arc<impl Allocator>) -> Self {
+        debug!("CXLIpc::new(n_hosts={n_hosts})");
+
         let mem_layout =
             Layout::from_size_align(Self::required_cxl_shared_state_cachelines_n(n_hosts), 64)
                 .unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
-        let alloc_size = mem.len();
 
         CXLIpc::init(base_cl, n_hosts)
     }
@@ -108,7 +109,7 @@ impl CXLIpc {
         assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
         let host_id = PeerID::whoami().machine_id;
 
-        trace!("init(base_cl={base_cl:?}, n_hosts={n_hosts}), host_id={host_id}");
+        debug!("CXLIpc::init(base_cl={base_cl:?}, n_hosts={n_hosts}), host_id={host_id})");
 
         // Init header line
         cxl_typed_new_sync::<Self>(base_cl);
@@ -148,6 +149,9 @@ impl CXLIpc {
     /// Creates the Endpoint using `base` assuming that all shared state has already been created.
     /// Uses `base` as a header to derive necessary parameters.
     pub fn from_cl(base_cl: *mut Cacheline) -> Self {
+
+        debug!("CXLIpc::from_cl(base_cl={base_cl:?})");
+
         let host_id = PeerID::whoami();
 
         // Get header to derive structure sizes
@@ -215,7 +219,7 @@ impl CXLIpc {
         }
 
         let rb = self.peer_to_writer(target_peer);
-        trace!("try_send_to({target_peer}, {payload:?}) -> {rb:?}");
+        trace!("CXLIpc::try_send_to({target_peer}, {payload:?}) -> {rb:?}");
         match rb.try_push(&payload) {
             Ok(()) => Ok(()),
             Err(RingError::Full) => Err(anyhow!(
@@ -233,7 +237,7 @@ impl CXLIpc {
         target_peer: PeerMachineID,
         timeout: Option<Duration>,
     ) -> Result<(PeerID, Cacheline)> {
-        trace!("try_pop_from(target_peer={target_peer}, timeout={timeout:?})");
+        trace!("CXLIpc::try_pop_from(target_peer={target_peer}, timeout={timeout:?})");
 
         if target_peer == host::MACHINE_ID_INVALID {
             return Err(anyhow!("try_pop_from: cannot pop from invalid machine id"));
@@ -271,7 +275,7 @@ impl CXLIpc {
 
     ///  Non-blocking. Polls all inbox readers round-robin.
     pub fn try_pop_any(&mut self) -> Result<Option<(PeerID, Cacheline)>> {
-        trace!("IPC::try_pop_any");
+        trace!("CXLIpc::try_pop_any()");
         let n = self.n_hosts as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
@@ -296,6 +300,7 @@ impl CXLIpc {
 
     /// Block until any message arrives, or `timeout` elapses.
     pub fn await_any_msg(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Cacheline)> {
+        trace!("CXLIpc::await_any_msg(timeout={timeout:?})");
         let start = Instant::now();
         loop {
             if let Some(r) = self.try_pop_any()? {

@@ -1,7 +1,7 @@
 use crate::core::host::MAX_HOSTS;
 use crate::core::mutex::CXLMutex;
 use crate::core::{CXLRingBuffer, Cacheline, RingError, cxl_read_cacheline_sync};
-use crate::cxl::CXLSharedState;
+use crate::cxl::{CXLSharedState, cxl_typed_new_sync};
 use crate::cxl_write_sync;
 use anyhow::Result;
 use llfree::TreesLock;
@@ -9,21 +9,20 @@ use log::{debug, trace};
 
 pub const MAX_PIPES: usize = 256;
 
+const PIPE_ID_IDX: usize = 7;
+
 #[derive(Debug)]
 pub struct Pipe {
-    base: *mut Cacheline,
+    base_cl: *mut Cacheline,
     rx: CXLRingBuffer,
     tx: CXLRingBuffer,
 }
 
 impl Pipe {
+    /// If id == 0 -> this Pipe is not used yet.
     #[inline]
     pub fn get_id(&self) -> u64 {
-        cxl_read_cacheline_sync(self.base).d[0] as u64
-    }
-    #[inline]
-    fn set_id(&self, id: u64) {
-        cxl_write_sync!((self.base, 0, id));
+        cxl_read_cacheline_sync(self.base_cl).d[PIPE_ID_IDX] as u64
     }
     #[inline]
     pub fn try_push(&mut self, data: &Cacheline) -> Result<(), RingError> {
@@ -34,18 +33,24 @@ impl Pipe {
         self.rx.try_pop()
     }
 
+    /// Creates a RingBuffer Pair
     pub fn init(base_cl: *mut Cacheline, id: u64) -> Self {
-        trace!("Pipe::init(base_cl={base_cl:p}, id={id:?})");
+        debug!("Pipe::init(base_cl={base_cl:p}, id={id:?})");
 
-        // TODO this should be a init?
-        let p = Pipe::from_cl_sync(base_cl);
+        cxl_typed_new_sync::<Self>(base_cl);
+        cxl_write_sync!((base_cl, PIPE_ID_IDX, id));
 
-        p.set_id(id);
+        let rx_cl = unsafe {base_cl.add(1)};
+        let rx = CXLRingBuffer::init(rx_cl);
 
-        p
+        let tx_cl = unsafe {rx_cl.add(rx.required_cxl_shared_state_cachelines())};
+        let tx = CXLRingBuffer::init(tx_cl);
+
+        Pipe { base_cl, rx, tx }
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline) -> Self {
+        debug!("Pipe::from_cl_sync(base_cl={base_cl:p})");
         let rx = CXLRingBuffer::from_cl(unsafe { base_cl.add(1) }).unwrap();
         let tx = CXLRingBuffer::from_cl(unsafe {
             base_cl.add(1 + rx.required_cxl_shared_state_cachelines())
@@ -57,13 +62,13 @@ impl Pipe {
         cxl_write_sync!((base_cl, 1, is_other + 1));
         if is_other > 0 {
             Pipe {
-                base: base_cl,
+                base_cl,
                 rx: tx,
                 tx: rx,
             }
         } else {
             Pipe {
-                base: base_cl,
+                base_cl,
                 rx: rx,
                 tx: tx,
             }
@@ -72,20 +77,16 @@ impl Pipe {
 
     pub fn destroy(&self) {
         // TODO use the drop guard instead of this
-        let refcnt = cxl_read_cacheline_sync(self.base).d[1];
+        let refcnt = cxl_read_cacheline_sync(self.base_cl).d[1];
         if refcnt > 0 {
-            cxl_write_sync!((self.base, 1, refcnt - 1));
+            cxl_write_sync!((self.base_cl, 1, refcnt - 1));
         } // TODO else throw because of double destroy
     }
 
     pub fn clear(&self) {
-        cxl_write_sync!((self.base => [ (0,0) , (1,0u64)]));
+        cxl_write_sync!((self.base_cl => [ (0,0) , (1,0u64)]));
         self.tx.clear_sync();
         self.rx.clear_sync();
-        //let total = Pipe::default().required_cxl_shared_state_cachelines();
-        //for i in 0..total {
-        //    cl_set_zero(unsafe { base_cl.add(i) });
-        //}
     }
 }
 
@@ -114,10 +115,12 @@ pub struct NamedPipes {
 }
 
 impl NamedPipes {
-    pub fn init(base: *mut Cacheline) -> Self {
-        let header = base;
+    ///
+    pub fn init(base_cl: *mut Cacheline) -> Self {
+        debug!("NamedPipes::init(base_cl={base_cl:p})");
+        let header = base_cl;
         cxl_write_sync!((header => [ (0,MAX_HOSTS), (0,MAX_PIPES) ]));
-        let mut next_cl = unsafe { base.add(1) };
+        let mut next_cl = unsafe { base_cl.add(1) };
 
         let cl_lock = next_cl;
         let tpl = CXLMutex::init(cl_lock, MAX_HOSTS);
@@ -125,8 +128,7 @@ impl NamedPipes {
 
         let pipe_size = Pipe::required_cxl_shared_state_cachelines_static();
         for n in 0..MAX_PIPES {
-            // TODO this should be init instead?
-            Pipe::from_cl_sync(unsafe { next_cl.add(n * pipe_size) });
+            Pipe::init(unsafe { next_cl.add(n * pipe_size) }, 0);
         }
 
         NamedPipes {
@@ -137,19 +139,21 @@ impl NamedPipes {
         }
     }
 
-    pub fn from_cl(base: *mut Cacheline) -> Self {
-        let header = cxl_read_cacheline_sync(base);
+    ///
+    pub fn from_cl(base_cl: *mut Cacheline) -> Self {
+        debug!("NamedPipes::from_cl(base_cl={base_cl:p})");
+        let header = cxl_read_cacheline_sync(base_cl);
         let _hosts = header.d[0];
         let _pipes = header.d[1];
 
-        let mut next_cl = unsafe { base.add(1) };
+        let mut next_cl = unsafe { base_cl.add(1) };
 
         let cl_lock = next_cl;
         let tpl = CXLMutex::from_cl_sync(cl_lock).unwrap();
         next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
 
         Self {
-            header: base,
+            header: base_cl,
             cl_lock,
             lock: tpl,
             cl_pipes: next_cl,
@@ -157,7 +161,7 @@ impl NamedPipes {
     }
 
     pub fn get_or_create_pipe(&self, id: u64) -> Option<Pipe> {
-        debug!("get_or_create_pipe({id})");
+        debug!("NamedPipes::get_or_create_pipe(id={id})");
         let mut free = usize::MAX as usize;
         self.lock.lock();
         for n in 0..MAX_PIPES {
@@ -170,19 +174,19 @@ impl NamedPipes {
                 free = offset;
             }
             if (refcnt > 0) && (npid == id) {
-                debug!("found id {id} @ {n}");
+                trace!("found id {id} @ {n}");
                 let p = Pipe::from_cl_sync(unsafe { self.cl_pipes.add(offset) });
                 self.lock.unlock();
                 return Some(p);
             }
         }
         if free == usize::MAX {
-            debug!("no slot");
+            trace!("no slot");
             self.lock.unlock();
             return None;
         }
 
-        debug!(
+        trace!(
             "using free slot @ {}",
             free / Pipe::required_cxl_shared_state_cachelines_static()
         );

@@ -80,6 +80,34 @@ pub fn cxl_typed_drop_guard<S: CXLSharedState>(base_cl: *mut Cacheline) -> bool 
     }
 }
 
+/// Allows interaction with the shared state stored in CXL shared memory
+pub struct CXLSharedObjectState {
+    base_cl: *mut Cacheline
+}
+impl CXLSharedObjectState {
+    pub fn new_sync(base_cl: *mut Cacheline, cxl_type_id: u64) -> Self {
+        cxl_write_sync!((base_cl => [
+            (TYPE_ID_IDX, cxl_type_id),
+            (REF_COUNTER_IDX, 1)
+        ]));
+        CXLSharedObjectState { base_cl }
+    }
+    pub fn from_cl_sync(base_cl: *mut Cacheline, cxl_type_id: u64) -> Option<Self> {
+        let meta = cxl_read_cacheline_sync(base_cl);
+        if meta.d[TYPE_ID_IDX] != cxl_type_id {
+            log::error!(
+                "cxl type mismatch: expected {:x}, found {:x}",
+                cxl_type_id,
+                meta.d[TYPE_ID_IDX]
+            );
+            return None;
+        }
+        cxl_write_sync!((base_cl, REF_COUNTER_IDX, meta.d[REF_COUNTER_IDX] + 1));
+        Some(CXLSharedObjectState { base_cl })
+    }
+}
+
+
 // ------------------------------------------------------
 // CXL Shared State Header
 // ------------------------------------------------------
