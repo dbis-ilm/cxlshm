@@ -1,10 +1,10 @@
 use crate::core::host::{MAX_HOSTS, PeerID, get_machine_id};
 use crate::core::mutex::common::CXLMutex;
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
-use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync};
+use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
 use llfree::TreesLock;
-use log::trace;
+use log::{debug,trace};
 use std::panic;
 
 ///
@@ -189,7 +189,7 @@ impl TreesLock for PetersonLightLock {
     }
 }
 
-static VALID_HEADER_MARKER: u64 = 0xABCD_1234;
+const TPL_HOST_COUNT_IDX: usize = 7;
 
 // https://metafunctor.com/post/2012-03-05-tournament-lock/tournament_lock/
 // TODO maybe just make this a thin wrapper around *mut Cacheline?
@@ -235,21 +235,22 @@ impl TournamentPetersonLock {
 
     /// `base` is the start of the CXL memory region where this lock will be placed.
     /// `hosts` indicates how many concurrent processes shall be supported.
-    pub fn init(base: *mut Cacheline, mut hosts: usize) -> Self {
+    pub fn init(base_cl: *mut Cacheline, mut hosts: usize) -> Self {
         hosts = 4;
+        debug!("[{:}] TPL::init(base_cl={base_cl:p}, hosts={hosts})", Cacheline::ptr_to_offset(base_cl));
         let t = TournamentPetersonLock {
             hosts,
-            state: unsafe { base.add(1) },
+            state: unsafe { base_cl.add(1) },
         };
-        trace!("[{:}] init(hosts: {hosts})", Cacheline::ptr_to_offset(base));
         t.init_locks(1, hosts / 2, hosts / 2);
-        cxl_write_sync!((base, 0, VALID_HEADER_MARKER), (base, 1, hosts)); // Mark header as correctly initialized
+        cxl_typed_new_sync::<Self>(base_cl);
+        cxl_write_sync!((base_cl, TPL_HOST_COUNT_IDX, hosts));
         t
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline) -> Option<Self> {
         cxl_typed_from_cl_sync(base_cl, |state| TournamentPetersonLock {
-            hosts: state.d[1] as usize,
+            hosts: state.d[TPL_HOST_COUNT_IDX] as usize,
             state: unsafe { base_cl.add(1) },
         })
     }
@@ -261,7 +262,7 @@ impl TournamentPetersonLock {
     fn init_locks(&self, index: usize, less_than: usize, mut size: usize) {
         if index < self.hosts {
             trace!(
-                "[{:}] init_locks(index: {index}, lt:{less_than}, size:{size}) -> is_leaf_index:{}",
+                "[{:}] init_locks(index={index}, lt={less_than}, size={size}) -> is_leaf_index:{}",
                 Cacheline::ptr_to_offset(self.state),
                 self.is_leaf_index(index)
             );

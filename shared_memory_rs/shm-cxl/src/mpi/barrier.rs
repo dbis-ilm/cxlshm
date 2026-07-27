@@ -3,22 +3,22 @@ use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
 use allocator_api2::alloc::Allocator;
-use log::trace;
+use log::{trace,debug};
 use std::sync::{Arc,OnceLock};
 use std::alloc::Layout;
 
 static GLOBAL_BARRIER: OnceLock<CXLBarrier> = OnceLock::new();
 
 pub fn barrier_wait_all() {
-    trace!("barrier_wait_all() -> id:{}", get_machine_id());
     let nhosts = get_machine_cnt();
+    debug!("barrier_wait_all() -> id:{} / nhosts:{nhosts}", get_machine_id());
     GLOBAL_BARRIER
         .get()
         .expect("lib not correctly initialized. Must use `set_barrier` before calling this function.")
         .waitfor(nhosts);
 }
 pub fn barrier_wait_for(nhosts: u16) {
-    trace!("barrier_wait_for(nhosts={nhosts}) -> id:{}", get_machine_id());
+    debug!("barrier_wait_for(nhosts={nhosts}) -> id:{}", get_machine_id());
     GLOBAL_BARRIER
         .get()
         .expect("lib not correctly initialized. Must use `set_barrier` before calling this function.")
@@ -93,6 +93,10 @@ impl CXLBarrier {
 
     pub fn waitfor(&self, nhosts: u16) {
         if self.cached_idx == 0 {
+            if nhosts == 1{
+                // We are the only one in this barrier!
+                return;
+            }
             trace!("CXLBarrier::waitfor(nhosts={nhosts}) -> Coordinator idx:{}", self.cached_idx);
             // I'm the coordinator
             cxl_write_sync!((self.start_cl(), 0, 1)); // Tell others to sync
