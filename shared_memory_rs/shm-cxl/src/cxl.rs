@@ -349,7 +349,7 @@ impl PersistantDataStructs {
 
         // IPC state
         let cl_ipc = next_cl;
-        let ipc = CXLIpc::from_cl(cl_ipc);
+        let ipc = CXLIpc::from_cl(cl_ipc).unwrap();
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
 
         // Named pipes stuff

@@ -33,19 +33,14 @@ fn main() {
     println!("Args: {args:?}");
 
     let (dev, size) = open_test_cxl_dev();
-    if args.num_hosts > 1 {
-        init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
-    } else {
-        // set dummy
-        set_machine_id(1);
-        set_machine_cnt(1);
-    };
-    let myid = get_machine_id();
+    if args.num_hosts < 2 {
+        panic!("Must use at least 2 hosts");
 
-    barrier_wait_all();
+    }
+    init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
 
     let mut persist: PersistantDataStructs;
-    if myid == 1 {
+    if get_machine_id() == 1 {
         persist = PersistantDataStructs::init(dev, size);
 
         //CXLRingBuffer::init(base_cl)
@@ -55,6 +50,8 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(50));
         persist = PersistantDataStructs::from_cl_sync(dev);
     }
+
+    barrier_wait_all();
 
     dist_buffers(&args, &mut persist);
 }
