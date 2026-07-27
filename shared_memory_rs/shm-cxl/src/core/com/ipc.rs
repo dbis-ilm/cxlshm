@@ -3,22 +3,25 @@
 //! Topology: N*(N-1) directed inbox rings. Each ring is 1 producer and
 //! 1 consumer.
 //!
-//!   index 0 : 0 -> 1
-//!   index 1:  0 -> 2
-//!   index 2:  1 -> 0
-//!   index 3:  1 -> 2
-//!   index 4:  2 -> 0
-//!   index 5:  2 -> 1
+//!   index 0 : 1 -> 2
+//!   index 1:  1 -> 3
+//!   index 2:  2 -> 1
+//!   index 3:  2 -> 3
+//!   index 4:  3 -> 1
+//!   index 5:  3 -> 2
 //!
 
-use crate::core::host::{self, PeerID, PeerMachineID};
+use crate::core::host::{self, PeerID, PeerMachineID, get_machine_id};
 use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
+use crate::cxl::CXLSharedState;
 use crate::cxl::cxl_typed_new_sync;
-use crate::cxl::{CXLSharedState};
 use crate::{cxl_write_flush, cxl_write_sync};
+use allocator_api2::alloc::Allocator;
 use anyhow::{Result, anyhow};
 use log::trace;
+use std::alloc::Layout;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Sentinel meaning "this message has no accociated CXL object".
@@ -26,17 +29,18 @@ pub const IPC_NO_OFFSET: u64 = u64::MAX;
 
 ///
 #[derive(Debug)]
-pub struct IpcEndpoint {
+pub struct CXLIpc {
     base_cl: *mut Cacheline,
 
-    n_hosts: u16, // Assumed to be constant during lifetime
+    n_hosts: usize, // Assumed to be constant during lifetime
+
+    rr_cursor: usize, // Round-robin cursor for fairness across multiple peers.
 
     writers: Vec<Option<CXLRingBuffer>>,
     readers: Vec<Option<CXLRingBuffer>>,
-    rr_cursor: usize, // Round-robin cursor for fairness across multiple peers.
 }
 
-impl IpcEndpoint {
+impl CXLIpc {
     #[inline]
     fn rb_start(base: *mut Cacheline) -> *mut Cacheline {
         // Need to skip the header
@@ -52,23 +56,24 @@ impl IpcEndpoint {
         let nn = n as usize;
         s * (nn - 1) + if d > s { d - 1 } else { d }
     }
-
     /// `id` starts at 1 but when used as an index we need to convert
     #[inline]
     fn peer_to_index(id: PeerMachineID) -> usize {
         (id - 1) as usize
     }
+    #[inline]
     fn is_this_machine(peer: PeerMachineID) -> bool {
         PeerID::whoami().machine_id == peer
     }
-
+    #[inline]
     fn peer_to_writer(&mut self, peer: PeerMachineID) -> &mut CXLRingBuffer {
-        self.writers[IpcEndpoint::peer_to_index(peer)]
+        self.writers[CXLIpc::peer_to_index(peer)]
             .as_mut()
             .unwrap()
     }
+    #[inline]
     fn peer_to_reader(&mut self, peer: PeerMachineID) -> &mut CXLRingBuffer {
-        self.readers[IpcEndpoint::peer_to_index(peer)]
+        self.readers[CXLIpc::peer_to_index(peer)]
             .as_mut()
             .unwrap()
     }
@@ -79,38 +84,65 @@ impl IpcEndpoint {
         dst: PeerMachineID,
         n: PeerMachineID,
     ) -> *mut Cacheline {
-        let idx = IpcEndpoint::ring_index(src, dst, n) as isize;
+        let idx = CXLIpc::ring_index(src, dst, n) as isize;
         trace!("ring_base_cl(base={base:p} src={src} dst={dst} n={n}) -> {idx}");
-        let stride = CXLRingBuffer::from_cl(IpcEndpoint::rb_start(base))
-            .unwrap()
-            .required_cxl_shared_state_cachelines() as isize;
-        unsafe { IpcEndpoint::rb_start(base).offset(idx * stride) }
+        let stride = CXLRingBuffer::required_cxl_shared_state_cachelines_static() as isize;
+        unsafe { CXLIpc::rb_start(base).offset(idx * stride) }
     }
 
-    /// Creates all necessary data structure for the given number of `n_hosts` starting at `base`.
-    pub fn init(base_cl: *mut Cacheline, n_hosts: PeerMachineID) -> Self {
+    /// Create a new IPC strucutre to interconnect `n_hosts` using `alloc` for memory allocations.
+    /// Once created this structure remains static.
+    pub fn new(n_hosts: usize, alloc: Arc<impl Allocator>) -> Self {
+        let mem_layout =
+            Layout::from_size_align(Self::required_cxl_shared_state_cachelines_n(n_hosts), 64)
+                .unwrap();
+        let mem = alloc.allocate(mem_layout).unwrap();
+        let base_cl = mem.as_ptr() as *mut Cacheline;
+        let alloc_size = mem.len();
+
+        CXLIpc::init(base_cl, n_hosts)
+    }
+
+    /// Creates all necessary data structure for the given number of `n_hosts` starting at `base_cl`.
+    pub fn init(base_cl: *mut Cacheline, n_hosts: usize) -> Self {
         assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
         let host_id = PeerID::whoami().machine_id;
 
-        trace!("init(base_cl={base_cl:?}, n_hosts={n_hosts}) host_id={host_id}");
+        trace!("init(base_cl={base_cl:?}, n_hosts={n_hosts}), host_id={host_id}");
 
         // Init header line
         cxl_typed_new_sync::<Self>(base_cl);
         // TODO this could be a flush instead?
         cxl_write_sync!((base_cl, n_hosts as u64));
 
+        let mut writers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
+        let mut readers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
+
         for src in 1..=n_hosts {
             for dst in 1..=n_hosts {
                 if src == dst {
                     continue;
                 }
-                let ring_addr = IpcEndpoint::ring_base_cl(base_cl, src, dst, n_hosts);
+                let ring_addr = CXLIpc::ring_base_cl(
+                    base_cl,
+                    src as PeerMachineID,
+                    dst as PeerMachineID,
+                    n_hosts as u16,
+                );
                 let rb = CXLRingBuffer::init(ring_addr);
                 trace!("{src} -> {dst} @ {ring_addr:?}: {rb:?}");
+
+                // TODO correct init
             }
         }
 
-        IpcEndpoint::from_cl(base_cl)
+        CXLIpc {
+            base_cl,
+            n_hosts,
+            readers,
+            writers,
+            rr_cursor: 0,
+        }
     }
 
     /// Creates the Endpoint using `base` assuming that all shared state has already been created.
@@ -120,45 +152,44 @@ impl IpcEndpoint {
 
         // Get header to derive structure sizes
         let header_cl = cxl_read_cacheline_sync(base_cl);
-        let n_hosts = header_cl.d[0] as u16;
+        let n_hosts = header_cl.d[0] as usize;
         assert!(n_hosts >= 2);
 
         let mut writers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
         let mut readers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
 
-        for peer_id_m in 1..n_hosts + 1 {
+        for peer_id_m in 1..(n_hosts as PeerMachineID) + 1 {
             if peer_id_m == host_id.machine_id {
                 continue;
             }
             let peer_id = PeerID::from_machine_id(peer_id_m);
-            let rb_write = Some(
-                CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
+            writers[(peer_id_m - 1) as usize] = Some(
+                CXLRingBuffer::from_cl(CXLIpc::ring_base_cl(
                     base_cl,
                     host_id.machine_id,
                     peer_id.machine_id,
-                    n_hosts.into(),
+                    n_hosts as u16,
                 ))
                 .unwrap(),
             );
-            writers[(peer_id_m - 1) as usize] = rb_write;
-            trace!("{} - {peer_id_m}: {rb_write:?}", host_id.machine_id);
+            //trace!("{} - {peer_id_m}: {rb_write:?}", host_id.machine_id);
             let rb_read = Some(
-                CXLRingBuffer::from_cl(IpcEndpoint::ring_base_cl(
+                CXLRingBuffer::from_cl(CXLIpc::ring_base_cl(
                     base_cl,
                     peer_id.machine_id,
                     host_id.machine_id,
-                    n_hosts.into(),
+                    n_hosts as u16,
                 ))
                 .unwrap(),
             );
             readers[(peer_id_m - 1) as usize] = rb_read;
-            trace!("{} - {peer_id_m}: {rb_read:?}", host_id.machine_id);
+            //trace!("{} - {peer_id_m}: {rb_read:?}", host_id.machine_id);
         }
 
         trace!("writers: {writers:?}");
         trace!("readers: {readers:?}");
 
-        IpcEndpoint {
+        CXLIpc {
             base_cl,
             n_hosts,
             writers,
@@ -172,14 +203,14 @@ impl IpcEndpoint {
         if target_peer == host::MACHINE_ID_INVALID {
             return Err(anyhow!("ipc send: cannot send invalid machine id"));
         }
-        if target_peer > self.n_hosts {
+        if target_peer as usize > self.n_hosts {
             return Err(anyhow!(
                 "ipc send: target_host={} out of range (n_hosts={})",
                 target_peer,
                 self.n_hosts
             ));
         }
-        if IpcEndpoint::is_this_machine(target_peer) {
+        if CXLIpc::is_this_machine(target_peer) {
             return Err(anyhow!("ipc send: cannot send to self"));
         }
 
@@ -202,18 +233,18 @@ impl IpcEndpoint {
         target_peer: PeerMachineID,
         timeout: Option<Duration>,
     ) -> Result<(PeerID, Cacheline)> {
-        trace!("try_pop_from({target_peer} {timeout:?})");
+        trace!("try_pop_from(target_peer={target_peer}, timeout={timeout:?})");
 
         if target_peer == host::MACHINE_ID_INVALID {
             return Err(anyhow!("try_pop_from: cannot pop from invalid machine id"));
         }
-        if target_peer > self.n_hosts {
+        if target_peer as usize > self.n_hosts {
             return Err(anyhow!(
                 "try_pop_from: peer={target_peer} out of range (n_hosts={})",
                 self.n_hosts
             ));
         }
-        if IpcEndpoint::is_this_machine(target_peer) {
+        if CXLIpc::is_this_machine(target_peer) {
             return Err(anyhow!("try_pop_from: cannot pop on self"));
         }
 
@@ -244,7 +275,7 @@ impl IpcEndpoint {
         let n = self.n_hosts as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
-            if IpcEndpoint::is_this_machine((peer + 1) as u16) {
+            if CXLIpc::is_this_machine((peer + 1) as u16) {
                 continue;
             }
             let reader = match self.readers[peer].as_mut() {
@@ -281,16 +312,19 @@ impl IpcEndpoint {
     }
 }
 
-unsafe impl Send for IpcEndpoint {}
+unsafe impl Send for CXLIpc {}
 
-impl CXLSharedState for IpcEndpoint {
+impl CXLSharedState for CXLIpc {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         unimplemented!()
     }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
+    fn required_cxl_shared_state_cachelines_n(n: usize) -> usize {
         // Header + (N * (N-1)) / 2 Ringbuffer for full mesh of N hosts
-        let rings_needed = (self.n_hosts * (self.n_hosts.saturating_sub(1))) as usize / 2;
+        let rings_needed = (n * (n.saturating_sub(1))) as usize / 2;
         1 + rings_needed
+    }
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
+        CXLIpc::required_cxl_shared_state_cachelines_n(self.n_hosts)
     }
     fn get_cxl_type_id() -> u64 {
         1234
@@ -300,20 +334,83 @@ impl CXLSharedState for IpcEndpoint {
 #[cfg(test)]
 mod test {
     use crate::core::Cacheline;
-    use crate::core::com::ipc::IpcEndpoint;
+    use crate::core::com::ipc::CXLIpc;
     use crate::core::host::{PeerID, PeerMachineID, set_machine_id};
+    use crate::core::{allocator::os::OSAlloc, utils::set_global_offset};
     use crate::utils::open_test_cxl_dev;
+    use std::sync::Arc;
     use std::thread;
 
     #[test]
     fn base() {
+        let _ = env_logger::try_init();
+
+        let os_alloc = OSAlloc::create();
+
+        set_global_offset(0);
+
+        let hosts: usize = 5;
+
+        let ipc = CXLIpc::new(hosts, Arc::new(os_alloc));
+
+        let base_ptr = base as usize;
+        let mut threads = vec![];
+        for machine_id in 1..(hosts as PeerMachineID) + 1 {
+            threads.push(thread::spawn(move || {
+                set_machine_id(machine_id);
+                let my_id = PeerID::whoami();
+                assert_eq!(my_id.machine_id, machine_id);
+
+                let mut my_ipc_ep = CXLIpc::from_cl(base_ptr as *mut Cacheline);
+                assert_eq!(hosts, my_ipc_ep.n_hosts);
+
+                let mut dummy_data = Cacheline::empty();
+
+                // Send a message to all hosts using their machine_id
+                for i in 1..(hosts as PeerMachineID) + 1 {
+                    let target_machine = PeerID::from_machine_id(i);
+                    // Store target in payload -> helps us check if we got the correct message back
+                    dummy_data.d[0] = target_machine.machine_id as u64;
+                    dummy_data.d[1] = my_id.machine_id as u64;
+                    let res = my_ipc_ep.try_send_to(target_machine.machine_id, &dummy_data);
+                    if target_machine.eq(&my_id) {
+                        assert!(res.is_err());
+                    } else {
+                        res.unwrap();
+                    }
+                }
+
+                // Check that we recieved the correct message from all hosts
+                for i in 1..(hosts as PeerMachineID) + 1 {
+                    let target_machine = PeerID::from_machine_id(i);
+                    let res = my_ipc_ep.try_pop_from(target_machine.machine_id, None);
+                    // Expected to fail for i == my_id as we cant wait on messges from our own host
+                    if target_machine.eq(&my_id) {
+                        assert!(res.is_err());
+                    } else {
+                        let (res_peer, res_msg) = res.unwrap();
+                        assert_eq!(res_peer.machine_id, target_machine.machine_id);
+                        // Make sure that payload contains correct host id
+                        assert_eq!(res_msg.d[0], my_id.machine_id as u64);
+                        assert_eq!(res_msg.d[1], target_machine.machine_id as u64);
+                    }
+                }
+            }));
+        }
+        for i in threads {
+            i.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn base_cxl() {
         let (mut base, _) = open_test_cxl_dev();
 
         base = unsafe { base.add(4096) };
 
         let hosts: PeerMachineID = 5;
 
-        IpcEndpoint::init(base, hosts);
+        CXLIpc::init(base, hosts as usize);
 
         let base_ptr = base as usize;
         let mut threads = vec![];
@@ -323,8 +420,8 @@ mod test {
                 let my_id = PeerID::whoami();
                 assert_eq!(my_id.machine_id, machine_id);
 
-                let mut my_ipc_ep = IpcEndpoint::from_cl(base_ptr as *mut Cacheline);
-                assert_eq!(hosts, my_ipc_ep.n_hosts);
+                let mut my_ipc_ep = CXLIpc::from_cl(base_ptr as *mut Cacheline);
+                assert_eq!(hosts as usize, my_ipc_ep.n_hosts);
 
                 let mut dummy_data = Cacheline::empty();
 
@@ -374,7 +471,7 @@ mod test {
                 if src == dst {
                     continue;
                 }
-                let idx = IpcEndpoint::ring_index(src, dst, 3);
+                let idx = CXLIpc::ring_index(src, dst, 3);
                 assert!(idx < 6, "({src},{dst}) -> {idx}");
                 assert!(!seen[idx], "({src},{dst}) collided at {idx}");
                 seen[idx] = true;

@@ -103,6 +103,9 @@ impl CXLSharedState for PetersonLightLock {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         3
     }
+    fn required_cxl_shared_state_cachelines_n(n: usize) -> usize {
+        PetersonLightLock::required_cxl_shared_state_cachelines_static()
+    }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         PetersonLightLock::required_cxl_shared_state_cachelines_static()
     }
@@ -203,10 +206,13 @@ impl CXLSharedState for TournamentPetersonLock {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         unimplemented!()
     }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
+    fn required_cxl_shared_state_cachelines_n(n: usize) -> usize {
         // Header + number of nodes in binary tree based on number of hosts
-        1 + ((self.hosts + (self.hosts / 2))
+        1 + ((n + (n / 2))
             * PetersonLightLock::required_cxl_shared_state_cachelines_static())
+    }
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
+        TournamentPetersonLock::required_cxl_shared_state_cachelines_n(self.hosts)
     }
     fn get_cxl_type_id() -> u64 {
         0x3478

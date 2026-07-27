@@ -8,7 +8,10 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
+use allocator_api2::alloc::Allocator;
 use log::trace;
+use std::alloc::Layout;
+use std::sync::Arc;
 
 pub const RING_CAPACITY: usize = 13;
 
@@ -19,12 +22,14 @@ pub enum RingError {
 }
 
 /// This RingBuffer variant stores all state in CXL shared memory.
-/// It also ensures that only authorized PeerIDs read or write.
-#[derive(Clone, Copy, Debug, Default)]
+/// Once allocated its stays static.
+#[derive(Debug)]
 pub struct CXLRingBuffer {
-    base_cl: *mut Cacheline,
     local_tail_counter: u64,
     local_head_counter: u64,
+
+    // Shared state
+    base_cl: *mut Cacheline,
 }
 
 impl CXLRingBuffer {
@@ -41,7 +46,21 @@ impl CXLRingBuffer {
         unsafe { self.base_cl.add(3) }
     }
 
-    /// Create a ringbuffer structue at `base_cl`.
+    /// Create a ringbuffer structue allocating memory from `alloc`.
+    pub fn new(alloc: Arc<impl Allocator>) -> Self {
+        let mem_layout = Layout::from_size_align(
+            CXLRingBuffer::required_cxl_shared_state_cachelines_static(),
+            64,
+        )
+        .unwrap();
+        let mem = alloc.allocate(mem_layout).unwrap();
+        let base_cl = mem.as_ptr() as *mut Cacheline;
+        let alloc_size = mem.len();
+
+        CXLRingBuffer::init(base_cl)
+    }
+
+    /// Treat `base_cl` as the start of a CXLRingBuffer.
     pub fn init(base_cl: *mut Cacheline) -> Self {
         cxl_typed_new_sync::<Self>(base_cl);
         let rb = CXLRingBuffer {
@@ -75,7 +94,8 @@ impl CXLRingBuffer {
         cl_set_zero_sync(self.tail_cl());
     }
 
-    fn is_empty(&mut self) -> bool {
+    ///
+    pub fn is_empty(&mut self) -> bool {
         if self.local_tail_counter == self.local_head_counter {
             let counter = cxl_read_cacheline_sync(self.tail_cl()).d[0];
             self.local_tail_counter = counter;
@@ -86,7 +106,8 @@ impl CXLRingBuffer {
         false
     }
 
-    fn is_full(&mut self) -> bool {
+    ///
+    pub fn is_full(&mut self) -> bool {
         if (self
             .local_tail_counter
             .wrapping_sub(self.local_head_counter)) as usize
@@ -147,6 +168,9 @@ impl CXLSharedState for CXLRingBuffer {
         // Header + Head_counter + Tail_counter + Slots
         1 + 1 + 1 + RING_CAPACITY
     }
+    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
+        CXLRingBuffer::required_cxl_shared_state_cachelines_static()
+    }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         CXLRingBuffer::required_cxl_shared_state_cachelines_static()
     }
@@ -159,6 +183,7 @@ impl CXLSharedState for CXLRingBuffer {
 mod test {
     use super::*;
     use crate::core::Cacheline;
+    use crate::core::{allocator::os::OSAlloc, utils::set_global_offset};
     use crate::cxl_write_sync;
     use crate::utils::open_test_cxl_dev;
     use std::thread;
@@ -166,6 +191,57 @@ mod test {
 
     #[test]
     fn base() {
+        let _ = env_logger::try_init();
+
+        let os_alloc = OSAlloc::create();
+
+        set_global_offset(0);
+
+        let mut rb = CXLRingBuffer::new(Arc::new(os_alloc));
+
+        let mut dummy_data = Cacheline {
+            d: [1, 2, 3, 4, 5, 6, 7, 8],
+        };
+
+        assert!(rb.is_empty());
+
+        rb.try_push(&dummy_data).unwrap();
+
+        assert!(!rb.is_empty());
+
+        let res = rb.try_pop().unwrap();
+
+        assert_eq!(dummy_data, res);
+
+        assert!(rb.is_empty());
+
+        // Fill
+        let start_val = 10;
+        for i in 0..RING_CAPACITY {
+            dummy_data.d[0] = (start_val + i) as u64;
+            rb.try_push(&dummy_data).unwrap();
+        }
+        assert!(!rb.is_empty());
+        assert!(rb.is_full());
+        let should_fail = rb.try_push(&dummy_data);
+        assert!(should_fail.is_err());
+        let err = should_fail.unwrap_err();
+        assert_eq!(err, RingError::Full);
+
+        // Drain again and check for correctness
+        for i in 0..RING_CAPACITY {
+            let res = rb.try_pop().unwrap();
+            assert_eq!(res.d[0], (start_val + i) as u64);
+        }
+        assert!(rb.is_empty());
+        let res = rb.try_pop();
+        assert!(res.is_err());
+        let err = res.unwrap_err();
+        assert_eq!(err, RingError::Empty);
+    }
+
+    #[test]
+    fn cxl_base() {
         let (mem, _) = open_test_cxl_dev();
 
         let mut rb = CXLRingBuffer::init(mem);
@@ -212,7 +288,7 @@ mod test {
     }
 
     #[test]
-    fn edge_case() {
+    fn cxl_edge_case() {
         let (mem, _) = open_test_cxl_dev();
 
         let mut rb = CXLRingBuffer::init(mem);
@@ -259,7 +335,7 @@ mod test {
     }
 
     #[test]
-    fn bench() {
+    fn cxl_bench() {
         let (mem, _) = open_test_cxl_dev();
         let mem_ptr = mem as usize;
 

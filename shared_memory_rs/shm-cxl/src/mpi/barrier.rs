@@ -1,9 +1,11 @@
 use crate::core::host::{MAX_HOSTS, get_machine_cnt, get_machine_id};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
-use crate::cxl::CXLSharedState;
+use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
+use allocator_api2::alloc::Allocator;
 use log::{error, trace};
-use std::sync::OnceLock;
+use std::sync::{Arc,OnceLock};
+use std::alloc::Layout;
 
 static GLOBAL_BARRIER: OnceLock<CXLBarrier> = OnceLock::new();
 
@@ -11,18 +13,18 @@ pub fn barrier_wait_all() {
     let nhosts = get_machine_cnt();
     GLOBAL_BARRIER
         .get()
-        .expect("lib not correctly initialized")
+        .expect("lib not correctly initialized. Must use `set_barrier` before calling this function.")
         .waitfor(nhosts);
 }
 pub fn barrier_wait_for(nhosts: u16) {
     GLOBAL_BARRIER
         .get()
-        .expect("lib not correctly initialized")
+        .expect("lib not correctly initialized. Must use `set_barrier` before calling this function.")
         .waitfor(nhosts);
 }
 
 // overwrite hostname
-pub fn set_barrier(b: CXLBarrier) {
+pub fn set_global_barrier(b: CXLBarrier) {
     GLOBAL_BARRIER.set(b).expect("Barrier can be set only once");
 }
 
@@ -44,6 +46,19 @@ impl CXLBarrier {
         unsafe { self.base_cl.add(1) }
     }
 
+    /// Creates a new CXLBarrier allocating memory from `alloc`.
+    pub fn new(alloc: Arc<impl Allocator>) -> Self {
+
+        let layout = Layout::from_size_align(CXLBarrier::required_cxl_shared_state_cachelines_static(), 64).unwrap();
+        let mem = alloc
+            .allocate(layout)
+            .unwrap();
+        let base_cl = mem.as_ptr() as *mut Cacheline;
+
+        CXLBarrier::init(base_cl)
+    }
+
+    /// Treats `base_cl` as a `CXLBarrier` for MAX_HOSTS participants.
     pub fn init(base_cl: *mut Cacheline) -> Self {
         let id = get_machine_id() - 1;
         trace!("CXLBarrier::init(b:{base_cl:?}) -> id:{id}");
@@ -53,7 +68,7 @@ impl CXLBarrier {
             cached_idx: id,
         };
         // CL[0]
-        cxl_write_cl_sync(base_cl, &Cacheline::from_b0(CXLBarrier::get_cxl_type_id()));
+        cxl_typed_new_sync::<Self>(base_cl);
         // CL[1:MAX_HOSTS]
         let hosts_cl = p.start_cl();
         for n in 0..MAX_HOSTS {
@@ -62,20 +77,16 @@ impl CXLBarrier {
         p
     }
 
+    /// Tries to create a CXLBarrier from the given `base_cl`.
     pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
-        let id = get_machine_id() - 1;
-        trace!("CXLBarrier::from_cl(b:{base_cl:?}) -> id:{id}");
-
-        let meta = cxl_read_cacheline_sync(base_cl);
-        if meta.d[0] != CXLBarrier::get_cxl_type_id() {
-            error!("invalid barrier marker at given base_cl");
-            None
-        } else {
-            Some(CXLBarrier {
-                base_cl: base_cl,
+        cxl_typed_from_cl_sync::<Self>(base_cl, |_meta|{
+            let id = get_machine_id() - 1;
+            trace!("CXLBarrier::from_cl(b:{base_cl:?}) -> id:{id}");
+            CXLBarrier {
+                base_cl,
                 cached_idx: id,
-            })
-        }
+            }
+        })
     }
 
     pub fn waitfor(&self, nhosts: u16) {
@@ -110,6 +121,9 @@ impl CXLSharedState for CXLBarrier {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         MAX_HOSTS
     }
+    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
+        CXLBarrier::required_cxl_shared_state_cachelines_static()
+    }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         CXLBarrier::required_cxl_shared_state_cachelines_static()
     }
@@ -118,4 +132,43 @@ impl CXLSharedState for CXLBarrier {
     }
 }
 
-// There's no test. I can't test CXL without other hosts
+#[cfg(test)]
+mod test {
+    use log::{info, trace};
+    use super::*;
+    use crate::core::{allocator::os::{OSAlloc}, host::{PeerMachineID, set_machine_id}, utils::set_global_offset};
+    use std::sync::Arc;
+
+    #[test]
+    fn base() {
+        // This test does not verify correct cross host behaviour!
+
+        let _ = env_logger::try_init();
+
+        let os_alloc = OSAlloc::create();
+
+        set_global_offset(0);
+
+        let barrier = CXLBarrier::new(Arc::new(os_alloc));
+        set_global_barrier(barrier);
+
+        let mut join_handles = vec![];
+        for i in 1..MAX_HOSTS {
+            join_handles.push(std::thread::spawn(move ||{
+                set_machine_id(i as PeerMachineID + 1);
+                info!("[{}] Now starting to wait in barrier...", get_machine_id());
+                barrier_wait_all();
+                info!("[{}] Through the barrier", get_machine_id());
+            }));
+        }
+
+        set_machine_id(1);
+        info!("[{}] Now starting to wait in barrier...", get_machine_id());
+        barrier_wait_all();
+        info!("[{}] Through the barrier", get_machine_id());
+
+        for i in join_handles {
+            i.join();
+        }
+    }
+}

@@ -296,6 +296,9 @@ impl CXLSharedState for CXLBitMapAlloc {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         unimplemented!()
     }
+    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
+        unimplemented!()
+    }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         (self.free_memory_start as usize - self.bit_map_start as usize) / 64
     }

@@ -1,7 +1,7 @@
 use cidr2027::utils::Cli;
 use clap::Parser;
-use shm_cxl::core::CXLRingBuffer;
-use shm_cxl::core::host::{get_machine_id, set_machine_cnt, set_machine_id};
+use shm_cxl::core::{CXLRingBuffer, Cacheline};
+use shm_cxl::core::host::{PeerMachineID, get_machine_id, set_machine_cnt, set_machine_id};
 use shm_cxl::mpi::barrier_wait_all;
 use shm_cxl::utils::init_n_host_ids;
 use shm_cxl::utils::open_test_cxl_dev;
@@ -16,10 +16,16 @@ fn dist_vec() {
     // Am Ende checken ob korrekt
 }
 
-fn dist_buffers(pds: &mut PersistantDataStructs) {
+fn dist_buffers(args: &Cli, pds: &mut PersistantDataStructs) {
     // Jeder Host schickt jedem anderen Host 1000 Werte
     //
     // Am Ende checken ob korrekt
+    for i in 0..args.msgs {
+        for h in 1..=args.num_hosts {
+            let target_peer = h as PeerMachineID;
+            pds.ipc.try_send_to(target_peer, &Cacheline::from_b0(i as u64)).unwrap();
+        }
+    }
 }
 
 fn main() {
@@ -50,5 +56,5 @@ fn main() {
         persist = PersistantDataStructs::from_cl_sync(dev);
     }
 
-    dist_buffers(&mut persist);
+    dist_buffers(&args, &mut persist);
 }

@@ -292,8 +292,12 @@ impl<T, A: Allocator> CXLSharedState for CXLVector<T, A> {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         1 // only the meta line is required for construction
     }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
+    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
         CXLVector::<T, A>::required_cxl_shared_state_cachelines_static()
+    }
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
+        // static + buckets * bucket::rt_size?
+        unimplemented!()
     }
     fn get_cxl_type_id() -> u64 {
         0xb00b4269

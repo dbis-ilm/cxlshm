@@ -1,11 +1,11 @@
 use crate::core::allocator::CXL_ALLOC_MIN_SIZE;
 use crate::core::allocator::bitmap::CXLBitMapAlloc;
-use crate::core::com::{ipc::IpcEndpoint, pipe::NamedPipes};
+use crate::core::com::{ipc::CXLIpc, pipe::NamedPipes};
 use crate::core::host::{MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID};
 use crate::core::utils::set_global_offset;
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
 use crate::cxl_write_sync;
-use crate::mpi::barrier::{CXLBarrier, set_barrier};
+use crate::mpi::barrier::{CXLBarrier, set_global_barrier};
 use log::debug;
 use std::mem::transmute;
 use std::sync::Arc;
@@ -19,11 +19,15 @@ use std::time::SystemTime;
 /// Implementing it allows using cxl_typed_* functions to have
 /// ref counter behaviour.
 pub trait CXLSharedState {
+
     /// Returns amount of Cacheline are required for the static version
-    /// 0 -> indicate that this struct cant be used as static variant
     fn required_cxl_shared_state_cachelines_static() -> usize;
-    /// Returns how many Cachelines this structure requires when used with dynamic size
+    /// Returns how many Cachelines this structure requires when used with dynamic size `n`
+    fn required_cxl_shared_state_cachelines_n(n: usize) -> usize;
+
+    /// Returns how many Cachelines this structure currently requires.
     fn required_cxl_shared_state_cachelines(&self) -> usize;
+
     /// A unique ID to identify the type
     fn get_cxl_type_id() -> u64;
 }
@@ -95,7 +99,7 @@ pub struct CXLSharedStateHeader {
     /// The size used when this structure was initliazed
     pub init_param_size: usize,
     ///Number of hosts used when this structire was created
-    pub num_hosts: PeerMachineID,
+    pub num_hosts: usize,
 }
 
 impl CXLSharedStateHeader {
@@ -156,6 +160,9 @@ impl CXLSharedState for CXLSharedStateHeader {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         1
     }
+    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
+        CXLSharedStateHeader::required_cxl_shared_state_cachelines_static()
+    }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         CXLSharedStateHeader::required_cxl_shared_state_cachelines_static()
     }
@@ -194,7 +201,7 @@ pub struct PersistantDataStructs {
 
     // IPC
     cl_ipc: *mut Cacheline,
-    pub ipc: IpcEndpoint,
+    pub ipc: CXLIpc,
 
     // Named pipes
     cl_named_pipes_base: *mut Cacheline,
@@ -248,17 +255,18 @@ impl PersistantDataStructs {
 
         // First Element is the header
         let header = CXLSharedStateHeader::init(base, cxl_shm_size, MAX_HOSTS as u16);
-        let mut next_cl = unsafe { base.add(header.required_cxl_shared_state_cachelines()) };
+        let mut next_cl =
+            unsafe { base.add(CXLSharedStateHeader::required_cxl_shared_state_cachelines_static()) };
 
         // Barrier state structure
         let cl_barrier = next_cl;
         let barrier = CXLBarrier::init(cl_barrier);
         next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
-        set_barrier(barrier);
+        set_global_barrier(barrier);
 
         // IPC state structure
         let cl_ipc = next_cl;
-        let ipc = IpcEndpoint::init(cl_ipc, header.num_hosts);
+        let ipc = CXLIpc::init(cl_ipc, header.num_hosts);
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
 
         // Named pipes stuff
@@ -309,11 +317,11 @@ impl PersistantDataStructs {
         let cl_barrier = next_cl;
         let barrier = CXLBarrier::from_cl(cl_barrier).unwrap();
         next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
-        set_barrier(barrier);
+        set_global_barrier(barrier);
 
         // IPC state
         let cl_ipc = next_cl;
-        let ipc = IpcEndpoint::from_cl(cl_ipc);
+        let ipc = CXLIpc::from_cl(cl_ipc);
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
 
         // Named pipes stuff

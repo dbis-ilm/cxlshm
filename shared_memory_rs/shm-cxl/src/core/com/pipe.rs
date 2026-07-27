@@ -9,7 +9,7 @@ use log::{debug, trace};
 
 pub const MAX_PIPES: usize = 256;
 
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct Pipe {
     base: *mut Cacheline,
     rx: CXLRingBuffer,
@@ -35,8 +35,9 @@ impl Pipe {
     }
 
     pub fn init(base_cl: *mut Cacheline, id: u64) -> Self {
-        trace!("init(pipe {id:?})");
+        trace!("Pipe::init(base_cl={base_cl:p}, id={id:?})");
 
+        // TODO this should be a init?
         let p = Pipe::from_cl_sync(base_cl);
 
         p.set_id(id);
@@ -70,6 +71,7 @@ impl Pipe {
     }
 
     pub fn destroy(&self) {
+        // TODO use the drop guard instead of this
         let refcnt = cxl_read_cacheline_sync(self.base).d[1];
         if refcnt > 0 {
             cxl_write_sync!((self.base, 1, refcnt - 1));
@@ -91,6 +93,9 @@ impl CXLSharedState for Pipe {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         // ID + (2 * cacheline of a ringbuffer)
         1 + (2 * CXLRingBuffer::required_cxl_shared_state_cachelines_static())
+    }
+    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
+        Pipe::required_cxl_shared_state_cachelines_static()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         Pipe::required_cxl_shared_state_cachelines_static()
@@ -118,7 +123,7 @@ impl NamedPipes {
         let tpl = CXLMutex::init(cl_lock, MAX_HOSTS);
         next_cl = unsafe { next_cl.add(tpl.required_cxl_shared_state_cachelines()) };
 
-        let pipe_size = Pipe::default().required_cxl_shared_state_cachelines();
+        let pipe_size = Pipe::required_cxl_shared_state_cachelines_static();
         for n in 0..MAX_PIPES {
             // TODO this should be init instead?
             Pipe::from_cl_sync(unsafe { next_cl.add(n * pipe_size) });
@@ -194,6 +199,9 @@ impl CXLSharedState for NamedPipes {
             + ((MAX_HOSTS + MAX_HOSTS / 2)
                 * CXLMutex::required_cxl_shared_state_cachelines_static());
         1 + tlspace + Pipe::required_cxl_shared_state_cachelines_static() * MAX_PIPES
+    }
+    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
+        unimplemented!();
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         // Header + lock + MAX_PIPES * Pipe
