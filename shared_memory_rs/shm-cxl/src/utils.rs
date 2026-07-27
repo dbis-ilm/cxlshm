@@ -1,4 +1,4 @@
-use crate::core::host::{MAX_HOSTS, get_hostname, set_machine_cnt, set_machine_id};
+use crate::core::host::{MAX_HOSTS, get_hostname, get_machine_cnt, get_machine_id, set_machine_cnt, set_machine_id};
 use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::{ShmError, cxl_write_sync};
 use libc::{major, minor};
@@ -251,7 +251,7 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     let mut myhostid = 0u16;
     let mut hostcnt: u32;
 
-    println!("Searching nodes");
+    println!("Searching for other CXL nodes...");
 
     loop {
         cxl_write_cl_sync(field[(myhostid as usize) % field.len()], &myid);
@@ -293,7 +293,7 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
         }
     }
 
-    println!("Done. {hostcnt} nodes found");
+    println!(">> Done. {hostcnt} nodes found");
 
     //thread::sleep(time::Duration::from_millis(5 * (myhostid as u64)));
 
@@ -329,10 +329,9 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
         while cxl_read_cacheline_sync(start_syncdata).d[0] != 0xACE0FBA5Eu64 {} // wait
     }
 
-    println!("Sync complete. I'm {myhostid} of {hostcnt} nodes");
     set_machine_cnt(hostcnt as u16);
     set_machine_id(myhostid + 1);
-    //println!("machine id set");
+    println!(">> Sync complete. I'm {} of {} nodes", get_machine_id(), get_machine_cnt());
 
     return myhostid;
 }
