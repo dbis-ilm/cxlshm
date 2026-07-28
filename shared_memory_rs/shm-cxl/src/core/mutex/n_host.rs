@@ -1,5 +1,5 @@
 use crate::core::host::{MAX_HOSTS, PeerID, get_machine_id};
-use crate::core::mutex::common::CXLMutex;
+use crate::core::mutex::common::{CXLMutex, CXLMutexGuarded};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
@@ -189,6 +189,10 @@ impl TreesLock for PetersonLightLock {
     }
 }
 
+/// ---------------------------------
+/// The Actual N Host lock
+/// ---------------------------------
+
 const TPL_HOST_COUNT_IDX: usize = 7;
 
 // https://metafunctor.com/post/2012-03-05-tournament-lock/tournament_lock/
@@ -339,6 +343,10 @@ impl TreesLock for TournamentPetersonLock {
 
 unsafe impl Send for TournamentPetersonLock {}
 unsafe impl Sync for TournamentPetersonLock {}
+
+/// ---------------------------------
+/// Alternative implementation
+/// ---------------------------------
 
 pub struct BakeryLock {
     myid: u16,

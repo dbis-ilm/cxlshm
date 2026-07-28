@@ -1,4 +1,4 @@
-use crate::core::mutex::CXLMutex;
+use crate::core::mutex::CXLMutexImpl;
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::CXLSharedState;
 use crate::cxl_write_sync;
@@ -29,7 +29,7 @@ pub struct CXLBitMapAlloc {
 
     // Remote state
     // ------------
-    lock: CXLMutex,
+    lock: CXLMutexImpl,
 
     //
     bit_map_start: *mut Cacheline,
@@ -52,7 +52,7 @@ impl CXLBitMapAlloc {
         cxl_write_sync!( (addr=>[(0, block_size), (1, memory_size), (2, hosts)]) );
         let mut next_cl = unsafe { addr.add(1) };
         // Locks
-        let lock = CXLMutex::init(next_cl, hosts);
+        let lock = CXLMutexImpl::init(next_cl, hosts);
         next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
 
         let bit_map_start_cl = next_cl;
@@ -89,7 +89,7 @@ impl CXLBitMapAlloc {
         let block_size = meta.d[0] as usize;
         let memory_size = meta.d[1] as usize;
         let bit_map_cls = memory_size.div_ceil(block_size).div_ceil((64 * 8) - 1);
-        let lock = CXLMutex::from_cl_sync(next_cl).unwrap();
+        let lock = CXLMutexImpl::from_cl_sync(next_cl).unwrap();
         next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
         let free_memory_start = unsafe { next_cl.add(bit_map_cls) };
         CXLBitMapAlloc {

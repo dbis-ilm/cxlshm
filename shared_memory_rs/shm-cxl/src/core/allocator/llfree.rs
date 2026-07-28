@@ -1,6 +1,6 @@
 use crate::core::allocator::common::CXL_ALLOC_MIN_SIZE;
 use crate::core::host::{MAX_HOSTS, PeerID};
-use crate::core::mutex::CXLMutex;
+use crate::core::mutex::CXLMutexImpl;
 use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::CXLSharedState;
 use crate::utils::align_down_mut;
@@ -86,7 +86,7 @@ impl<'a> CXLAlloc<'a> {
 
         // Lock
         let cl_tpl = next_cl;
-        let lock_cachelines = CXLMutex::calc_size(MAX_HOSTS);
+        let lock_cachelines = CXLMutexImpl::calc_size(MAX_HOSTS);
         next_cl = unsafe { next_cl.add(lock_cachelines) };
 
         // Cast all required pointers for metadata management
@@ -131,7 +131,7 @@ impl<'a> CXLAlloc<'a> {
             pages,
         } = Self::calc_layout(base, cxl_mem_size);
 
-        let tpl = Box::new(CXLMutex::from_cl_sync(lock).unwrap());
+        let tpl = Box::new(CXLMutexImpl::from_cl_sync(lock).unwrap());
 
         let tiering = CXLAlloc::node_policy();
         let meta = LLFree::metadata_size(&tiering, pages);
@@ -192,7 +192,7 @@ impl<'a> CXLAlloc<'a> {
         init_data.d[0] = cxl_mem_size as u64;
 
         // Lock
-        let tpl = Box::new(CXLMutex::init(lock, MAX_HOSTS));
+        let tpl = Box::new(CXLMutexImpl::init(lock, MAX_HOSTS));
 
         let tiering = CXLAlloc::node_policy();
         let meta = LLFree::metadata_size(&tiering, pages);

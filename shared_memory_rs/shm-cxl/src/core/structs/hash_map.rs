@@ -1,4 +1,4 @@
-use crate::core::mutex::CXLMutex;
+use crate::core::mutex::CXLMutexImpl;
 use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync, range_invalidate,
 };
@@ -103,8 +103,8 @@ where
         let mut next_cl = cl_bucket_locks;
         let mut lock_size = 0;
         for _ in 0..buckets {
-            let l = CXLMutex::init(next_cl, hosts);
-            lock_size = CXLMutex::required_cxl_shared_state_cachelines_n(l.hosts);
+            let l = CXLMutexImpl::init(next_cl, hosts);
+            lock_size = CXLMutexImpl::required_cxl_shared_state_cachelines_n(l.hosts);
             next_cl = unsafe { next_cl.add(lock_size) };
         }
 
@@ -142,9 +142,9 @@ where
             let cl_bucket_locks = unsafe { cl_bucket_offsets.add(required_cl_for_buckets) };
 
             let next_cl = cl_bucket_locks;
-            let lock_at_idx_1 = CXLMutex::from_cl_sync(next_cl).unwrap();
+            let lock_at_idx_1 = CXLMutexImpl::from_cl_sync(next_cl).unwrap();
             let lock_size_in_cls =
-                CXLMutex::required_cxl_shared_state_cachelines_n(lock_at_idx_1.hosts);
+                CXLMutexImpl::required_cxl_shared_state_cachelines_n(lock_at_idx_1.hosts);
 
             debug!(
                 "[{:#}] CXLHashMap::from_cl_sync(base_cl={base_cl:p}) -> buckets:{} locks:{}",
@@ -178,9 +178,9 @@ where
         idx
     }
 
-    fn get_lock_of_bucket_sync(&self, bucket_idx: usize) -> CXLMutex {
+    fn get_lock_of_bucket_sync(&self, bucket_idx: usize) -> CXLMutexImpl {
         let lock_cl = unsafe { self.cl_bucket_locks.add(self.lock_size_in_cls * bucket_idx) };
-        CXLMutex::from_cl_sync(lock_cl).unwrap()
+        CXLMutexImpl::from_cl_sync(lock_cl).unwrap()
     }
 
     fn get_bucket_offset_sync(&self, bucket_idx: usize) -> u64 {

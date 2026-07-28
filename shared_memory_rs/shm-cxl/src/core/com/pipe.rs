@@ -1,15 +1,14 @@
-use std::alloc::Layout;
-
 use crate::core::host::MAX_HOSTS;
-use crate::core::mutex::CXLMutex;
+use crate::core::mutex::CXLMutexImpl;
 use crate::core::utils::CACHELINE_SIZE;
 use crate::core::{CXLRingBuffer, Cacheline, RingError, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
 use allocator_api2::alloc::Allocator;
 use anyhow::Result;
-use llfree::TreesLock;
 use log::{debug, trace};
+use std::alloc::Layout;
+use llfree::TreesLock;
 
 pub const MAX_PIPES: usize = 12; //256;
 
@@ -52,7 +51,7 @@ impl Pipe {
     /// If `id` is given then directly set the
     pub fn from_cl_sync(base_cl: *mut Cacheline, id: Option<u64>) -> Option<Self> {
         debug!("Pipe::from_cl_sync(base_cl={base_cl:p})");
-        cxl_typed_from_cl_sync(base_cl, |meta|{
+        cxl_typed_from_cl_sync(base_cl, |meta| {
             let rx = CXLRingBuffer::from_cl_sync(unsafe { base_cl.add(1) }).unwrap();
             let tx = CXLRingBuffer::from_cl_sync(unsafe {
                 base_cl.add(1 + rx.required_cxl_shared_state_cachelines())
@@ -66,7 +65,7 @@ impl Pipe {
                     tx: rx,
                 }
             } else {
-                cxl_write_sync!((base_cl,PIPE_ID_IDX, id.unwrap()));
+                cxl_write_sync!((base_cl, PIPE_ID_IDX, id.unwrap()));
                 Pipe {
                     base_cl,
                     rx: rx,
@@ -123,12 +122,12 @@ impl CXLSharedState for Pipe {
 const NP_PIPES_IDX: usize = 6;
 const NP_PIPE_STRIDE_IDX: usize = 7;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct NamedPipes {
     pipes: usize,
     stride: usize, // Cachelines between pipes
 
-    lock: CXLMutex,
+    lock: CXLMutexImpl,
     cl_pipes: *mut Cacheline,
 
     // Shared state
@@ -136,10 +135,8 @@ pub struct NamedPipes {
 }
 
 impl NamedPipes {
-
     /// Create a new NamedPipe structure using default sizes.
     pub fn new(alloc: std::sync::Arc<impl Allocator>) -> Self {
-
         let required_cls = NamedPipes::required_cxl_shared_state_cachelines_static();
         let mem_layout = Layout::from_size_align(required_cls * CACHELINE_SIZE, 64).unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
@@ -164,7 +161,7 @@ impl NamedPipes {
 
         // Init data structures
         let cl_lock = unsafe { base_cl.add(1) };
-        let tpl = CXLMutex::init(cl_lock, MAX_HOSTS);
+        let tpl = CXLMutexImpl::init(cl_lock, MAX_HOSTS);
         let next_cl = unsafe { cl_lock.add(tpl.required_cxl_shared_state_cachelines()) };
 
         for n in 0..pipes {
@@ -189,7 +186,7 @@ impl NamedPipes {
         );
         cxl_typed_from_cl_sync(base_cl, |meta| {
             let cl_lock = unsafe { base_cl.add(1) };
-            let tpl = CXLMutex::from_cl_sync(cl_lock).unwrap();
+            let tpl = CXLMutexImpl::from_cl_sync(cl_lock).unwrap();
             let next_cl = unsafe { cl_lock.add(tpl.required_cxl_shared_state_cachelines()) };
 
             NamedPipes {
@@ -215,7 +212,10 @@ impl NamedPipes {
             let target_pipe_ptr = unsafe { self.cl_pipes.add(offset) };
             let pipe_meta = cxl_read_cacheline_sync(target_pipe_ptr);
             let npid = Pipe::get_id(&pipe_meta);
-            trace!("[{:#}] looking @ {n}: npid:{npid}, free_pipe_offset:{free_pipe_offset}", Cacheline::ptr_to_offset(target_pipe_ptr));
+            trace!(
+                "[{:#}] looking @ {n}: npid:{npid}, free_pipe_offset:{free_pipe_offset}",
+                Cacheline::ptr_to_offset(target_pipe_ptr)
+            );
             // Use the first unused slot for a potential new pipe
             if (npid == 0) && (free_pipe_offset == usize::MAX) {
                 free_pipe_offset = offset;
@@ -238,7 +238,8 @@ impl NamedPipes {
             "id={id} not found. Using free slot @ {}",
             free_pipe_offset / Pipe::required_cxl_shared_state_cachelines_static()
         );
-        let p = Pipe::from_cl_sync(unsafe { self.cl_pipes.add(free_pipe_offset) }, Some(id)).unwrap();
+        let p =
+            Pipe::from_cl_sync(unsafe { self.cl_pipes.add(free_pipe_offset) }, Some(id)).unwrap();
         self.lock.unlock();
         Some(p)
     }
@@ -247,7 +248,7 @@ impl NamedPipes {
 impl CXLSharedState for NamedPipes {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         //unimplemented!(); // returns worst-case storage for this use-case (we don't need sync for more than MAX_HOST!
-        let tlspace = CXLMutex::required_cxl_shared_state_cachelines_n(MAX_HOSTS);
+        let tlspace = CXLMutexImpl::required_cxl_shared_state_cachelines_n(MAX_HOSTS);
         1 + tlspace + Pipe::required_cxl_shared_state_cachelines_static() * MAX_PIPES
     }
     fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
@@ -274,9 +275,9 @@ mod test {
     use crate::core::host::set_machine_id;
     use crate::core::utils::set_global_offset;
     use crate::utils::open_test_cxl_dev;
+    use std::sync::Arc;
     use std::thread;
     use std::time::Duration;
-    use std::sync::Arc;
 
     #[test]
     fn base() {
@@ -293,7 +294,7 @@ mod test {
 
         let np_ptr = Cacheline::ptr_to_offset(np.base_cl);
 
-        let join_handle = thread::spawn(move ||{
+        let join_handle = thread::spawn(move || {
             set_machine_id(2);
 
             let my_np = NamedPipes::from_cl_sync(Cacheline::ptr_from_offset(np_ptr)).unwrap();

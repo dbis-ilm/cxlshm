@@ -29,15 +29,12 @@ fn main() {
     if myid > 1 {
         thread::sleep(time::Duration::from_millis(50)); // "force" 0 to be first
     }
-    let persist: PersistantDataStructs;
-    //if force_reset {
-    if myid == 0 {
-        persist = PersistantDataStructs::init(dev, size);
-    } else {
-        persist = PersistantDataStructs::from_cl_sync(dev);
-    }
 
-    let named_pipes = persist.named_pipes;
+    if myid == 0 {
+        PersistantDataStructs::init(dev, size);
+    } else {
+        PersistantDataStructs::from_cl_sync(dev);
+    }
 
     println!("cxl init done");
     barrier_wait_all();
@@ -46,15 +43,18 @@ fn main() {
     println!("done sleeping");
     barrier_wait_all();
 
+    let dev_ptr = dev as u64;
     let mut threads = vec![];
     for c in channels {
         //spawn thread + ping pong
         threads.push(thread::spawn(move || {
+            let base_cl = dev_ptr as *mut Cacheline;
+            let persist = PersistantDataStructs::from_cl_sync(base_cl);
             // CASE A (static shm_cxl::Communication::get_or_create....
             //let mut myc = shm_cxl::Communication::get_or_create_pipe(c).unwrap()
 
             //Case B
-            let mut myc = named_pipes.get_or_create_pipe(c).unwrap();
+            let mut myc = persist.named_pipes.get_or_create_pipe(c).unwrap();
 
             for n in 0..64 {
                 myc.try_push(&Cacheline::from_b0(c + n));
