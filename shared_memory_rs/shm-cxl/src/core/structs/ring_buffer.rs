@@ -68,7 +68,7 @@ impl CXLRingBuffer {
 
     /// Treat `base_cl` as the start of a CXLRingBuffer.
     pub fn init(base_cl: *mut Cacheline) -> Self {
-        debug!("CXLRingBuffer::init(base_cl={base_cl:p})");
+        debug!("[{:#}] CXLRingBuffer::init(base_cl={base_cl:p})", Cacheline::ptr_to_offset(base_cl));
         cxl_typed_new_sync::<Self>(base_cl);
         let rb = CXLRingBuffer {
             base_cl,
@@ -83,7 +83,7 @@ impl CXLRingBuffer {
     /// Increments the reference counter.
     pub fn from_cl_sync(base_cl: *mut Cacheline) -> Option<Self> {
         let cl = cxl_read_cacheline_sync(base_cl);
-        debug!("CXLRingBuffer::from_cl(base_cl={base_cl:p}) -> {}", cl.d[0]);
+        debug!("[{:#}] CXLRingBuffer::from_cl(base_cl={base_cl:p})" , Cacheline::ptr_to_offset(base_cl));
         cxl_typed_from_cl_sync::<Self>(base_cl, |_m| {
             let mut rb = CXLRingBuffer {
                 base_cl,

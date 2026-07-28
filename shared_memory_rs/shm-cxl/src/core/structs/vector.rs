@@ -108,7 +108,10 @@ where
         let base_cl = mem.as_ptr() as *mut Cacheline;
         let alloc_size = mem.len();
 
-        trace!("CXLVec::init(cap={default_capacity}) -> cl:{base_cl:p} size:{alloc_size}");
+        trace!(
+            "[{:#}] CXLVec::init(cap={default_capacity}) -> cl:{base_cl:p} size:{alloc_size}",
+            Cacheline::ptr_to_offset(base_cl)
+        );
 
         cxl_typed_new_sync::<Self>(base_cl);
 
@@ -125,11 +128,14 @@ where
     }
 
     /// Recreate a CXLVector from a cacheline.
-    pub fn from_cl_sync(addr: *mut Cacheline, alloc: Arc<A>) -> Option<Self> {
-        trace!("CXLVec::from_cl_sync(addr={addr:p})");
-        cxl_typed_from_cl_sync::<Self>(addr, |_meta| CXLVector {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>) -> Option<Self> {
+        trace!(
+            "[{:#}] CXLVec::from_cl_sync(addr={base_cl:p})",
+            Cacheline::ptr_to_offset(base_cl)
+        );
+        cxl_typed_from_cl_sync::<Self>(base_cl, |_meta| CXLVector {
             alloc,
-            base_cl: addr,
+            base_cl,
             _t: PhantomData,
         })
     }
@@ -243,7 +249,8 @@ impl<T: Sized, A: Allocator> Drop for CXLVector<T, A> {
     fn drop(&mut self) {
         let full_drop = cxl_typed_drop_guard::<Self>(self.get_base_cl());
         trace!(
-            "CXLVec::drop(addr={:p}) -> full_drop:{full_drop}",
+            "[{:#}] CXLVec::drop(addr={:p}) -> full_drop:{full_drop}",
+            Cacheline::ptr_to_offset(self.get_base_cl()),
             self.get_base_cl()
         );
         if full_drop {

@@ -64,7 +64,7 @@ impl CXLBarrier {
     /// Treats `base_cl` as a `CXLBarrier` for MAX_HOSTS participants.
     pub fn init(base_cl: *mut Cacheline) -> Self {
         let id = get_machine_id() - 1;
-        debug!("CXLBarrier::init(off={:}) -> id:{id}", Cacheline::ptr_to_offset(base_cl));
+        debug!("[{:#}] CXLBarrier::init(base_cl={base_cl:p}) -> id:{id}", Cacheline::ptr_to_offset(base_cl));
 
         let p = CXLBarrier {
             base_cl,
@@ -83,7 +83,7 @@ impl CXLBarrier {
     /// Tries to create a CXLBarrier from the given `base_cl`.
     pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
         let id = get_machine_id() - 1;
-        debug!("CXLBarrier::from_cl(off={:}) -> id:{id}", Cacheline::ptr_to_offset(base_cl));
+        debug!("[{:#}] CXLBarrier::from_cl(base_cl={base_cl:p}) -> id:{id}", Cacheline::ptr_to_offset(base_cl));
 
         cxl_typed_from_cl_sync::<Self>(base_cl, |_meta|{
             CXLBarrier {

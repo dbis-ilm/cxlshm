@@ -6,7 +6,7 @@ use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
 use allocator_api2::alloc::Allocator;
 use llfree::TreesLock;
-use log::trace;
+use log::{debug, trace};
 use std::alloc::Layout;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -130,6 +130,7 @@ where
 
     /// Tries to create Self from the given `base_cl`.
     pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>) -> Option<Self> {
+        debug!("[{:#}] CXLHashMap::from_cl_sync(base_cl={base_cl:p})",  Cacheline::ptr_to_offset(base_cl));
         cxl_typed_from_cl_sync::<Self>(base_cl, |meta|{
             let buckets = meta.d[HM_BUCKET_COUNTER_IDX] as usize;
             let bucket_default_capacity = meta.d[HM_BUCKET_DEFAULT_CAPACITY_IDX] as usize;
