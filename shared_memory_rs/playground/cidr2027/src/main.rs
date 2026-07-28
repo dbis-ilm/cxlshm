@@ -1,5 +1,6 @@
 use cidr2027::utils::Cli;
 use clap::Parser;
+use shm_cxl::core::com::ipc::CXLIpc;
 use shm_cxl::core::host::{PeerMachineID, get_machine_id};
 use shm_cxl::core::{CXLRingBuffer, Cacheline};
 use shm_cxl::cxl::PersistantDataStructs;
@@ -19,14 +20,14 @@ fn dist_vec() {
 
 // Jeder Host schickt jedem anderen Host X Werte
 // Am Ende checken ob korrekt
-fn dist_buffers_producer(args: &Cli, pds: &mut PersistantDataStructs) {
+fn dist_buffers_producer(args: &Cli, ipc: &mut CXLIpc) {
     let mut spin_counter = 0;
     for i in 0..args.msgs {
         for h in 1..=args.num_hosts {
             let target_peer = h as PeerMachineID;
             let msg = Cacheline::from_b0(i as u64);
             loop {
-                let res = pds.ipc.try_send_to(target_peer, &msg);
+                let res = ipc.try_send_to(target_peer, &msg);
                 if res.is_ok() {
                     break;
                 }
@@ -37,7 +38,7 @@ fn dist_buffers_producer(args: &Cli, pds: &mut PersistantDataStructs) {
     }
     println!("prodcued {} with {spin_counter} spins", args.msgs);
 }
-fn dist_buffer_consumer(args: &Cli, pds: &mut PersistantDataStructs) {
+fn dist_buffer_consumer(args: &Cli, ipc: &mut CXLIpc) {
     let mut spin_counter = 0;
     let mut per_host_msg_counter = Vec::new();
     for _i in 0..args.num_hosts {
@@ -47,7 +48,7 @@ fn dist_buffer_consumer(args: &Cli, pds: &mut PersistantDataStructs) {
     let mut msg_counter = 0;
 
     loop {
-        let res = pds.ipc.try_pop_any();
+        let res = ipc.try_pop_any();
         if res.is_ok() {
             let msg = res.unwrap().unwrap();
 
@@ -83,16 +84,16 @@ fn main() {
         std::thread::sleep(std::time::Duration::from_millis(50));
         persist = PersistantDataStructs::from_cl_sync(dev);
     }
-    let base_ptr = dev as u64;
+    let base_ptr = persist.ipc.get_base_cl() as u64;
 
     barrier_wait_all();
 
     let args2 = args.clone();
     let join_handle = thread::spawn(move || {
-        let mut pds = PersistantDataStructs::from_cl_sync(base_ptr as *mut Cacheline);
-        dist_buffer_consumer(&args2, &mut pds);
+        let mut ipc = CXLIpc::from_cl_sync(base_ptr as *mut Cacheline).unwrap();
+        dist_buffer_consumer(&args2, &mut ipc);
     });
-    dist_buffers_producer(&args, &mut persist);
+    dist_buffers_producer(&args, &mut persist.ipc);
 
     join_handle.join().unwrap();
 }

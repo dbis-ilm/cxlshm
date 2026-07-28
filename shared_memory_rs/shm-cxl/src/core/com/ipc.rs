@@ -44,6 +44,10 @@ pub struct CXLIpc {
 
 impl CXLIpc {
     #[inline]
+    pub fn get_base_cl(&self) -> *mut Cacheline {
+        self.base_cl
+    }
+    #[inline]
     fn rb_start(base: *mut Cacheline) -> *mut Cacheline {
         // Need to skip the header
         unsafe { base.add(1) }
