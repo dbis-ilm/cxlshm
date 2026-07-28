@@ -276,13 +276,15 @@ impl PersistantDataStructs {
     }
 
     ///
-    pub fn init(base: *mut Cacheline, cxl_shm_size: usize) -> PersistantDataStructs {
-        set_global_offset(base as u64);
+    pub fn init(base_cl: *mut Cacheline, cxl_shm_size: usize) -> PersistantDataStructs {
+        debug!("PersistantDataStructs::init(base_cl={base_cl:p}, cxl_shm_size={cxl_shm_size})");
+
+        set_global_offset(base_cl as u64);
 
         // First Element is the header
-        let header = CXLSharedStateHeader::init(base, cxl_shm_size, MAX_HOSTS as u16);
+        let header = CXLSharedStateHeader::init(base_cl, cxl_shm_size, MAX_HOSTS as u16);
         let mut next_cl = unsafe {
-            base.add(CXLSharedStateHeader::required_cxl_shared_state_cachelines_static())
+            base_cl.add(CXLSharedStateHeader::required_cxl_shared_state_cachelines_static())
         };
 
         // Barrier state structure
@@ -290,24 +292,24 @@ impl PersistantDataStructs {
         let barrier = CXLBarrier::init(cl_barrier);
         next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
         set_global_barrier(barrier);
-        debug!("Barrier: {cl_barrier:p} <-> {next_cl:p}");
+        debug!("PersistantDataStructs::init()   Barrier: {cl_barrier:p} <-> {next_cl:p}");
 
         // IPC state structure
         let cl_ipc = next_cl;
         let ipc = CXLIpc::init(cl_ipc, header.num_hosts);
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
-        debug!("IPC: {cl_ipc:p} <-> {next_cl:p}");
+        debug!("PersistantDataStructs::init()   IPC: {cl_ipc:p} <-> {next_cl:p}");
 
         // Named pipes stuff
         let cl_named_pipes_base = next_cl;
         let named_pipes = NamedPipes::init(cl_named_pipes_base);
         next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
-        debug!("NamedPipes: {cl_named_pipes_base:p} <-> {next_cl:p}");
+        debug!("PersistantDataStructs::init()   NamedPipes: {cl_named_pipes_base:p} <-> {next_cl:p}");
 
         // Last is the Allocator
         //next_cl = unsafe{next_cl.add(next_cl.align_offset(CXL_ALLOC_MIN_SIZE))};
 
-        let remaining_space = (cxl_shm_size - (next_cl as usize - base as usize)) * 8;
+        let remaining_space = (cxl_shm_size - (next_cl as usize - base_cl as usize)) * 8;
         //println!("ALLOC_MIN_SIZE {CXL_ALLOC_MIN_SIZE}");
         //println!("before remaining_space {remaining_space}");
         //remaining_space -= remaining_space % CXL_ALLOC_MIN_SIZE;
@@ -324,7 +326,7 @@ impl PersistantDataStructs {
         .unwrap();
 
         PersistantDataStructs {
-            base,
+            base: base_cl,
             header,
             cl_barrier,
             cl_ipc,
@@ -338,6 +340,8 @@ impl PersistantDataStructs {
 
     ///
     pub fn from_cl_sync(base_cl: *mut Cacheline) -> PersistantDataStructs {
+        debug!("PersistantDataStructs::from_cl_sync(base_cl={base_cl:p})");
+
         //#[cfg(not(test))]
         set_global_offset(base_cl as u64);
 
@@ -350,19 +354,19 @@ impl PersistantDataStructs {
         next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
         //#[cfg(not(test))]
         set_global_barrier(barrier);
-        debug!("from_cl_sync Barrier: {cl_barrier:p} <-> {next_cl:p}");
+        debug!("PersistantDataStructs::from_cl_sync()   Barrier: {cl_barrier:p} <-> {next_cl:p}");
 
         // IPC state
         let cl_ipc = next_cl;
         let ipc = CXLIpc::from_cl_sync(cl_ipc).unwrap();
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
-        debug!("from_cl_sync IPC: {cl_ipc:p} <-> {next_cl:p}");
+        debug!("PersistantDataStructs::from_cl_sync()   IPC: {cl_ipc:p} <-> {next_cl:p}");
 
         // Named pipes stuff
         let cl_named_pipes_base = next_cl;
         let named_pipes = NamedPipes::from_cl(cl_named_pipes_base);
         next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
-        debug!("from_cl_sync IPC: {cl_named_pipes_base:p} <-> {next_cl:p}");
+        debug!("PersistantDataStructs::from_cl_sync()   NamedPipes: {cl_named_pipes_base:p} <-> {next_cl:p}");
 
         // alloc state
         let cl_alloc = next_cl;

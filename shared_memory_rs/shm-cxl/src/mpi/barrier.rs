@@ -97,7 +97,7 @@ impl CXLBarrier {
                 // We are the only one in this barrier!
                 return;
             }
-            trace!("CXLBarrier::waitfor(nhosts={nhosts}) -> Coordinator idx:{}", self.cached_idx);
+            debug!("CXLBarrier::waitfor(nhosts={nhosts}) -> Coordinator idx:{}", self.cached_idx);
             // I'm the coordinator
             cxl_write_sync!((self.start_cl(), 0, 1)); // Tell others to sync
             loop {
@@ -112,7 +112,7 @@ impl CXLBarrier {
             }
             cxl_write_sync!((self.start_cl(), 0, 0)); // release all waiting
         } else {
-            trace!("CXLBarrier::waitfor(nhosts={nhosts}) -> idx:{}", self.cached_idx);
+            debug!("CXLBarrier::waitfor(nhosts={nhosts}) -> idx:{}", self.cached_idx);
             // I'm another node
             while cxl_read_cacheline_sync(self.start_cl()).d[0] != 1 {} //wait on coordinator
             let my_barrier_cl = unsafe { self.start_cl().add(self.cached_idx.into()) };
