@@ -50,6 +50,7 @@ impl CXLBarrier {
 
     /// Creates a new CXLBarrier allocating memory from `alloc`.
     pub fn new(alloc: Arc<impl Allocator>) -> Self {
+        debug!("CXLBarrier::init()");
 
         let layout = Layout::from_size_align(CXLBarrier::required_cxl_shared_state_cachelines_static(), 64).unwrap();
         let mem = alloc
@@ -63,7 +64,7 @@ impl CXLBarrier {
     /// Treats `base_cl` as a `CXLBarrier` for MAX_HOSTS participants.
     pub fn init(base_cl: *mut Cacheline) -> Self {
         let id = get_machine_id() - 1;
-        trace!("CXLBarrier::init(b:{base_cl:?}) -> id:{id}");
+        debug!("CXLBarrier::init(off={:}) -> id:{id}", Cacheline::ptr_to_offset(base_cl));
 
         let p = CXLBarrier {
             base_cl,
@@ -82,7 +83,8 @@ impl CXLBarrier {
     /// Tries to create a CXLBarrier from the given `base_cl`.
     pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
         let id = get_machine_id() - 1;
-        trace!("CXLBarrier::from_cl(b:{base_cl:?}) -> id:{id}");
+        debug!("CXLBarrier::from_cl(off={:}) -> id:{id}", Cacheline::ptr_to_offset(base_cl));
+
         cxl_typed_from_cl_sync::<Self>(base_cl, |_meta|{
             CXLBarrier {
                 base_cl,
@@ -91,14 +93,15 @@ impl CXLBarrier {
         })
     }
 
+    /// Blocks until `nhosts` have entered this barrier.
     pub fn waitfor(&self, nhosts: u16) {
         if self.cached_idx == 0 {
+            // I'm the coordinator
             if nhosts == 1{
                 // We are the only one in this barrier!
                 return;
             }
             debug!("CXLBarrier::waitfor(nhosts={nhosts}) -> Coordinator idx:{}", self.cached_idx);
-            // I'm the coordinator
             cxl_write_sync!((self.start_cl(), 0, 1)); // Tell others to sync
             loop {
                 // wait on all others
