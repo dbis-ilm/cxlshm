@@ -5,6 +5,7 @@
 //!
 //! - Counters are monotonically increasing u64; index = counter % RING_CAPACITY.
 
+use crate::core::utils::CACHELINE_SIZE;
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
@@ -55,7 +56,7 @@ impl CXLRingBuffer {
     pub fn new(alloc: Arc<impl Allocator>) -> Self {
         debug!("CXLRingBuffer::new()");
         let mem_layout = Layout::from_size_align(
-            CXLRingBuffer::required_cxl_shared_state_cachelines_static(),
+            CXLRingBuffer::required_cxl_shared_state_cachelines_static() * CACHELINE_SIZE,
             64,
         )
         .unwrap();
