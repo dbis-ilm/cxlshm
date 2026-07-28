@@ -101,7 +101,7 @@ impl CXLBarrier {
                 // We are the only one in this barrier!
                 return;
             }
-            debug!("CXLBarrier::waitfor(nhosts={nhosts}) -> Coordinator idx:{}", self.cached_idx);
+            debug!("[{:#}] CXLBarrier::waitfor(nhosts={nhosts}) -> Coordinator idx:{}", self.cached_idx, Cacheline::ptr_to_offset(self.base_cl));
             cxl_write_sync!((self.start_cl(), 0, 1)); // Tell others to sync
             loop {
                 // wait on all others
@@ -115,7 +115,7 @@ impl CXLBarrier {
             }
             cxl_write_sync!((self.start_cl(), 0, 0)); // release all waiting
         } else {
-            debug!("CXLBarrier::waitfor(nhosts={nhosts}) -> idx:{}", self.cached_idx);
+            debug!("[{:#}] CXLBarrier::waitfor(nhosts={nhosts}) -> idx:{}", self.cached_idx, Cacheline::ptr_to_offset(self.base_cl));
             // I'm another node
             while cxl_read_cacheline_sync(self.start_cl()).d[0] != 1 {} //wait on coordinator
             let my_barrier_cl = unsafe { self.start_cl().add(self.cached_idx.into()) };
@@ -128,7 +128,8 @@ impl CXLBarrier {
 
 impl CXLSharedState for CXLBarrier {
     fn required_cxl_shared_state_cachelines_static() -> usize {
-        MAX_HOSTS
+        // Header + 1 per Host
+        1 + MAX_HOSTS
     }
     fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
         CXLBarrier::required_cxl_shared_state_cachelines_static()
@@ -183,5 +184,7 @@ mod test {
         for i in join_handles {
             i.join().unwrap();
         }
+
+        CXLBarrier::from_cl(base_cl as  *mut Cacheline).unwrap();
     }
 }
