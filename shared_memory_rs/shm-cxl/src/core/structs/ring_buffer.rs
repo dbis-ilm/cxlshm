@@ -82,7 +82,6 @@ impl CXLRingBuffer {
     /// Recreate a RingBuffer from its shared state.
     /// Increments the reference counter.
     pub fn from_cl_sync(base_cl: *mut Cacheline) -> Option<Self> {
-        let cl = cxl_read_cacheline_sync(base_cl);
         debug!("[{:#}] CXLRingBuffer::from_cl(base_cl={base_cl:p})" , Cacheline::ptr_to_offset(base_cl));
         cxl_typed_from_cl_sync::<Self>(base_cl, |_m| {
             let mut rb = CXLRingBuffer {

@@ -256,7 +256,7 @@ impl PersistantDataStructs {
         debug!("IPC");
         debug!(
             "[{:#x?}] -> {:?}",
-            self.cl_ipc as usize - self.base as usize,
+            Cacheline::ptr_to_offset(self.cl_ipc),
             self.ipc.required_cxl_shared_state_cachelines()
         );
 
@@ -264,7 +264,7 @@ impl PersistantDataStructs {
         debug!("Alloc");
         debug!(
             "[{:#x?}] -> {:?}",
-            self.cl_alloc as usize - self.base as usize,
+            Cacheline::ptr_to_offset(self.cl_alloc),
             self.alloc.required_cxl_shared_state_cachelines()
         );
         debug!(
@@ -364,7 +364,7 @@ impl PersistantDataStructs {
 
         // Named pipes stuff
         let cl_named_pipes_base = next_cl;
-        let named_pipes = NamedPipes::from_cl(cl_named_pipes_base);
+        let named_pipes = NamedPipes::from_cl_sync(cl_named_pipes_base).unwrap();
         next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
         debug!("PersistantDataStructs::from_cl_sync()   NamedPipes: {cl_named_pipes_base:p} <-> {next_cl:p}");
 
