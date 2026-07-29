@@ -7,7 +7,10 @@ use shm_cxl::cxl::PersistantDataStructs;
 use shm_cxl::mpi::barrier_wait_all;
 use shm_cxl::utils::init_n_host_ids;
 use shm_cxl::utils::open_test_cxl_dev;
-use std::thread;
+use shm_cxl::core::host::set_machine_id;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use std::{thread, time};
 
 // TODO Ringbuffer <HostID, Payload>
 // Benchmark der msg/s zeigt?
@@ -18,10 +21,17 @@ fn dist_vec() {
     // Am Ende checken ob korrekt
 }
 
+#[derive(Default)]
+struct Runtimedata {
+    msg_counter: u64,
+    spin_counter: u64,
+}
+
 // Jeder Host schickt jedem anderen Host X Werte
 // Am Ende checken ob korrekt
-fn dist_buffers_producer(args: &Cli, ipc: &mut CXLIpc) {
-    let mut spin_counter = 0;
+fn dist_buffers_producer(args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedata>>) {
+    
+    let start = time::SystemTime::now();
     for i in 0..args.msgs {
         for h in 1..=args.num_hosts {
             let target_peer = h as PeerMachineID;
@@ -29,41 +39,44 @@ fn dist_buffers_producer(args: &Cli, ipc: &mut CXLIpc) {
             loop {
                 let res = ipc.try_send_to(target_peer, &msg);
                 if res.is_ok() {
+                    rt.write().unwrap().msg_counter += 1;
                     break;
                 }
-                spin_counter += 1;
+                rt.write().unwrap().spin_counter += 1;
                 core::hint::spin_loop();
             }
         }
     }
-    println!("prodcued {} with {spin_counter} spins", args.msgs);
+    println!("[{:?}] prodcued {} with {} spins", start.elapsed().unwrap(), rt.read().unwrap().msg_counter, rt.read().unwrap().spin_counter);
 }
-fn dist_buffer_consumer(args: &Cli, ipc: &mut CXLIpc) {
-    let mut spin_counter = 0;
+fn dist_buffer_consumer(args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedata>>) {
     let mut per_host_msg_counter = Vec::new();
     for _i in 0..args.num_hosts {
         per_host_msg_counter.push(0);
     }
-    let msg_target = args.msgs * args.num_hosts;
-    let mut msg_counter = 0;
+    let msg_target = (args.msgs * args.num_hosts) as u64;
 
+    let start = time::SystemTime::now();
     loop {
         let res = ipc.try_pop_any();
         if res.is_ok() {
-            let msg = res.unwrap().unwrap();
+            let inner = res.unwrap();
+            if inner.is_some() {
+                let msg = inner.unwrap();
 
-            let host_id = msg.0.machine_id as usize;
-            per_host_msg_counter[host_id] = per_host_msg_counter[host_id] + 1;
+                let host_id = msg.0.machine_id as usize;
+                per_host_msg_counter[host_id] = per_host_msg_counter[host_id] + 1;
 
-            msg_counter += 1;
-            if msg_counter == msg_target {
-                break;
+                rt.write().unwrap().msg_counter += 1;
+                if rt.read().unwrap().msg_counter >= msg_target {
+                    break;
+                }
             }
         }
-        spin_counter += 1;
+        rt.write().unwrap().spin_counter += 1;
         core::hint::spin_loop();
     }
-    println!("consumed {} with {spin_counter} spins", args.msgs);
+    println!("[{:?}] consumed {} with {} spins", start.elapsed().unwrap(), rt.read().unwrap().msg_counter, rt.read().unwrap().spin_counter);
 }
 
 fn main() {
@@ -77,23 +90,41 @@ fn main() {
     init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
 
     let mut persist: PersistantDataStructs;
-    if get_machine_id() == 1 {
+    let this_machine_id = get_machine_id();
+    if this_machine_id == 1 {
         persist = PersistantDataStructs::init(dev, size);
     } else {
-        //delay others to sync inits but not master
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(50));
         persist = PersistantDataStructs::from_cl_sync(dev);
     }
     let base_ptr = persist.ipc.get_base_cl() as u64;
 
     barrier_wait_all();
 
+    println!("Running...");
+
     let args2 = args.clone();
     let join_handle = thread::spawn(move || {
+        set_machine_id(this_machine_id);
         let mut ipc = CXLIpc::from_cl_sync(base_ptr as *mut Cacheline).unwrap();
-        dist_buffer_consumer(&args2, &mut ipc);
+
+        let rt = Arc::new(RwLock::new(Runtimedata::default()));
+        let rt_clone = rt.clone();
+        let timer = timer::Timer::new();
+        let _g = timer.schedule_repeating(chrono::Duration::seconds(3), move || {
+            println!("[{:?}] dist_buffers_producer {} {}", time::SystemTime::now(), rt_clone.read().unwrap().msg_counter, rt_clone.read().unwrap().spin_counter);
+        });
+
+        dist_buffer_consumer(&args2, &mut ipc, rt);
     });
-    dist_buffers_producer(&args, &mut persist.ipc);
+
+    let rt = Arc::new(RwLock::new(Runtimedata::default()));
+    let rt_clone = rt.clone();
+    let timer = timer::Timer::new();
+    let _g = timer.schedule_repeating(chrono::Duration::seconds(3), move || {
+        println!("[{:?}] dist_buffers_producer {} {}", time::SystemTime::now(), rt_clone.read().unwrap().msg_counter, rt_clone.read().unwrap().spin_counter);
+    });
+    dist_buffers_producer(&args, &mut persist.ipc, rt);
 
     join_handle.join().unwrap();
 }

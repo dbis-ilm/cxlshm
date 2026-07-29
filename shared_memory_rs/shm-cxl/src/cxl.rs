@@ -1,11 +1,11 @@
 use crate::core::allocator::CXL_ALLOC_MIN_SIZE;
 use crate::core::allocator::bitmap::CXLBitMapAlloc;
 use crate::core::com::{ipc::CXLIpc, pipe::NamedPipes};
-use crate::core::host::{MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID};
+use crate::core::host::{MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID, get_machine_id};
 use crate::core::utils::set_global_offset;
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
 use crate::cxl_write_sync;
-use crate::mpi::barrier::{CXLBarrier, set_global_barrier};
+use crate::mpi::barrier::{CXLBarrier, set_global_barrier, barrier_wait_all};
 use log::debug;
 use std::mem::transmute;
 use std::sync::Arc;
@@ -403,6 +403,31 @@ impl PersistantDataStructs {
             cl_alloc,
         }
     }
+}
+
+/// Uses /dev/dax0.0 as a CXL shared memory device and create PersistantDataStructs on it.
+/// `expected_hosts` determines on how many other machines this function will wait until
+/// it returns.
+pub fn cxl_init(expected_hosts: u16) -> PersistantDataStructs {
+    if expected_hosts < 2 {
+        panic!("Must use at least 2 hosts");
+    }
+
+    let (dev, size) = crate::utils::open_test_cxl_dev();
+
+    crate::utils::init_n_host_ids(dev, expected_hosts as u16, Some(5000));
+
+    let persist: PersistantDataStructs;
+    let this_machine_id = get_machine_id();
+    if this_machine_id == 1 {
+        persist = PersistantDataStructs::init(dev, size);
+    } else {
+        persist = PersistantDataStructs::from_cl_sync(dev);
+    }
+
+    barrier_wait_all();
+
+    persist
 }
 
 #[cfg(test)]

@@ -14,7 +14,6 @@ use shm_cxl::core::allocator::CXLBitMapAlloc;
 use shm_cxl::utils::{FnvBuildHasher, FnvHashMap, init_n_host_ids, open_test_cxl_dev};
 use std::alloc::Layout;
 use std::fs::File;
-use std::hash::{Hash, Hasher};
 use std::io::{BufReader, prelude::*};
 use std::process::exit;
 use std::time::{self, Duration};
@@ -131,14 +130,6 @@ fn loadfile(fname: String, mut start_row_id: u64, max_rows: usize) -> Vec<TableR
     v
 }
 
-fn print_hash(v: u64) {
-    let mut hasher = shm_cxl::utils::FnvHasher::default();
-    let jk = JoinKey(v);
-    jk.hash(&mut hasher);
-    let idx = hasher.finish();
-    println!("hash({v})={idx}");
-}
-
 fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
@@ -194,16 +185,6 @@ fn main() {
                 )
                 .unwrap();
 
-                /*
-                let probe_side_table = persist.alloc.allocate(Layout::from_size_align(2000, 64).unwrap()).unwrap();
-                let probe_side_table_as_offset = probe_side_table.as_ptr() as *mut Cacheline as u64 - dev as u64;
-                for i in build_table {
-
-                }
-                */
-                // TODO 0:copy tables to CXL region + flush
-                // 1.. wait and invalidate CXL region
-
                 if args.num_hosts > 1 {
                     // Now tell the other hosts where they should expect stuff to be
                     for i in 2..=args.num_hosts {
@@ -223,23 +204,6 @@ fn main() {
                 }
             } else {
                 persist = PersistantDataStructs::from_cl_sync(dev);
-                /*
-                // Get shared build side table
-                let (_,bt_cl) = persist
-                    .ipc
-                    .try_pop_from(1 as PeerMachineID, Some(Duration::from_millis(100)))
-                    .unwrap();
-                let cl_from_offset: *mut TableRow = unsafe { dev.add(bt_cl.d[0] as usize) };
-                build_table = unsafe { Vec::from_raw_parts(cl_from_offset, 1000, 1000) };
-
-                // Get shared probe side table
-                let (_,pt_cl) = persist
-                    .ipc
-                    .try_pop_from(1 as PeerMachineID, Some(Duration::from_millis(100)))
-                    .unwrap();
-                let cl_from_offset: *mut TableRow = unsafe { dev.add(pt_cl.d[0] as usize) };
-                probe_table = unsafe { Vec::from_raw_parts(cl_from_offset, 1000, 1000) };
-                */
                 // Get shared HashTable
                 let (_, cl_hm) = persist
                     .ipc
@@ -253,15 +217,6 @@ fn main() {
 
             let local_res = run_cxl(&build_table, &probe_table, &mut hm);
             println!("<<- Collecting results ->>");
-            /*let mut c=0;
-            for i in &local_res {
-                println!("{i:?}");
-                if c>10 {
-                    println!("---- Capped ----");
-                    break;
-                }
-                c+=1;
-            }*/
             if myid != 1 {
                 let mem = persist
                     .alloc
@@ -355,26 +310,6 @@ fn main() {
                     println!("{i:?}");
                 }
                 exit(0);
-                assert!(
-                    overall_res_size == correct_res.len(),
-                    "Results must have the same length. (is: {} should: {})",
-                    overall_res_size,
-                    correct_res.len()
-                );
-                /*
-                println!("local");
-                for i in local_res {
-                    println!("{i:?}");
-                }
-                println!("external");
-                for h_idx in 0..external_res.len() {
-                    let h = &external_res[h_idx];
-                    for e_idx in 0..external_res[h_idx].iter().len() {
-                        println!("{:?}", h[e_idx]);
-                    }
-                }
-                println!("<< Result is in correct order >>");
-                 */
             }
         }
     };

@@ -128,7 +128,7 @@ impl CXLRingBuffer {
 
     ///
     pub fn try_push(&mut self, entry: &Cacheline) -> Result<(), RingError> {
-        trace!("CXLRingBuffer::try_push()");
+        trace!("[{:#}] CXLRingBuffer::try_push()", Cacheline::ptr_to_offset(self.base_cl));
         if self.is_full() {
             return Err(RingError::Full);
         }
@@ -146,7 +146,7 @@ impl CXLRingBuffer {
 
     ///
     pub fn try_pop(&mut self) -> Result<Cacheline, RingError> {
-        trace!("CXLRingBuffer::try_pop()");
+        trace!("[{:#}] CXLRingBuffer::try_pop()", Cacheline::ptr_to_offset(self.base_cl));
         if self.is_empty() {
             return Err(RingError::Empty);
         }
