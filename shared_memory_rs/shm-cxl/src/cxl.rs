@@ -116,12 +116,13 @@ impl CXLSharedObjectState {
 #[derive(Debug)]
 pub struct CXLSharedStateHeader {
     /// A magic number used to check if the persistent memory contains the allocator state
-    magic: usize, // 1.. Check -> Fast success if valid else continue
-    random: usize, // 2. Check -> roundtrip check to ensure we are only one trying to init
-    magic_valid: usize, // 3. Check -> Signal set once the whole init is done. Others shall spin here?
+    magic: usize,
+    /// could be the id of the machine that currently tries to init or did the init?
+    random: usize,
+    /// Marker for successfull init
+    magic_valid: usize,
     /// The unix timestamp when this structure was created
     init_timestamp: SystemTime,
-
     /// The size used when this structure was initliazed
     pub init_param_size: usize,
     ///Number of hosts used when this structire was created
@@ -137,17 +138,30 @@ impl CXLSharedStateHeader {
     pub fn is_valid(&self) -> bool {
         self.magic == CXLSharedStateHeader::MAGIC
     }
-
-    /// Transmute Cacheline into the CXLSharedStateHeader
-    pub fn from_cl(addr: *mut Cacheline) -> Self {
-        let cl = cxl_read_cacheline_sync(addr);
-        unsafe { transmute::<Cacheline, CXLSharedStateHeader>(cl) }
+    /// Check if the init has been finished
+    pub fn is_init_finished(&self) -> bool {
+        self.magic_valid == CXLSharedStateHeader::MAGIC_2
+    }
+    pub fn set_finished(base_cl: *mut Cacheline) {
+        cxl_write_sync!((base_cl, 2, CXLSharedStateHeader::MAGIC_2));
     }
 
-    /// addr must be the base addr where CXL shared memory is mapped into this process address space.
-    /// `force_reset` clears all persistent data strucutres.
+    /// Transmute Cacheline into the CXLSharedStateHeader
+    /// Blocks until init has been finished.
+    pub fn blocking_from_cl_sync(base_cl: *mut Cacheline) -> Self {
+        loop {
+            let cl = cxl_read_cacheline_sync(base_cl);
+            let header = unsafe { transmute::<Cacheline, CXLSharedStateHeader>(cl) };
+            if header.is_init_finished() {
+                return header;
+            }
+            core::hint::spin_loop();
+        }
+    }
+
+    /// Treats `base_cl` as the base addr where CXL shared memory structures are located
     pub fn init(
-        addr_as_cl: *mut Cacheline,
+        base_cl: *mut Cacheline,
         shared_memory_size: usize,
         num_hosts: PeerMachineID,
     ) -> CXLSharedStateHeader {
@@ -161,23 +175,23 @@ impl CXLSharedStateHeader {
         // Reset shared state to known inital state
         // TODO add SystemTime and init_param_size
         cxl_write_sync!(
-            (addr_as_cl => [
+            (base_cl => [
                 (0, CXLSharedStateHeader::MAGIC),
-                (1, 1),
-                (2, 2),
-                (3, 3),
-                (4, 4),
+                (1, 1), // ID of the machine that runs the init. 1 for now as only host 1 calls this.
+                (2, 0), // Magic2
+                (3, 3), // t
+                (4, 4), // t
                 (5, shared_memory_size),
                 (6, num_hosts),
-                (7, 7)
+                (7, 7) // unused
             ])
         );
 
-        let res = CXLSharedStateHeader::from_cl(addr_as_cl);
-
-        match res.is_valid() {
+        let cl = cxl_read_cacheline_sync(base_cl);
+        let header = unsafe { transmute::<Cacheline, CXLSharedStateHeader>(cl) };
+        match header.is_valid() {
             false => panic!("CXL Header::load: Failed validity check"),
-            true => res,
+            true => header,
         }
     }
 }
@@ -282,9 +296,10 @@ impl PersistantDataStructs {
         set_global_offset(base_cl as u64);
 
         // First Element is the header
-        let header = CXLSharedStateHeader::init(base_cl, cxl_shm_size, MAX_HOSTS as u16);
+        let header_cl = base_cl;
+        let header = CXLSharedStateHeader::init(header_cl, cxl_shm_size, MAX_HOSTS as u16);
         let mut next_cl = unsafe {
-            base_cl.add(CXLSharedStateHeader::required_cxl_shared_state_cachelines_static())
+            header_cl.add(CXLSharedStateHeader::required_cxl_shared_state_cachelines_static())
         };
 
         // Barrier state structure
@@ -325,6 +340,9 @@ impl PersistantDataStructs {
         )
         .unwrap();
 
+        // Mark as cxl shared state header as correctly initialized
+        CXLSharedStateHeader::set_finished(header_cl);
+
         PersistantDataStructs {
             base: base_cl,
             header,
@@ -338,14 +356,15 @@ impl PersistantDataStructs {
         }
     }
 
-    ///
+    /// Treats `base_cl` as a pointer to a PersistantDataStructs.
+    /// Blocks until header is marked as correctly init.
     pub fn from_cl_sync(base_cl: *mut Cacheline) -> PersistantDataStructs {
         debug!("PersistantDataStructs::from_cl_sync(base_cl={base_cl:p})");
 
         //#[cfg(not(test))]
         set_global_offset(base_cl as u64);
 
-        let header = CXLSharedStateHeader::from_cl(base_cl);
+        let header = CXLSharedStateHeader::blocking_from_cl_sync(base_cl);
         let mut next_cl = unsafe { base_cl.add(header.required_cxl_shared_state_cachelines()) };
 
         // Barrier state structure
