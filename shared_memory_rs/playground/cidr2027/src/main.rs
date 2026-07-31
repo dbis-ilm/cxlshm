@@ -1,13 +1,13 @@
 use cidr2027::utils::Cli;
 use clap::Parser;
 use shm_cxl::core::com::ipc::CXLIpc;
+use shm_cxl::core::host::set_machine_id;
 use shm_cxl::core::host::{PeerMachineID, get_machine_id};
 use shm_cxl::core::{CXLRingBuffer, Cacheline};
 use shm_cxl::cxl::PersistantDataStructs;
 use shm_cxl::mpi::barrier_wait_all;
 use shm_cxl::utils::init_n_host_ids;
 use shm_cxl::utils::open_test_cxl_dev;
-use shm_cxl::core::host::set_machine_id;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use std::{thread, time};
@@ -27,12 +27,19 @@ struct Runtimedata {
     spin_counter: u64,
 }
 
+#[derive(Default)]
+struct RuntimedataConsumer {
+    msg_counters: Vec<u64>,
+    spin_empty_counter: u64,
+    spin_err_counter: u64,
+}
+
 // Jeder Host schickt jedem anderen Host X Werte
 // Am Ende checken ob korrekt
 fn dist_buffers_producer(args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedata>>) {
-
     let start = time::SystemTime::now();
     for i in 0..args.msgs {
+        // Host IDs start at 1
         for h in 1..=args.num_hosts {
             // Skip send to self
             if h as u16 == get_machine_id() {
@@ -51,14 +58,16 @@ fn dist_buffers_producer(args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedat
             }
         }
     }
-    println!("[{:?}] prodcued {} with {} spins", start.elapsed().unwrap(), rt.read().unwrap().msg_counter, rt.read().unwrap().spin_counter);
+    println!(
+        "[{:?}] prodcued {} with {} spins",
+        start.elapsed().unwrap(),
+        rt.read().unwrap().msg_counter,
+        rt.read().unwrap().spin_counter
+    );
 }
-fn dist_buffer_consumer(args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedata>>) {
-    let mut per_host_msg_counter = Vec::new();
-    for _i in 0..args.num_hosts {
-        per_host_msg_counter.push(0);
-    }
-    let msg_target = args.msgs as u64;
+fn dist_buffer_consumer(args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<RuntimedataConsumer>>) {
+    let mut local_msg_counter = 0;
+    let msg_target = args.msgs * (args.num_hosts-1);
 
     let start = time::SystemTime::now();
     loop {
@@ -67,21 +76,37 @@ fn dist_buffer_consumer(args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedata
             let inner = res.unwrap();
             if inner.is_some() {
                 let msg = inner.unwrap();
+                local_msg_counter += 1;
 
                 let host_id = msg.0.machine_id as usize;
-                per_host_msg_counter[host_id] = per_host_msg_counter[host_id] + 1;
 
-                rt.write().unwrap().msg_counter += 1;
-                // TODO this should check each host and verify we reached the target
-                if rt.read().unwrap().msg_counter >= msg_target {
-                    break;
+                rt.write().unwrap().msg_counters[host_id] += 1;
+
+                let msg_cnt = rt
+                    .read()
+                    .unwrap()
+                    .msg_counters
+                    .iter()
+                    .fold(0, |acc, e| acc + e) as usize;
+                if msg_cnt
+                    >= msg_target
+                {
+                    println!(
+                        "[{:?}] consumed {} with {} spins",
+                        start.elapsed().unwrap(),
+                        local_msg_counter,
+                        rt.read().unwrap().spin_empty_counter
+                    );
+                    return;
                 }
             }
+            rt.write().unwrap().spin_empty_counter += 1;
+        }else{
+            println!("{:?}", res);
+            rt.write().unwrap().spin_err_counter += 1;
         }
-        rt.write().unwrap().spin_counter += 1;
         core::hint::spin_loop();
     }
-    println!("[{:?}] consumed {} with {} spins", start.elapsed().unwrap(), rt.read().unwrap().msg_counter, rt.read().unwrap().spin_counter);
 }
 
 fn main() {
@@ -109,7 +134,12 @@ fn main() {
     println!("Running... target={} msgs per host", args.msgs);
 
     let rt_prod = Arc::new(RwLock::new(Runtimedata::default()));
-    let rt_consumer = Arc::new(RwLock::new(Runtimedata::default()));
+    let d = RuntimedataConsumer {
+        msg_counters: vec![0u64; args.num_hosts],
+        spin_empty_counter: 0,
+        spin_err_counter: 0,
+    };
+    let rt_consumer = Arc::new(RwLock::new(d));
 
     let args2 = args.clone();
     let rt_consumer_clone = rt_consumer.clone();
@@ -122,22 +152,36 @@ fn main() {
     let timer = timer::Timer::new();
     let rt_prod_clone = rt_prod.clone();
     let start = time::SystemTime::now();
-    let _g = timer.schedule_repeating(chrono::Duration::seconds(3), move || {
+    let _g = timer.schedule_repeating(chrono::Duration::seconds(1), move || {
+        let (prod_msg, prod_spins) = (
+            rt_prod_clone.read().unwrap().msg_counter,
+            rt_prod_clone.read().unwrap().spin_counter,
+        );
 
-        let (prod_msg, prod_spins) = (rt_prod_clone.read().unwrap().msg_counter, rt_prod_clone.read().unwrap().spin_counter);
-        let (cons_msg, cons_spins) = (rt_consumer.read().unwrap().msg_counter, rt_consumer.read().unwrap().spin_counter);
+        let cons_spins = rt_consumer.read().unwrap().spin_empty_counter;
+        let cons_msg_sum = rt_consumer
+            .read()
+            .unwrap()
+            .msg_counters
+            .iter()
+            .fold(0, |acc, x| acc + x);
 
-        let t = time::SystemTime::now().duration_since(start).unwrap().as_micros();
-        println!("[{:?}] producer {} {} spins/msg | consumer {} {} spins/msg",
+        let t = time::SystemTime::now()
+            .duration_since(start)
+            .unwrap()
+            .as_micros();
+        println!(
+            "[{:?}] produced={} spins/msg={} | consumed={:?} spins/msg={} errors_spins={}",
             t,
-            prod_msg, (prod_spins as f64 / prod_msg as f64),
-            cons_msg, (cons_spins as f64 / cons_msg as f64),
+            prod_msg,
+            (prod_spins as f64 / prod_msg as f64),
+            rt_consumer.read().unwrap().msg_counters,
+            (cons_spins as f64 / cons_msg_sum as f64),
+            rt_consumer.read().unwrap().spin_err_counter,
         );
     });
 
     dist_buffers_producer(&args, &mut persist.ipc, rt_prod);
 
     join_handle.join().unwrap();
-
-    println!("Done");
 }
