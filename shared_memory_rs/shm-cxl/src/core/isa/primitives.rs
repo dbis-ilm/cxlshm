@@ -2,14 +2,13 @@ use crate::core::Cacheline;
 
 // Call a flush on the given address to ensure data is written to the backing memory
 #[inline]
-pub fn flush(ptr: *mut Cacheline) {
+pub fn flush(ptr: *const Cacheline) {
     #[cfg(target_arch = "x86_64")]
     {
         unsafe {
             std::arch::asm!(
                 "clwb [{ptr}]",
                 ptr = in(reg) ptr,
-                options(nostack, preserves_flags)
             );
         }
     }
@@ -17,14 +16,13 @@ pub fn flush(ptr: *mut Cacheline) {
 
 // Call an invalidate to ensure data currently present in caches will be loaded from the backing memory on next access
 #[inline]
-pub fn invalidate(ptr: *mut Cacheline) {
+pub fn invalidate(ptr: *const Cacheline) {
     #[cfg(target_arch = "x86_64")]
     {
         unsafe {
             std::arch::asm!(
                 "clflushopt [{ptr}]",
                 ptr = in(reg) ptr,
-                options(nostack, preserves_flags)
             );
         }
     }
@@ -35,34 +33,36 @@ pub fn invalidate(ptr: *mut Cacheline) {
 pub fn load_fence() {
     #[cfg(target_arch = "x86_64")]
     {
-        unsafe {
-            std::arch::asm!("lfence", options(nostack, preserves_flags));
-        }
+        unsafe { std::arch::x86_64::_mm_lfence() }
     }
 }
 #[inline]
 pub fn store_fence() {
     #[cfg(target_arch = "x86_64")]
     {
-        unsafe {
-            std::arch::asm!("sfence", options(nostack, preserves_flags));
-        }
+        unsafe { std::arch::x86_64::_mm_sfence() }
+    }
+}
+#[inline]
+pub fn load_and_store_fence() {
+    #[cfg(target_arch = "x86_64")]
+    {
+        unsafe { std::arch::x86_64::_mm_mfence() }
     }
 }
 
 // range variants
 
-pub fn range_flush(ptr: *mut Cacheline, len: usize) {
+pub fn range_flush(ptr: *const Cacheline, len: usize) {
     for i in 0..len {
         flush(unsafe { ptr.add(i) });
     }
 }
-pub fn range_invalidate(ptr: *mut Cacheline, len: usize) {
+pub fn range_invalidate(ptr: *const Cacheline, len: usize) {
     for i in 0..len {
         invalidate(unsafe { ptr.add(i) });
     }
 }
-
 
 //
 
@@ -97,12 +97,7 @@ macro_rules! cxl_write_flush {
         $(
             (*$ptr).d[$i] = $val as u64;
         )*
-        #[cfg(target_arch = "x86_64")]
-        std::arch::asm!(
-            "clwb [{addr}]",
-            addr = in(reg) $ptr,
-            options(nostack, preserves_flags)
-        );
+        $crate::core::isa::flush($ptr);
     };
 
     // convenience with default u64 index 0: (ptr, val)

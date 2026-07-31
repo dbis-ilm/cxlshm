@@ -447,6 +447,7 @@ mod test {
 
         let hosts: PeerMachineID = 5;
 
+        set_machine_id(1);
         CXLIpc::init(base, hosts as usize);
 
         let base_ptr = base as usize;

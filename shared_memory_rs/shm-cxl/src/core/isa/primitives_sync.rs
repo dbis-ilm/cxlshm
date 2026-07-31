@@ -1,22 +1,16 @@
+//! Primitives to read and write CXL shared memory.
+//! Using them guarantess cache bypassing behavouir.
+///
+
 use crate::core::Cacheline;
 use crate::core::isa::primitives::{flush, invalidate, load_fence, store_fence};
 
-/// Primitives to read and write CXL shared memory.
-/// Using them guarantess cache bypassing behavouir.
-///
-
-/// Naive u64 -> CXL reads/writes a full cacheline!
 #[inline]
 pub fn cxl_read_cacheline_sync(addr: *const Cacheline) -> Cacheline {
     unsafe {
-        #[cfg(target_arch = "x86_64")]
-        std::arch::asm!(
-            "clflushopt [{addr}]",
-            addr = in(reg) addr,
-            options(nostack, preserves_flags)
-        );
-        #[cfg(target_arch = "x86_64")]
-        std::arch::asm!("lfence", options(nostack, preserves_flags));
+        // We must explicitly purge from the cache and await that purge
+        // before we read the value from remote memory.
+        invalidate_sync(addr);
         Cacheline { d: (*addr).d }
     }
 }
@@ -43,12 +37,11 @@ pub fn cxl_read_cacheline_sync(addr: *const Cacheline) -> Cacheline {
 /// group by cacheline, only append flush when leaving a cacheline boundary
 #[macro_export]
 macro_rules! cxl_write_sync {
-    // base case that issues the MFENCE after all MOV + CLFLUSH groups
+    // base case that issues the MFENCE after all MOV + CLWB groups
     ( $( $item:tt ),* ) => {
         unsafe {
             $( cxl_write_sync!(@item $item); )*
-            #[cfg(target_arch = "x86_64")]
-            std::arch::asm!("mfence", options(nostack, preserves_flags));
+            $crate::core::isa::load_and_store_fence();
         }
     };
 
@@ -57,12 +50,9 @@ macro_rules! cxl_write_sync {
         $(
             (*$ptr).d[$i] = $val as u64;
         )*
-        #[cfg(target_arch = "x86_64")]
-        std::arch::asm!(
-            "clflushopt [{addr}]",
-            addr = in(reg) $ptr,
-            options(nostack, preserves_flags)
-        );
+        // CLWB is fine here as we know that the write will set the
+        // state to our local value.
+        $crate::core::isa::flush($ptr);
     };
 
     // convenience with default u64 index 0: (ptr, val)
@@ -106,27 +96,26 @@ pub fn cl_set_zero_sync(addr: *mut Cacheline) {
     cl_set_sync(addr, 0)
 }
 
-
 // sync
 #[inline]
-pub fn flush_sync(ptr: *mut Cacheline) {
+pub fn flush_sync(ptr: *const Cacheline) {
     flush(ptr);
     store_fence(); // TODO not sure if this is correct?
 }
 #[inline]
-pub fn invalidate_sync(ptr: *mut Cacheline) {
+pub fn invalidate_sync(ptr: *const Cacheline) {
     invalidate(ptr);
     load_fence();
 }
 
-pub fn range_flush_sync(ptr: *mut Cacheline, len: usize) {
+pub fn range_flush_sync(ptr: *const Cacheline, len: usize) {
     for i in 0..len {
         flush(unsafe { ptr.add(i) });
     }
     store_fence();
 }
 
-pub fn range_invalidate_sync(ptr: *mut Cacheline, len: usize) {
+pub fn range_invalidate_sync(ptr: *const Cacheline, len: usize) {
     for i in 0..len {
         flush(unsafe { ptr.add(i) });
     }
