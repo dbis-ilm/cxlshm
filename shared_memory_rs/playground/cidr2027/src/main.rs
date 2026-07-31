@@ -106,30 +106,37 @@ fn main() {
 
     barrier_wait_all();
 
-    println!("Running...");
+    println!("Running... target={} msgs per host", args.msgs);
+
+    let rt_prod = Arc::new(RwLock::new(Runtimedata::default()));
+    let rt_consumer = Arc::new(RwLock::new(Runtimedata::default()));
 
     let args2 = args.clone();
+    let rt_consumer_clone = rt_consumer.clone();
     let join_handle = thread::spawn(move || {
         set_machine_id(this_machine_id);
         let mut ipc = CXLIpc::from_cl_sync(base_ptr as *mut Cacheline).unwrap();
-
-        let rt = Arc::new(RwLock::new(Runtimedata::default()));
-        let rt_clone = rt.clone();
-        let timer = timer::Timer::new();
-        let _g = timer.schedule_repeating(chrono::Duration::seconds(3), move || {
-            println!("[{:?}] dist_buffer_consumer {} {}", time::SystemTime::now(), rt_clone.read().unwrap().msg_counter, rt_clone.read().unwrap().spin_counter);
-        });
-
-        dist_buffer_consumer(&args2, &mut ipc, rt);
+        dist_buffer_consumer(&args2, &mut ipc, rt_consumer_clone);
     });
 
-    let rt = Arc::new(RwLock::new(Runtimedata::default()));
-    let rt_clone = rt.clone();
     let timer = timer::Timer::new();
+    let rt_prod_clone = rt_prod.clone();
+    let start = time::SystemTime::now();
     let _g = timer.schedule_repeating(chrono::Duration::seconds(3), move || {
-        println!("[{:?}] dist_buffers_producer {} {}", time::SystemTime::now(), rt_clone.read().unwrap().msg_counter, rt_clone.read().unwrap().spin_counter);
+
+        let (prod_msg, prod_spins) = (rt_prod_clone.read().unwrap().msg_counter, rt_prod_clone.read().unwrap().spin_counter);
+        let (cons_msg, cons_spins) = (rt_consumer.read().unwrap().msg_counter, rt_consumer.read().unwrap().spin_counter);
+
+        let t = time::SystemTime::now().duration_since(start).unwrap().as_micros();
+        println!("[{:?}] producer {} {} spins/msg | consumer {} {} spins/msg",
+            t,
+            prod_msg, (prod_spins as f64 / prod_msg as f64),
+            cons_msg, (cons_spins as f64 / cons_msg as f64),
+        );
     });
-    dist_buffers_producer(&args, &mut persist.ipc, rt);
+
+    dist_buffers_producer(&args, &mut persist.ipc, rt_prod);
+
     join_handle.join().unwrap();
 
     println!("Done");
