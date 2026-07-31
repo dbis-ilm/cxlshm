@@ -26,12 +26,12 @@ fn run_peterson(cxl_mem: *mut Cacheline, mem: *mut Cacheline, myid: u16, n: usiz
     barrier_wait_all();
     let ts = now_nsec();
     for i in 0..stepcnt {
-        CXLMutex::lock(&l);
+        l.lock();
 
         steps[i] = cxl_read_cacheline_sync(mem).d[0];
         cxl_write_sync!((mem, steps[i] + 1));
 
-        CXLMutex::unlock(&l);
+        l.unlock();
     }
     let te = (now_nsec() - ts) / (n as u128);
     // End of Bench
