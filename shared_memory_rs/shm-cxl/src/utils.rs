@@ -21,6 +21,11 @@ use std::time;
 pub const DEFAULT_DEVDAX_PATH: &str = "/dev/dax0.0";
 pub const DEFAULT_DEVDAX_MEM_SIZE: usize = 256 << 30;
 
+// The random offset starts at this offset
+// Must be 2MB algined!
+const CXL_SHM_LIB_MAP_START_OFFSET: usize = 24 * 1024 * 1024 * 1024;    // GB
+
+
 pub fn get_daxdev_size(fname: &str) -> Result<usize, std::io::Error> {
     let target_path = CString::new(fname).unwrap();
     let mut stat_res: libc::stat = unsafe { std::mem::zeroed() };
@@ -129,6 +134,8 @@ pub fn parse_size(sizestring: &String) -> usize {
     return number * scale;
 }
 
+/// Decides on a random offset within all available CXL shared memory.
+/// NOTE we guarantee that there is at least 2GB of space left.
 pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
     let _ = env_logger::try_init();
 
@@ -142,8 +149,13 @@ pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
                 .to_string(),
         ),
     );
-    let mapoffset = parse_size(&env::var("CXL_MAPOFFSET").unwrap_or("0x0".to_string()));
-    //println!("MMAP: size {mapsize}, offset {mapoffset}");
+    let mut mapoffset = parse_size(&env::var("CXL_MAPOFFSET").unwrap_or("0x0".to_string()));
+    if mapoffset == 0 {
+        assert!(CXL_SHM_LIB_MAP_START_OFFSET % 2 == 0);
+        //let range_len = mapsize - CXL_SHM_LIB_MAP_RESERVED; // i want this to panic on overflow
+        let rando = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as usize % 10;
+        mapoffset = CXL_SHM_LIB_MAP_START_OFFSET + (2*1024*1024 * rando); // must be a multiple of 2MBs for mmap to not cry about it
+    }
 
     // mmap
     let region = match mmap_cxl_dev(fd, mapsize, mapoffset) {
@@ -179,11 +191,10 @@ pub fn mmap_cxl_dev(
             offset as i64,
         )
     };
-
     if ptr == libc::MAP_FAILED {
         return Err(ShmError::GenericError(std::io::Error::last_os_error().to_string()).into());
     }
-    println!("mapped {offset}+{len} into {ptr:?}");
+    println!("mapped offset:{offset}+len:{len} into {ptr:?}");
 
     Ok((ptr as *mut Cacheline, len))
 }
