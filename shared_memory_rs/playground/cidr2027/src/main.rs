@@ -30,10 +30,14 @@ struct Runtimedata {
 // Jeder Host schickt jedem anderen Host X Werte
 // Am Ende checken ob korrekt
 fn dist_buffers_producer(args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedata>>) {
-    
+
     let start = time::SystemTime::now();
     for i in 0..args.msgs {
         for h in 1..=args.num_hosts {
+            // Skip send to self
+            if h as u16 == get_machine_id() {
+                continue;
+            }
             let target_peer = h as PeerMachineID;
             let msg = Cacheline::from_b0(i as u64);
             loop {
@@ -54,7 +58,7 @@ fn dist_buffer_consumer(args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedata
     for _i in 0..args.num_hosts {
         per_host_msg_counter.push(0);
     }
-    let msg_target = (args.msgs * args.num_hosts) as u64;
+    let msg_target = args.msgs as u64;
 
     let start = time::SystemTime::now();
     loop {
@@ -68,6 +72,7 @@ fn dist_buffer_consumer(args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedata
                 per_host_msg_counter[host_id] = per_host_msg_counter[host_id] + 1;
 
                 rt.write().unwrap().msg_counter += 1;
+                // TODO this should check each host and verify we reached the target
                 if rt.read().unwrap().msg_counter >= msg_target {
                     break;
                 }
@@ -112,7 +117,7 @@ fn main() {
         let rt_clone = rt.clone();
         let timer = timer::Timer::new();
         let _g = timer.schedule_repeating(chrono::Duration::seconds(3), move || {
-            println!("[{:?}] dist_buffers_producer {} {}", time::SystemTime::now(), rt_clone.read().unwrap().msg_counter, rt_clone.read().unwrap().spin_counter);
+            println!("[{:?}] dist_buffer_consumer {} {}", time::SystemTime::now(), rt_clone.read().unwrap().msg_counter, rt_clone.read().unwrap().spin_counter);
         });
 
         dist_buffer_consumer(&args2, &mut ipc, rt);
@@ -125,6 +130,7 @@ fn main() {
         println!("[{:?}] dist_buffers_producer {} {}", time::SystemTime::now(), rt_clone.read().unwrap().msg_counter, rt_clone.read().unwrap().spin_counter);
     });
     dist_buffers_producer(&args, &mut persist.ipc, rt);
-
     join_handle.join().unwrap();
+
+    println!("Done");
 }
