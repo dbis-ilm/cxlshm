@@ -4,7 +4,7 @@ use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_writ
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
 use llfree::TreesLock;
-use log::{debug,trace};
+use log::{debug, trace};
 use std::panic;
 
 ///
@@ -91,7 +91,10 @@ impl PetersonLightLock {
     }
 
     pub fn print_state(&self) {
-        println!("[{:#}] PetersonLightLock", Cacheline::ptr_to_offset(self.state));
+        println!(
+            "[{:#}] PetersonLightLock",
+            Cacheline::ptr_to_offset(self.state)
+        );
         Cacheline::print_hex(self.turn());
         Cacheline::print_hex(self.flag_0());
         Cacheline::print_hex(self.flag_1());
@@ -124,6 +127,8 @@ impl CXLMutex for PetersonLightLock {
         trace!("[{:}] init()", Cacheline::ptr_to_offset(l.state));
         Ok(l)
     }
+}
+impl TreesLock for PetersonLightLock {
     fn lock(&self) {
         trace!(
             "[{:}] [{:?}] >> lock(F{:?})",
@@ -180,15 +185,6 @@ impl CXLMutex for PetersonLightLock {
 unsafe impl Send for PetersonLightLock {}
 unsafe impl Sync for PetersonLightLock {}
 
-impl TreesLock for PetersonLightLock {
-    fn lock(&self) {
-        CXLMutex::lock(self)
-    }
-    fn unlock(&self) {
-        CXLMutex::unlock(self)
-    }
-}
-
 /// ---------------------------------
 /// The Actual N Host lock
 /// ---------------------------------
@@ -212,8 +208,7 @@ impl CXLSharedState for TournamentPetersonLock {
     }
     fn required_cxl_shared_state_cachelines_n(n: usize) -> usize {
         // Header + number of nodes in binary tree based on number of hosts
-        1 + ((n + (n / 2))
-            * PetersonLightLock::required_cxl_shared_state_cachelines_static())
+        1 + ((n + (n / 2)) * PetersonLightLock::required_cxl_shared_state_cachelines_static())
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
         TournamentPetersonLock::required_cxl_shared_state_cachelines_n(self.hosts)
@@ -241,7 +236,10 @@ impl TournamentPetersonLock {
     /// `hosts` indicates how many concurrent processes shall be supported.
     pub fn init(base_cl: *mut Cacheline, mut hosts: usize) -> Self {
         hosts = 4;
-        debug!("[{:}] TPL::init(base_cl={base_cl:p}, hosts={hosts})", Cacheline::ptr_to_offset(base_cl));
+        debug!(
+            "[{:}] TPL::init(base_cl={base_cl:p}, hosts={hosts})",
+            Cacheline::ptr_to_offset(base_cl)
+        );
         let t = TournamentPetersonLock {
             hosts,
             state: unsafe { base_cl.add(1) },

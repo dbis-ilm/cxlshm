@@ -1,5 +1,5 @@
 use crate::core::host::MAX_HOSTS;
-use crate::core::mutex::CXLMutexImpl;
+use crate::core::mutex::{CXLMutexImpl,CXLMutexGuarded};
 use crate::core::utils::CACHELINE_SIZE;
 use crate::core::{CXLRingBuffer, Cacheline, RingError, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
@@ -205,7 +205,7 @@ impl NamedPipes {
     pub fn get_or_create_pipe(&self, id: u64) -> Option<Pipe> {
         debug!("NamedPipes::get_or_create_pipe(id={id})");
         let mut free_pipe_offset = usize::MAX as usize;
-        self.lock.lock();
+        let _g = self.lock.lock_guard();
         for n in 0..self.pipes {
             let offset = self.stride * n;
             // Check Pipe n metadata
@@ -224,13 +224,11 @@ impl NamedPipes {
             if npid == id {
                 trace!("found id {id} @ {n}");
                 let p = Pipe::from_cl_sync(unsafe { self.cl_pipes.add(offset) }, None);
-                self.lock.unlock();
                 return p;
             }
         }
         if free_pipe_offset == usize::MAX {
             trace!("no slot");
-            self.lock.unlock();
             return None;
         }
 
@@ -240,7 +238,6 @@ impl NamedPipes {
         );
         let p =
             Pipe::from_cl_sync(unsafe { self.cl_pipes.add(free_pipe_offset) }, Some(id)).unwrap();
-        self.lock.unlock();
         Some(p)
     }
 }

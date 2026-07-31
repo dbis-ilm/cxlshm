@@ -408,7 +408,8 @@ impl PersistantDataStructs {
 /// Uses /dev/dax0.0 as a CXL shared memory device and create PersistantDataStructs on it.
 /// `expected_hosts` determines on how many other machines this function will wait until
 /// it returns.
-pub fn cxl_init(expected_hosts: u16) -> PersistantDataStructs {
+/// `offset` allows setting a fixed offset within the CXL shared memory.
+pub fn cxl_init(expected_hosts: u16, offset: Option<u64>) -> PersistantDataStructs {
     if expected_hosts < 2 {
         panic!("Must use at least 2 hosts");
     }
@@ -422,6 +423,8 @@ pub fn cxl_init(expected_hosts: u16) -> PersistantDataStructs {
     if this_machine_id == 1 {
         persist = PersistantDataStructs::init(dev, size);
     } else {
+        // Doenst work yet without this timeout
+        std::thread::sleep(std::time::Duration::from_millis(50));
         persist = PersistantDataStructs::from_cl_sync(dev);
     }
 

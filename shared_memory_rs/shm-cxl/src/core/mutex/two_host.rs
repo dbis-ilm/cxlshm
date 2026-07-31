@@ -2,6 +2,7 @@ use crate::core::host::PeerID;
 use crate::core::mutex::common::CXLMutex;
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
 use crate::cxl_write_sync;
+use llfree::TreesLock;
 use log::trace;
 
 /*
@@ -42,6 +43,8 @@ impl CXLMutex for DekkersLock {
 
         Ok(l)
     }
+}
+impl TreesLock for DekkersLock {
     fn lock(&self) {
         let other_id: u64 = self.id as u64 ^ 1;
 
@@ -92,6 +95,8 @@ impl CXLMutex for PetersonLock {
 
         Ok(l)
     }
+}
+impl TreesLock for PetersonLock {
     fn lock(&self) {
         trace!(">> lock({:?})", self.id);
         let other_id: u64 = self.id as u64 ^ 1;
@@ -120,15 +125,6 @@ impl PetersonLock {
 /// as we dont remove the lock from the shared memory.
 unsafe impl Send for PetersonLock {}
 unsafe impl Sync for PetersonLock {}
-
-//impl TreesLock for PetersonLock {
-//    fn lock(&self) {
-//        CXLMutex::lock(self)
-//    }
-//    fn unlock(&self) {
-//        CXLMutex::unlock(self)
-//    }
-//}
 
 //##########################
 //  Tests
