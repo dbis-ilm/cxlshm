@@ -2,8 +2,8 @@
 //! Using them guarantess cache bypassing behavouir.
 ///
 
-use crate::core::Cacheline;
-use crate::core::isa::primitives::{flush, invalidate, load_fence, store_fence};
+use crate::core::{Cacheline, load_and_store_fence};
+use crate::core::isa::primitives::{flush, invalidate, store_fence};
 
 #[inline]
 pub fn cxl_read_cacheline_sync(addr: *const Cacheline) -> Cacheline {
@@ -17,14 +17,24 @@ pub fn cxl_read_cacheline_sync(addr: *const Cacheline) -> Cacheline {
 
 /// `ptr` must be a Cacheline!
 /// Example usage:
+///
+/// Write value 1 to first u64 as CL pointed to by ptr_a.
+///
 /// `
-/// cxl_write!(
-///    (ptr_a, 1),                      // single write, default index 0
-///    (ptr_b, 3, 42),                  // single write, explicit index
-///    (ptr_c => [(0, 1), (3, 42)])     // cacheline group (i, v), one flush
-/// );
+/// cxl_write!((ptr_a, 1));
 /// `
 ///
+/// Write value 42 to fourth u64 in the CL pointed to by ptr_b.
+///
+///`
+/// cxl_write!(((ptr_b, 3, 42)));
+/// `
+///
+/// Group multiple writes to same cacheline.
+///
+/// `
+/// cxl_write!((ptr_c => [(0, 1), (3, 42)]));
+/// `
 /// Writing to memory backed by CXL shared memory and guaranteeing that data is
 /// propagated as soon as possible and local caches dont retain stale data
 /// is ensured when using this macro.
@@ -100,14 +110,8 @@ pub fn cl_set_zero_sync(addr: *mut Cacheline) {
 #[inline]
 pub fn flush_sync(ptr: *const Cacheline) {
     flush(ptr);
-    store_fence(); // TODO not sure if this is correct?
+    store_fence();
 }
-#[inline]
-pub fn invalidate_sync(ptr: *const Cacheline) {
-    invalidate(ptr);
-    load_fence();
-}
-
 pub fn range_flush_sync(ptr: *const Cacheline, len: usize) {
     for i in 0..len {
         flush(unsafe { ptr.add(i) });
@@ -115,9 +119,14 @@ pub fn range_flush_sync(ptr: *const Cacheline, len: usize) {
     store_fence();
 }
 
+#[inline]
+pub fn invalidate_sync(ptr: *const Cacheline) {
+    invalidate(ptr);
+    load_and_store_fence();
+}
 pub fn range_invalidate_sync(ptr: *const Cacheline, len: usize) {
     for i in 0..len {
-        flush(unsafe { ptr.add(i) });
+        invalidate(unsafe { ptr.add(i) });
     }
-    store_fence();
+    load_and_store_fence();
 }

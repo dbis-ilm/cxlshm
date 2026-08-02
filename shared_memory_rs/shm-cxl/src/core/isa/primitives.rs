@@ -29,6 +29,8 @@ pub fn invalidate(ptr: *const Cacheline) {
 }
 
 // Fence
+// https://stackoverflow.com/a/27608800
+// Might not be usefull at all...
 #[inline]
 pub fn load_fence() {
     #[cfg(target_arch = "x86_64")]
@@ -68,12 +70,23 @@ pub fn range_invalidate(ptr: *const Cacheline, len: usize) {
 
 /// `ptr` must be a `*mut Cacheline`!
 /// Example usage:
+///
+/// Write value 1 to first u64 as CL pointed to by ptr_a.
+///
 /// `
-/// cxl_write!(
-///    (ptr_a, 1),                      // single write, default index 0
-///    (ptr_b, 3, 42),                  // single write, explicit index
-///    (ptr_c => [(0, 1), (3, 42)])       // cacheline group (i, v), one flush
-/// );
+/// cxl_write!((ptr_a, 1));
+/// `
+///
+/// Write value 42 to fourth u64 in the CL pointed to by ptr_b.
+///
+///`
+/// cxl_write!(((ptr_b, 3, 42)));
+/// `
+///
+/// Group multiple writes to same cacheline.
+///
+/// `
+/// cxl_write!((ptr_c => [(0, 1), (3, 42)]));
 /// `
 ///
 /// Writing to memory backed by CXL shared memory and guaranteeing that data is
@@ -85,7 +98,7 @@ pub fn range_invalidate(ptr: *const Cacheline, len: usize) {
 /// This macro allows batching stores if possible.
 #[macro_export]
 macro_rules! cxl_write_flush {
-    // base case that issues the MFENCE after all MOV + CLFLUSH groups
+    // base case that issues the MFENCE after all MOV + CLWB groups
     ( $( $item:tt ),* ) => {
         unsafe {
             $( cxl_write_flush!(@item $item); )*
