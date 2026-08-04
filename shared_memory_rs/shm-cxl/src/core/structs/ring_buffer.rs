@@ -6,15 +6,15 @@
 //! - Counters are monotonically increasing u64; index = counter % RING_CAPACITY.
 
 use crate::core::utils::CACHELINE_SIZE;
-use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
+use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
-use crate::cxl_write_sync;
+use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::{debug, trace};
 use std::alloc::Layout;
 use std::sync::Arc;
 
-pub const RING_CAPACITY: usize = 13;
+pub const RING_CAPACITY: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingError {
@@ -135,11 +135,11 @@ impl CXLRingBuffer {
 
         let idx = (self.local_tail_counter as usize) % RING_CAPACITY;
         let slot_cl = unsafe { self.slots().add(idx) };
-        cxl_write_cl_sync(slot_cl, entry);
+        cxl_write_cl_flush(slot_cl, entry);
 
         // Update state
         self.local_tail_counter = self.local_tail_counter.wrapping_add(1);
-        cxl_write_sync!((self.tail_cl(), self.local_tail_counter));
+        cxl_write_flush!((self.tail_cl(), self.local_tail_counter));
 
         Ok(())
     }
@@ -153,12 +153,11 @@ impl CXLRingBuffer {
 
         let idx = self.local_head_counter as usize % RING_CAPACITY;
         let slot_cl = unsafe { self.slots().add(idx) };
-
         let cl = cxl_read_cacheline_sync(slot_cl);
 
         // Update state
         self.local_head_counter = self.local_head_counter.wrapping_add(1);
-        cxl_write_sync!((self.head_cl(), self.local_head_counter));
+        cxl_write_flush!((self.head_cl(), self.local_head_counter));
 
         Ok(cl)
     }

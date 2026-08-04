@@ -123,3 +123,11 @@ macro_rules! cxl_write_flush {
         cxl_write_flush!(@item ($ptr => [($idx, $val)]));
     };
 }
+
+#[inline]
+pub fn cxl_write_cl_flush(addr: *mut Cacheline, cl: &Cacheline) {
+    cxl_write_flush!((addr => [
+        (0, cl.d[0]), (1, cl.d[1]), (2, cl.d[2]), (3, cl.d[3]),
+        (4, cl.d[4]), (5, cl.d[5]), (6, cl.d[6]), (7, cl.d[7])
+    ]));
+}
