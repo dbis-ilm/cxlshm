@@ -9,7 +9,7 @@ impl Display for ShmError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ShmError::GenericError(err) => {
-                write!(f, "(Go has better error handling; or skill issue) {}", err)
+                write!(f, " {}", err)
             }
         }
     }

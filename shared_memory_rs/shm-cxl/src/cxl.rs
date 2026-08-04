@@ -9,7 +9,7 @@ use crate::mpi::barrier::{CXLBarrier, set_global_barrier, barrier_wait_all};
 use log::debug;
 use std::mem::transmute;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // ------------------------------------------------------
 // CXL Shared Memory Data Structures
@@ -116,23 +116,23 @@ impl CXLSharedObjectState {
 #[derive(Debug)]
 pub struct CXLSharedStateHeader {
     /// A magic number used to check if the persistent memory contains the allocator state
-    magic: usize,
+    magic: u64,
     /// could be the id of the machine that currently tries to init or did the init?
-    random: usize,
+    random: u64,
     /// Marker for successfull init
-    magic_valid: usize,
-    /// The unix timestamp when this structure was created
-    init_timestamp: SystemTime,
+    magic_valid: u64,
     /// The size used when this structure was initliazed
-    pub init_param_size: usize,
+    pub init_param_size: u64,
     ///Number of hosts used when this structire was created
-    pub num_hosts: usize,
+    pub num_hosts: u64,
+    /// The unix timestamp when this structure was created
+    pub init_timestamp: SystemTime,
 }
 
 impl CXLSharedStateHeader {
     /// Magic marking the meta frame.
-    const MAGIC: usize = 0x_dead_beef;
-    const MAGIC_2: usize = 0xCAFE_BABE;
+    const MAGIC: u64 = 0x_dead_beef;
+    const MAGIC_2: u64 = 0xCAFE_BABE;
 
     /// Check if the Header values are valid
     pub fn is_valid(&self) -> bool {
@@ -173,16 +173,17 @@ impl CXLSharedStateHeader {
         // sure that we won the init?
 
         // Reset shared state to known inital state
-        // TODO add SystemTime and init_param_size
+        let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+
         cxl_write_sync!(
             (base_cl => [
                 (0, CXLSharedStateHeader::MAGIC),
                 (1, 1), // ID of the machine that runs the init. 1 for now as only host 1 calls this.
                 (2, 0), // Magic2
-                (3, 3), // t
-                (4, 4), // t
-                (5, shared_memory_size),
-                (6, num_hosts),
+                (3, shared_memory_size),
+                (4, num_hosts),
+                (5, t.as_secs()), // tv_sec
+                (6, t.subsec_nanos()), // tv_nsec
                 (7, 7) // unused
             ])
         );
@@ -207,7 +208,7 @@ impl CXLSharedState for CXLSharedStateHeader {
         CXLSharedStateHeader::required_cxl_shared_state_cachelines_static()
     }
     fn get_cxl_type_id() -> u64 {
-        CXLSharedStateHeader::MAGIC as u64
+        CXLSharedStateHeader::MAGIC
     }
 }
 
@@ -311,7 +312,7 @@ impl PersistantDataStructs {
 
         // IPC state structure
         let cl_ipc = next_cl;
-        let ipc = CXLIpc::init(cl_ipc, header.num_hosts);
+        let ipc = CXLIpc::init(cl_ipc, header.num_hosts as usize);
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
         debug!("PersistantDataStructs::init()   IPC: {cl_ipc:p} <-> {next_cl:p}");
 

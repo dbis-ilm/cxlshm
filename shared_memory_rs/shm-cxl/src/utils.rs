@@ -1,4 +1,6 @@
-use crate::core::host::{MAX_HOSTS, get_hostname, get_machine_cnt, get_machine_id, set_machine_cnt, set_machine_id};
+use crate::core::host::{
+    MAX_HOSTS, get_hostname, get_machine_cnt, get_machine_id, set_machine_cnt, set_machine_id,
+};
 use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::{ShmError, cxl_write_sync};
 use libc::{major, minor};
@@ -23,8 +25,7 @@ pub const DEFAULT_DEVDAX_MEM_SIZE: usize = 256 << 30;
 
 // The random offset starts at this offset
 // Must be 2MB algined!
-const CXL_SHM_LIB_MAP_START_OFFSET: usize = 24 * 1024 * 1024 * 1024;    // GB
-
+const CXL_SHM_LIB_MAP_START_OFFSET: usize = 24 * 1024 * 1024 * 1024; // GB
 
 pub fn get_daxdev_size(fname: &str) -> Result<usize, std::io::Error> {
     let target_path = CString::new(fname).unwrap();
@@ -153,14 +154,18 @@ pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
     if mapoffset == 0 {
         assert!(CXL_SHM_LIB_MAP_START_OFFSET % 2 == 0);
         //let range_len = mapsize - CXL_SHM_LIB_MAP_RESERVED; // i want this to panic on overflow
-        let rando = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as usize % 10;
-        mapoffset = CXL_SHM_LIB_MAP_START_OFFSET + (2*1024*1024 * rando); // must be a multiple of 2MBs for mmap to not cry about it
+        let rando = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as usize
+            % 10;
+        mapoffset = CXL_SHM_LIB_MAP_START_OFFSET + (2 * 1024 * 1024 * rando); // must be a multiple of 2MBs for mmap to not cry about it
     }
 
     // mmap
     let region = match mmap_cxl_dev(fd, mapsize, mapoffset) {
         Ok(v) => v,
-        Err(e) => panic!("ShmRegion::open failed with {e}"),
+        Err(e) => panic!("mmap_cxl_dev failed with {e}"),
     };
 
     region
@@ -180,7 +185,7 @@ pub fn mmap_cxl_dev(
     len: usize,
     offset: usize,
 ) -> Result<(*mut Cacheline, usize), Box<dyn std::error::Error>> {
-
+    println!("mmap_cxl_dev(fd={fd:?},len={len},offset={offset})");
     let ptr = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
@@ -192,7 +197,11 @@ pub fn mmap_cxl_dev(
         )
     };
     if ptr == libc::MAP_FAILED {
-        return Err(ShmError::GenericError(std::io::Error::last_os_error().to_string()).into());
+        return Err(ShmError::GenericError(format!(
+            "libc::mmap: {}",
+            std::io::Error::last_os_error().to_string()
+        ))
+        .into());
     }
     println!("mapped offset:{offset}+len:{len} into {ptr:?}");
 
@@ -342,7 +351,11 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
 
     set_machine_cnt(hostcnt as u16);
     set_machine_id(myhostid + 1);
-    println!(">> Sync complete. I'm {} of {} nodes", get_machine_id(), get_machine_cnt());
+    println!(
+        ">> Sync complete. I'm {} of {} nodes",
+        get_machine_id(),
+        get_machine_cnt()
+    );
 
     return myhostid;
 }
