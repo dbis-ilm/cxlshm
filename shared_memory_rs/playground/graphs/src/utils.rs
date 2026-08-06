@@ -228,7 +228,7 @@ pub fn load_mtx(path: &str, threads: usize) -> io::Result<Csr> {
     // Phase 2: scatter both directions into col_idx (disjoint slots via atomic cursors).
     std::thread::scope(|s| {
         for t in 0..nthreads {
-            let col_ptr = &col_ptr;
+            let col_ptr = &col_ptr;s
             s.spawn(move || {
                 for &(a, b) in &per_thread_ref[t] {
                     let pa = cursor_ref[a as usize].fetch_add(1, Ordering::Relaxed) as usize;

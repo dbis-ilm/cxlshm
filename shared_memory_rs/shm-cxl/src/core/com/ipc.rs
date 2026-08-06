@@ -101,9 +101,11 @@ impl CXLIpc {
     pub fn new(n_hosts: usize, alloc: Arc<impl Allocator>) -> Self {
         debug!("CXLIpc::new(n_hosts={n_hosts})");
 
-        let mem_layout =
-            Layout::from_size_align(Self::required_cxl_shared_state_cachelines_n(n_hosts), 64)
-                .unwrap();
+        let mem_layout = Layout::from_size_align(
+            Self::required_cxl_shared_state_cachelines_n(n_hosts) * crate::core::utils::CACHELINE_SIZE,
+            64,
+        )
+        .unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
@@ -319,7 +321,8 @@ impl CXLIpc {
             match reader.try_pop() {
                 Ok(cl) => {
                     self.rr_cursor = (peer + 1) % n;
-                    return Ok(Some((PeerID::from_machine_id(peer as u16), cl)));
+                    // `peer` is a 0-based index; machine ids are 1-based.
+                    return Ok(Some((PeerID::from_machine_id((peer + 1) as u16), cl)));
                 }
                 Err(RingError::Empty) => continue,
                 Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),

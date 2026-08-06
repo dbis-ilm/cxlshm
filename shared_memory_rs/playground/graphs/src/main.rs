@@ -1,5 +1,6 @@
 use clap::Parser;
 use graphs::bfs::SharedBfs;
+use graphs::pregel::PregelBfs;
 use graphs::utils::{Cli, bfs_host_parallel, bfs_sequential, gen_csr, load_mtx, resolve_threads};
 use shm_cxl::core::host::{PeerMachineID, get_machine_id};
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
@@ -81,6 +82,41 @@ fn main() {
 
     let mut persist: PersistantDataStructs = cxl_init(args.num_hosts as u16, None);
     let myid = get_machine_id();
+
+    if args.pregel {
+        let pg: PregelBfs = if myid == 1 {
+            let (p, offsets) = PregelBfs::create(persist.alloc.as_ref(), &csr, args.source);
+            for h in 2..=args.num_hosts {
+                persist
+                    .ipc
+                    .try_send_to(h as PeerMachineID, &offsets)
+                    .unwrap();
+            }
+            p
+        } else {
+            let (_, offsets) = persist
+                .ipc
+                .try_pop_from(1 as PeerMachineID, Some(Duration::from_secs(5)))
+                .unwrap();
+            PregelBfs::attach(&offsets)
+        };
+        println!("-- pregel init done (host {myid}) --");
+
+        barrier_wait_all();
+        let start = time::SystemTime::now();
+        pg.run(&mut persist.ipc);
+        println!(
+            "[pregel_bfs] host {myid} finished in {:?}",
+            start.elapsed().unwrap()
+        );
+
+        if myid == 1 {
+            let got = pg.collect();
+            let expected = bfs_sequential(&csr, args.source);
+            validate("pregel_bfs", &got, &expected, nodes);
+        }
+        exit(0);
+    }
 
     let bfs: SharedBfs;
     if myid == 1 {
