@@ -1,5 +1,7 @@
 use crate::primitives::{UNVISITED, filter_unvisited};
 use clap::Parser;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -24,6 +26,10 @@ pub struct Cli {
 
     #[arg(long, default_value_t = 0xC0FFEE)]
     pub seed: u64,
+
+    /// Load the graph from a Matrix Market (.mtx) file instead of generating one
+    #[arg(long)]
+    pub mtx: Option<String>,
 }
 
 pub fn resolve_threads(requested: usize) -> usize {
@@ -78,6 +84,83 @@ pub fn gen_csr(nodes: usize, degree: usize, seed: u64) -> Csr {
         row_ptr.push(col_idx.len() as u64);
     }
     Csr { row_ptr, col_idx }
+}
+
+fn csr_from_adjacency(adj: Vec<Vec<u64>>) -> Csr {
+    let mut row_ptr = Vec::with_capacity(adj.len() + 1);
+    let mut col_idx = Vec::new();
+    row_ptr.push(0u64);
+    for nbrs in &adj {
+        for nb in nbrs {
+            col_idx.push(*nb);
+        }
+        row_ptr.push(col_idx.len() as u64);
+    }
+    Csr { row_ptr, col_idx }
+}
+
+fn parse_mtx_err(path: &str, msg: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("{path}: {msg}"))
+}
+
+pub fn load_mtx(path: &str) -> io::Result<Csr> {
+    let reader = BufReader::new(File::open(path)?);
+
+    let mut nodes = 0usize;
+    let mut adj: Vec<Vec<u64>> = Vec::new();
+    let mut header_done = false;
+
+    for line in reader.lines() {
+        let line = line?;
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('%') {
+            continue;
+        }
+
+        let mut it = t.split_whitespace();
+        let first = it
+            .next()
+            .ok_or_else(|| parse_mtx_err(path, "empty data line"))?;
+
+        if !header_done {
+            let rows: usize = first
+                .parse()
+                .map_err(|_| parse_mtx_err(path, "bad row count"))?;
+            let cols: usize = it
+                .next()
+                .ok_or_else(|| parse_mtx_err(path, "missing col count"))?
+                .parse()
+                .map_err(|_| parse_mtx_err(path, "bad col count"))?;
+            nodes = rows.max(cols);
+            adj = vec![Vec::new(); nodes];
+            header_done = true;
+            continue;
+        }
+
+        let r: usize = first
+            .parse()
+            .map_err(|_| parse_mtx_err(path, "bad row index"))?;
+        let c: usize = it
+            .next()
+            .ok_or_else(|| parse_mtx_err(path, "missing col index"))?
+            .parse()
+            .map_err(|_| parse_mtx_err(path, "bad col index"))?;
+        if r == 0 || c == 0 || r > nodes || c > nodes {
+            return Err(parse_mtx_err(path, "index out of range"));
+        }
+        let a = r - 1;
+        let b = c - 1;
+        if a == b {
+            continue;
+        }
+        adj[a].push(b as u64);
+        adj[b].push(a as u64);
+    }
+
+    if !header_done {
+        return Err(parse_mtx_err(path, "missing header line"));
+    }
+    Ok(csr_from_adjacency(adj))
 }
 
 pub fn bfs_sequential(csr: &Csr, source: u64) -> Vec<u64> {

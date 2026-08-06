@@ -1,10 +1,9 @@
 use clap::Parser;
 use graphs::bfs::SharedBfs;
-use graphs::utils::{Cli, bfs_host_parallel, bfs_sequential, gen_csr, resolve_threads};
+use graphs::utils::{Cli, bfs_host_parallel, bfs_sequential, gen_csr, load_mtx, resolve_threads};
 use shm_cxl::core::host::{PeerMachineID, get_machine_id};
-use shm_cxl::cxl::PersistantDataStructs;
+use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
 use shm_cxl::mpi::barrier::barrier_wait_all;
-use shm_cxl::utils::{init_n_host_ids, open_test_cxl_dev};
 use std::process::exit;
 use std::time::{self, Duration};
 
@@ -31,21 +30,42 @@ fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
 
-    let csr = gen_csr(args.nodes, args.degree, args.seed);
+    let threads = resolve_threads(args.threads);
+
+    let csr = match &args.mtx {
+        Some(path) => {
+            let start = time::SystemTime::now();
+            match load_mtx(path, threads) {
+                Ok(csr) => {
+                    println!("Loaded {path} in {:?} ({threads} threads)", start.elapsed().unwrap());
+                    csr
+                }
+                Err(e) => {
+                    eprintln!("Failed to load {path}: {e}");
+                    exit(1);
+                }
+            }
+        }
+        None => gen_csr(args.nodes, args.degree, args.seed),
+    };
+    let nodes = csr.row_ptr.len() - 1;
     println!(
         "Graph: nodes={} edges={} source={}",
-        args.nodes,
+        nodes,
         csr.col_idx.len(),
         args.source
     );
-    let threads = resolve_threads(args.threads);
+    if args.source as usize >= nodes {
+        eprintln!("source {} out of range (nodes={nodes})", args.source);
+        exit(1);
+    }
 
     if args.num_hosts == 0 {
         let start = time::SystemTime::now();
         let dist = bfs_sequential(&csr, args.source);
         println!("[baseline] {:?}", start.elapsed().unwrap());
         let reached = dist.iter().filter(|d| **d != u64::MAX).count();
-        println!("[baseline] reached {reached}/{}", args.nodes);
+        println!("[baseline] reached {reached}/{nodes}");
         exit(0);
     }
 
@@ -55,21 +75,15 @@ fn main() {
         let got = bfs_host_parallel(&csr, args.source, threads);
         println!("[host_parallel] {:?}", start.elapsed().unwrap());
         let expected = bfs_sequential(&csr, args.source);
-        validate("host_parallel", &got, &expected, args.nodes);
+        validate("host_parallel", &got, &expected, nodes);
         exit(0);
     }
 
-    let (dev, size) = open_test_cxl_dev();
-    init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
+    let mut persist: PersistantDataStructs = cxl_init(args.num_hosts as u16, None);
     let myid = get_machine_id();
-    if myid > 1 {
-        std::thread::sleep(Duration::from_millis(50));
-    }
 
-    let mut persist: PersistantDataStructs;
     let bfs: SharedBfs;
     if myid == 1 {
-        persist = PersistantDataStructs::init(dev, size);
         let (b, offsets) = SharedBfs::create(persist.alloc.as_ref(), &csr, args.source);
         for h in 2..=args.num_hosts {
             persist
@@ -79,7 +93,6 @@ fn main() {
         }
         bfs = b;
     } else {
-        persist = PersistantDataStructs::from_cl_sync(dev);
         let (_, offsets) = persist
             .ipc
             .try_pop_from(1 as PeerMachineID, Some(Duration::from_millis(1000)))
@@ -102,7 +115,7 @@ fn main() {
     if myid == 1 {
         let shared_dist = bfs.collect_distances();
         let expected = bfs_sequential(&csr, args.source);
-        validate("cxl_bfs", &shared_dist, &expected, args.nodes);
+        validate("cxl_bfs", &shared_dist, &expected, nodes);
         exit(0);
     }
 }
