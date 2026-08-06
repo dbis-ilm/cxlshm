@@ -5,6 +5,7 @@ members = [
     "playground/locktest",
     "playground/pipetest",
     "playground/dimes2026", "playground/cidr2027",
+    "playground/graphs",
     #"playground/datafusion/query-driven-index",
     #"playground/datafusion/distributed_hash_join",
 ]
