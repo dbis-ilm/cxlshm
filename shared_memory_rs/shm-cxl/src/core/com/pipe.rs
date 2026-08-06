@@ -8,7 +8,6 @@ use allocator_api2::alloc::Allocator;
 use anyhow::Result;
 use log::{debug, trace};
 use std::alloc::Layout;
-use llfree::TreesLock;
 
 pub const MAX_PIPES: usize = 12; //256;
 
@@ -39,10 +38,10 @@ impl Pipe {
         cxl_typed_new_sync::<Self>(base_cl);
 
         let rx_cl = unsafe { base_cl.add(1) };
-        let rx = CXLRingBuffer::init(rx_cl);
+        let rx = CXLRingBuffer::init_with_defaults(rx_cl);
 
         let tx_cl = unsafe { rx_cl.add(rx.required_cxl_shared_state_cachelines()) };
-        let tx = CXLRingBuffer::init(tx_cl);
+        let tx = CXLRingBuffer::init_with_defaults(tx_cl);
 
         Pipe { base_cl, rx, tx }
     }

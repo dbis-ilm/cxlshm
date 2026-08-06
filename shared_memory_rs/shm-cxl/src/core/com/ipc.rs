@@ -134,7 +134,7 @@ impl CXLIpc {
                     dst as PeerMachineID,
                     n_hosts as u16,
                 );
-                let rb = CXLRingBuffer::init(ring_addr);
+                let rb = CXLRingBuffer::init_with_defaults(ring_addr);
                 trace!("src:{src} -> dst:{dst} @ {ring_addr:?}: {rb:?}");
             }
         }

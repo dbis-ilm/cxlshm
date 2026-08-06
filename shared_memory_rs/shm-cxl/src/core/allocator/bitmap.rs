@@ -238,7 +238,7 @@ impl CXLBitMapAlloc {
         Err(allocator_api2::alloc::AllocError)
     }
 
-    pub fn free_blocks(&self, ptr: *mut [u8]) {
+    fn free_blocks(&self, ptr: *mut [u8]) {
         self.lock.lock();
 
         let offset = unsafe {

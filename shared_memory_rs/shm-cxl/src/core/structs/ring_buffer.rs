@@ -1,9 +1,11 @@
 //! SPSC ring buffer over CXL shared memory.
 //!
 //! Layout per ring:
-//!   [head_cl: 64B] [tail_cl: 64B] [slot_0..slot_{N-1}: 64B each]
+//!     [CL 0: Meta data]
+//!     [CL 1: head_cl]
+//!     [CL 2: tail_cl]
+//!     [CL 4 - CL (Capacity * Slot size): Slots]
 //!
-//! - Counters are monotonically increasing u64; index = counter % RING_CAPACITY.
 
 use crate::core::utils::CACHELINE_SIZE;
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush};
@@ -14,7 +16,11 @@ use log::{debug, trace};
 use std::alloc::Layout;
 use std::sync::Arc;
 
-pub const RING_CAPACITY: usize = 128;
+pub const DEFAULT_RING_CAPACITY: usize = 128;
+pub const DEFAULT_SLOT_SIZE: usize = 1;
+
+const CXLRB_CAP_IDX: usize = 6;
+const CXLRB_SLOT_SIZE_IDX: usize = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingError {
@@ -26,6 +32,9 @@ pub enum RingError {
 /// Once allocated its stays static.
 #[derive(Debug)]
 pub struct CXLRingBuffer {
+    slot_size: usize, // How many cachelines a single slot occupies
+    capacity: usize,  // How many slots are available
+
     local_tail_counter: u64,
     local_head_counter: u64,
 
@@ -51,9 +60,18 @@ impl CXLRingBuffer {
         cl_set_zero_sync(self.head_cl());
         cl_set_zero_sync(self.tail_cl());
     }
+    #[inline]
+    fn idx_head(&self)-> usize {
+        (self.local_head_counter as usize) % (self.capacity * self.slot_size)
+    }
+    #[inline]
+    fn idx_tail(&self)-> usize {
+        (self.local_tail_counter as usize) % (self.capacity * self.slot_size)
+    }
 
     /// Create a ringbuffer structue allocating memory from `alloc`.
-    pub fn new(alloc: Arc<impl Allocator>) -> Self {
+    /// Uses default parameter values.
+    pub fn new_with_defaults(alloc: Arc<impl Allocator>) -> Self {
         debug!("CXLRingBuffer::new()");
         let mem_layout = Layout::from_size_align(
             CXLRingBuffer::required_cxl_shared_state_cachelines_static() * CACHELINE_SIZE,
@@ -63,14 +81,54 @@ impl CXLRingBuffer {
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        CXLRingBuffer::init(base_cl)
+        CXLRingBuffer::init_with_defaults(base_cl)
+    }
+
+    /// Create a ringbuffer structue allocating memory from `alloc`.
+    pub fn new(
+        alloc: Arc<impl Allocator>,
+        capacity: Option<usize>,
+        slot_size: Option<usize>,
+    ) -> Self {
+        debug!("CXLRingBuffer::new()");
+
+        let mem_layout = Layout::from_size_align(
+            3 + (capacity.unwrap_or(DEFAULT_RING_CAPACITY)
+                * slot_size.unwrap_or(DEFAULT_SLOT_SIZE)),
+            64,
+        )
+        .unwrap();
+        let mem = alloc.allocate(mem_layout).unwrap();
+        let base_cl = mem.as_ptr() as *mut Cacheline;
+
+        CXLRingBuffer::init(base_cl, capacity, slot_size)
     }
 
     /// Treat `base_cl` as the start of a CXLRingBuffer.
-    pub fn init(base_cl: *mut Cacheline) -> Self {
-        debug!("[{:#}] CXLRingBuffer::init(base_cl={base_cl:p})", Cacheline::ptr_to_offset(base_cl));
+    /// Uses default parameters.
+    pub fn init_with_defaults(base_cl: *mut Cacheline)-> Self{
+        CXLRingBuffer::init(base_cl, Some(DEFAULT_RING_CAPACITY), Some(DEFAULT_SLOT_SIZE))
+    }
+
+    /// Treat `base_cl` as the start of a CXLRingBuffer.
+    /// `capacity` indicates how many slots are available
+    /// `slot_size` indicates how many cachelines a single slot occupies
+    pub fn init(
+        base_cl: *mut Cacheline,
+        capacity: Option<usize>,
+        slot_size: Option<usize>,
+    ) -> Self {
+        debug!(
+            "[{:#}] CXLRingBuffer::init(base_cl={base_cl:p}, cap={capacity:?}, slot_size={slot_size:?})",
+            Cacheline::ptr_to_offset(base_cl)
+        );
+        let capacity = capacity.unwrap_or(DEFAULT_RING_CAPACITY);
+        let slot_size = slot_size.unwrap_or(DEFAULT_SLOT_SIZE);
         cxl_typed_new_sync::<Self>(base_cl);
+        cxl_write_flush!((base_cl => [(CXLRB_CAP_IDX, capacity),(CXLRB_SLOT_SIZE_IDX, slot_size)]));
         let rb = CXLRingBuffer {
+            capacity,
+            slot_size,
             base_cl,
             local_tail_counter: 0,
             local_head_counter: 0,
@@ -82,9 +140,14 @@ impl CXLRingBuffer {
     /// Recreate a RingBuffer from its shared state.
     /// Increments the reference counter.
     pub fn from_cl_sync(base_cl: *mut Cacheline) -> Option<Self> {
-        debug!("[{:#}] CXLRingBuffer::from_cl(base_cl={base_cl:p})" , Cacheline::ptr_to_offset(base_cl));
-        cxl_typed_from_cl_sync::<Self>(base_cl, |_m| {
+        debug!(
+            "[{:#}] CXLRingBuffer::from_cl(base_cl={base_cl:p})",
+            Cacheline::ptr_to_offset(base_cl)
+        );
+        cxl_typed_from_cl_sync::<Self>(base_cl, |m| {
             let mut rb = CXLRingBuffer {
+                capacity: m.d[CXLRB_CAP_IDX] as usize,
+                slot_size: m.d[CXLRB_SLOT_SIZE_IDX] as usize,
                 base_cl,
                 local_tail_counter: 0,
                 local_head_counter: 0,
@@ -112,13 +175,13 @@ impl CXLRingBuffer {
         if (self
             .local_tail_counter
             .wrapping_sub(self.local_head_counter)) as usize
-            >= RING_CAPACITY
+            >= self.capacity
         {
             self.local_head_counter = cxl_read_cacheline_sync(self.head_cl()).d[0];
             if (self
                 .local_tail_counter
                 .wrapping_sub(self.local_head_counter)) as usize
-                >= RING_CAPACITY
+                >= self.capacity
             {
                 return true;
             }
@@ -128,13 +191,16 @@ impl CXLRingBuffer {
 
     ///
     pub fn try_push(&mut self, entry: &Cacheline) -> Result<(), RingError> {
-        trace!("[{:#}] CXLRingBuffer::try_push()", Cacheline::ptr_to_offset(self.base_cl));
+        trace!(
+            "[{:#}] CXLRingBuffer::try_push()",
+            Cacheline::ptr_to_offset(self.base_cl)
+        );
         if self.is_full() {
             return Err(RingError::Full);
         }
 
-        let idx = (self.local_tail_counter as usize) % RING_CAPACITY;
-        let slot_cl = unsafe { self.slots().add(idx) };
+        let tail_idx = self.idx_tail();
+        let slot_cl = unsafe { self.slots().add(tail_idx) };
         cxl_write_cl_flush(slot_cl, entry);
 
         // Update state
@@ -146,13 +212,16 @@ impl CXLRingBuffer {
 
     ///
     pub fn try_pop(&mut self) -> Result<Cacheline, RingError> {
-        trace!("[{:#}] CXLRingBuffer::try_pop()", Cacheline::ptr_to_offset(self.base_cl));
+        trace!(
+            "[{:#}] CXLRingBuffer::try_pop()",
+            Cacheline::ptr_to_offset(self.base_cl)
+        );
         if self.is_empty() {
             return Err(RingError::Empty);
         }
 
-        let idx = self.local_head_counter as usize % RING_CAPACITY;
-        let slot_cl = unsafe { self.slots().add(idx) };
+        let head_idx = self.idx_head();
+        let slot_cl = unsafe { self.slots().add(head_idx) };
         let cl = cxl_read_cacheline_sync(slot_cl);
 
         // Update state
@@ -165,14 +234,14 @@ impl CXLRingBuffer {
 
 impl CXLSharedState for CXLRingBuffer {
     fn required_cxl_shared_state_cachelines_static() -> usize {
-        // Header + Head_counter + Tail_counter + Slots
-        1 + 1 + 1 + RING_CAPACITY
+        // Header + Head_counter + Tail_counter + (Capacity * Slot size)
+        1 + 1 + 1 + (DEFAULT_RING_CAPACITY * DEFAULT_SLOT_SIZE)
     }
     fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
         CXLRingBuffer::required_cxl_shared_state_cachelines_static()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        CXLRingBuffer::required_cxl_shared_state_cachelines_static()
+        1 + 1 + 1 + (self.capacity * self.slot_size)
     }
     fn get_cxl_type_id() -> u64 {
         0x12120013
@@ -197,7 +266,7 @@ mod test {
 
         set_global_offset(0);
 
-        let mut rb = CXLRingBuffer::new(Arc::new(os_alloc));
+        let mut rb = CXLRingBuffer::new_with_defaults(Arc::new(os_alloc));
 
         let mut dummy_data = Cacheline {
             d: [1, 2, 3, 4, 5, 6, 7, 8],
@@ -217,7 +286,7 @@ mod test {
 
         // Fill
         let start_val = 10;
-        for i in 0..RING_CAPACITY {
+        for i in 0..DEFAULT_RING_CAPACITY {
             dummy_data.d[0] = (start_val + i) as u64;
             rb.try_push(&dummy_data).unwrap();
         }
@@ -229,7 +298,7 @@ mod test {
         assert_eq!(err, RingError::Full);
 
         // Drain again and check for correctness
-        for i in 0..RING_CAPACITY {
+        for i in 0..DEFAULT_RING_CAPACITY {
             let res = rb.try_pop().unwrap();
             assert_eq!(res.d[0], (start_val + i) as u64);
         }
@@ -244,7 +313,7 @@ mod test {
     fn cxl_base() {
         let (mem, _) = open_test_cxl_dev();
 
-        let mut rb = CXLRingBuffer::init(mem);
+        let mut rb = CXLRingBuffer::init(mem, None, Some(2));
 
         let mut dummy_data = Cacheline {
             d: [1, 2, 3, 4, 5, 6, 7, 8],
@@ -264,7 +333,7 @@ mod test {
 
         // Fill
         let start_val = 10;
-        for i in 0..RING_CAPACITY {
+        for i in 0..DEFAULT_RING_CAPACITY {
             dummy_data.d[0] = (start_val + i) as u64;
             rb.try_push(&dummy_data).unwrap();
         }
@@ -276,7 +345,7 @@ mod test {
         assert_eq!(err, RingError::Full);
 
         // Drain again and check for correctness
-        for i in 0..RING_CAPACITY {
+        for i in 0..DEFAULT_RING_CAPACITY {
             let res = rb.try_pop().unwrap();
             assert_eq!(res.d[0], (start_val + i) as u64);
         }
@@ -291,7 +360,7 @@ mod test {
     fn cxl_edge_case() {
         let (mem, _) = open_test_cxl_dev();
 
-        let mut rb = CXLRingBuffer::init(mem);
+        let mut rb = CXLRingBuffer::init(mem, None, None);
 
         assert!(rb.is_empty());
 
@@ -342,7 +411,7 @@ mod test {
         let target = 1000000;
 
         let prod = thread::spawn(move || {
-            let mut rb = CXLRingBuffer::init(mem_ptr as *mut Cacheline);
+            let mut rb = CXLRingBuffer::init(mem_ptr as *mut Cacheline, None, None);
 
             let mut stalled = 0;
             let mut dummy_data = Cacheline {
