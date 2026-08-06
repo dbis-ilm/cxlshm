@@ -1,9 +1,8 @@
 use crate::primitives::{UNVISITED, filter_unvisited};
 use clap::Parser;
-use std::fs::File;
-use std::io::{self, BufRead, BufReader};
+use std::io;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 const CHUNK: usize = 512;
 
@@ -86,81 +85,162 @@ pub fn gen_csr(nodes: usize, degree: usize, seed: u64) -> Csr {
     Csr { row_ptr, col_idx }
 }
 
-fn csr_from_adjacency(adj: Vec<Vec<u64>>) -> Csr {
-    let mut row_ptr = Vec::with_capacity(adj.len() + 1);
-    let mut col_idx = Vec::new();
-    row_ptr.push(0u64);
-    for nbrs in &adj {
-        for nb in nbrs {
-            col_idx.push(*nb);
-        }
-        row_ptr.push(col_idx.len() as u64);
-    }
-    Csr { row_ptr, col_idx }
-}
-
 fn parse_mtx_err(path: &str, msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{path}: {msg}"))
 }
 
-pub fn load_mtx(path: &str) -> io::Result<Csr> {
-    let reader = BufReader::new(File::open(path)?);
+struct SendMutPtr<T>(*mut T);
+unsafe impl<T> Send for SendMutPtr<T> {}
+unsafe impl<T> Sync for SendMutPtr<T> {}
 
+#[inline]
+fn scan_u64(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+    let n = bytes.len();
+    while *pos < n && !bytes[*pos].is_ascii_digit() {
+        if bytes[*pos] == b'%' {
+            return None;
+        }
+        *pos += 1;
+    }
+    if *pos >= n {
+        return None;
+    }
+    let mut v = 0u64;
+    while *pos < n && bytes[*pos].is_ascii_digit() {
+        v = v * 10 + (bytes[*pos] - b'0') as u64;
+        *pos += 1;
+    }
+    Some(v)
+}
+
+#[inline]
+fn next_line_start(data: &[u8], mut p: usize) -> usize {
+    let len = data.len();
+    if p >= len {
+        return len;
+    }
+    while p < len && data[p - 1] != b'\n' {
+        p += 1;
+    }
+    p
+}
+
+/// Loads an undirected graph from a Matrix Market coordinate (.mtx) file
+pub fn load_mtx(path: &str, threads: usize) -> io::Result<Csr> {
+    let data = std::fs::read(path)?;
+    let len = data.len();
+
+    let mut pos = 0usize;
     let mut nodes = 0usize;
-    let mut adj: Vec<Vec<u64>> = Vec::new();
-    let mut header_done = false;
-
-    for line in reader.lines() {
-        let line = line?;
-        let t = line.trim();
-        if t.is_empty() || t.starts_with('%') {
-            continue;
+    let mut data_start = None;
+    while pos < len {
+        let line_end = match data[pos..].iter().position(|&c| c == b'\n') {
+            Some(off) => pos + off,
+            None => len,
+        };
+        let line = &data[pos..line_end];
+        let trimmed = line.strip_prefix(b" ").unwrap_or(line);
+        if !line.is_empty()
+            && trimmed.first() != Some(&b'%')
+            && line.iter().any(|c| c.is_ascii_digit())
+        {
+            let mut lp = 0usize;
+            let rows =
+                scan_u64(line, &mut lp).ok_or_else(|| parse_mtx_err(path, "bad row count"))?;
+            let cols =
+                scan_u64(line, &mut lp).ok_or_else(|| parse_mtx_err(path, "bad col count"))?;
+            nodes = (rows.max(cols)) as usize;
+            data_start = Some((line_end + 1).min(len));
+            break;
         }
-
-        let mut it = t.split_whitespace();
-        let first = it
-            .next()
-            .ok_or_else(|| parse_mtx_err(path, "empty data line"))?;
-
-        if !header_done {
-            let rows: usize = first
-                .parse()
-                .map_err(|_| parse_mtx_err(path, "bad row count"))?;
-            let cols: usize = it
-                .next()
-                .ok_or_else(|| parse_mtx_err(path, "missing col count"))?
-                .parse()
-                .map_err(|_| parse_mtx_err(path, "bad col count"))?;
-            nodes = rows.max(cols);
-            adj = vec![Vec::new(); nodes];
-            header_done = true;
-            continue;
-        }
-
-        let r: usize = first
-            .parse()
-            .map_err(|_| parse_mtx_err(path, "bad row index"))?;
-        let c: usize = it
-            .next()
-            .ok_or_else(|| parse_mtx_err(path, "missing col index"))?
-            .parse()
-            .map_err(|_| parse_mtx_err(path, "bad col index"))?;
-        if r == 0 || c == 0 || r > nodes || c > nodes {
-            return Err(parse_mtx_err(path, "index out of range"));
-        }
-        let a = r - 1;
-        let b = c - 1;
-        if a == b {
-            continue;
-        }
-        adj[a].push(b as u64);
-        adj[b].push(a as u64);
+        pos = line_end + 1;
     }
 
-    if !header_done {
-        return Err(parse_mtx_err(path, "missing header line"));
+    let data_start = data_start.ok_or_else(|| parse_mtx_err(path, "missing header line"))?;
+
+    if nodes == 0 {
+        return Ok(Csr {
+            row_ptr: vec![0u64],
+            col_idx: Vec::new(),
+        });
     }
-    Ok(csr_from_adjacency(adj))
+
+    let nthreads = threads.max(1);
+
+    let mut bounds = Vec::with_capacity(nthreads + 1);
+    let span = len - data_start;
+    for k in 0..nthreads {
+        bounds.push(next_line_start(&data, data_start + span * k / nthreads));
+    }
+    bounds.push(len);
+
+    let deg: Vec<AtomicU32> = (0..nodes).map(|_| AtomicU32::new(0)).collect();
+    let data_ref = &data;
+    let deg_ref = &deg;
+    let bounds_ref = &bounds;
+
+    // Phase 1: parse edges and count degrees in parallel.
+    let per_thread: Vec<Vec<(u32, u32)>> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(nthreads);
+        for t in 0..nthreads {
+            handles.push(s.spawn(move || {
+                let start = bounds_ref[t];
+                let end = bounds_ref[t + 1];
+                let mut edges: Vec<(u32, u32)> = Vec::new();
+                for line in data_ref[start..end].split(|&c| c == b'\n') {
+                    let mut lp = 0usize;
+                    let a = match scan_u64(line, &mut lp) {
+                        Some(v) => v,
+                        None => continue,
+                    };
+                    let b = match scan_u64(line, &mut lp) {
+                        Some(v) => v,
+                        None => continue,
+                    };
+                    if a == 0 || b == 0 || a > nodes as u64 || b > nodes as u64 || a == b {
+                        continue;
+                    }
+                    let a = (a - 1) as u32;
+                    let b = (b - 1) as u32;
+                    deg_ref[a as usize].fetch_add(1, Ordering::Relaxed);
+                    deg_ref[b as usize].fetch_add(1, Ordering::Relaxed);
+                    edges.push((a, b));
+                }
+                edges
+            }));
+        }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+
+    // Prefix sum -> row_ptr, and per-node write cursors.
+    let mut row_ptr = vec![0u64; nodes + 1];
+    for i in 0..nodes {
+        row_ptr[i + 1] = row_ptr[i] + deg[i].load(Ordering::Relaxed) as u64;
+    }
+    let total = row_ptr[nodes] as usize;
+    let mut col_idx = vec![0u64; total];
+
+    let cursor: Vec<AtomicU64> = (0..nodes).map(|i| AtomicU64::new(row_ptr[i])).collect();
+    let cursor_ref = &cursor;
+    let col_ptr = SendMutPtr(col_idx.as_mut_ptr());
+    let per_thread_ref = &per_thread;
+
+    // Phase 2: scatter both directions into col_idx (disjoint slots via atomic cursors).
+    std::thread::scope(|s| {
+        for t in 0..nthreads {
+            let col_ptr = &col_ptr;
+            s.spawn(move || {
+                for &(a, b) in &per_thread_ref[t] {
+                    let pa = cursor_ref[a as usize].fetch_add(1, Ordering::Relaxed) as usize;
+                    unsafe { *col_ptr.0.add(pa) = b as u64 };
+                    let pb = cursor_ref[b as usize].fetch_add(1, Ordering::Relaxed) as usize;
+                    unsafe { *col_ptr.0.add(pb) = a as u64 };
+                }
+            });
+        }
+    });
+
+    Ok(Csr { row_ptr, col_idx })
 }
 
 pub fn bfs_sequential(csr: &Csr, source: u64) -> Vec<u64> {

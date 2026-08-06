@@ -1,14 +1,11 @@
 use crate::frontier::SharedFrontier;
-use crate::primitives::{
-    HostSharedLock, ShmU64Array, UNVISITED, alloc_u64_region, filter_unvisited,
-};
+use crate::primitives::{HostSharedLock, ShmU64Array, UNVISITED, alloc_u64_region, filter_unvisited};
 use crate::utils::Csr;
 use shm_cxl::allocator_api2::alloc::Allocator;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id, set_machine_cnt, set_machine_id};
 use shm_cxl::mpi::barrier::barrier_wait_all;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 const CHUNK: usize = 512;
 
@@ -105,43 +102,24 @@ impl SharedBfs {
         }
     }
 
-    fn worker(&self) {
+    fn worker(&self, level: u64) {
         let cur = self.frontier.current();
-        let next = self.frontier.next();
         let dist_ptr = self.dist.as_ptr();
         let col_ptr = self.col_idx.as_ptr();
 
-        let mut discovered: Vec<u64> = Vec::new();
         let mut candidates: Vec<u64> = Vec::new();
 
         while let Some((start, end)) = self.frontier.claim_chunk(CHUNK) {
+            candidates.clear();
             for idx in start..end {
                 let node = cur.load_local(idx) as usize;
-                let new_dist = self.dist.load_local(node) + 1;
                 let rs = self.row_ptr.load_local(node) as usize;
                 let re = self.row_ptr.load_local(node + 1) as usize;
-
-                candidates.clear();
                 filter_unvisited(dist_ptr, unsafe { col_ptr.add(rs) }, re - rs, &mut candidates);
-
-                for nb in &candidates {
-                    if self
-                        .dist
-                        .atomic(*nb as usize)
-                        .compare_exchange(UNVISITED, new_dist, Ordering::Relaxed, Ordering::Relaxed)
-                        .is_ok()
-                    {
-                        discovered.push(*nb);
-                    }
-                }
             }
-        }
-
-        if !discovered.is_empty() {
-            let base = self.frontier.reserve_next(discovered.len());
-            for (k, v) in discovered.iter().enumerate() {
-                next.store_local(base + k, *v);
-            }
+            // Commit under the shared lock: each write is an invalidate->modify->flush
+            // RMW, so no host ever writes back a stale cacheline over another host's data.
+            self.frontier.commit_next(&candidates, level, &self.dist);
         }
     }
 
@@ -152,6 +130,7 @@ impl SharedBfs {
         barrier_wait_all();
 
         loop {
+            let level = self.frontier.level();
             let cur_len = self.frontier.cur_len();
             if cur_len == 0 {
                 break;
@@ -167,14 +146,10 @@ impl SharedBfs {
                     s.spawn(move || {
                         set_machine_id(myid);
                         set_machine_cnt(nhosts);
-                        self.worker();
+                        self.worker(level);
                     });
                 }
             });
-
-            let produced = self.frontier.next_len();
-            self.frontier.next().flush_range(produced as usize);
-            self.dist.flush_range(self.n);
 
             barrier_wait_all();
             if self.myid == 1 {

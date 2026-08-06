@@ -1,4 +1,4 @@
-use crate::primitives::{HostSharedLock, ShmU64Array};
+use crate::primitives::{HostSharedLock, ShmU64Array, UNVISITED};
 use std::sync::Arc;
 
 const CUR_LEN: usize = 0;
@@ -87,6 +87,26 @@ impl SharedFrontier {
         let base = self.ctrl.get(NEXT_LEN);
         self.ctrl.set(NEXT_LEN, base + count as u64);
         base as usize
+    }
+
+    pub fn commit_next(&self, candidates: &[u64], level: u64, dist: &ShmU64Array) -> usize {
+        if candidates.is_empty() {
+            return 0;
+        }
+        let _g = self.lock.lock();
+        let next = self.next();
+        let mut ni = self.ctrl.get(NEXT_LEN);
+        let mut added = 0usize;
+        for &nb in candidates {
+            if dist.get(nb as usize) == UNVISITED {
+                dist.set(nb as usize, level + 1);
+                next.set(ni as usize, nb);
+                ni += 1;
+                added += 1;
+            }
+        }
+        self.ctrl.set(NEXT_LEN, ni);
+        added
     }
 
     /// Executed by a single coordinating host between the two per-level barriers.
