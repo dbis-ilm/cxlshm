@@ -409,8 +409,9 @@ impl PersistantDataStructs {
 /// Uses /dev/dax0.0 as a CXL shared memory device and create PersistantDataStructs on it.
 /// `expected_hosts` determines on how many other machines this function will wait until
 /// it returns.
-/// `offset` allows setting a fixed offset within the CXL shared memory.
-pub fn cxl_init(expected_hosts: u16, offset: Option<u64>) -> PersistantDataStructs {
+/// To set a fixed offset within the CXL shared memory use environment variable CXL_MAPOFFSET.
+/// `open_test_cxl_dev` uses that. Keep in mind that the offset value but be 2MB aligned.
+pub fn cxl_init(expected_hosts: u16) -> PersistantDataStructs {
     if expected_hosts < 2 {
         panic!("Must use at least 2 hosts");
     }
