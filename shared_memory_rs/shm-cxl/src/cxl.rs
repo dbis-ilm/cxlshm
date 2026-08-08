@@ -9,7 +9,7 @@ use crate::mpi::barrier::{CXLBarrier, set_global_barrier, barrier_wait_all};
 use log::debug;
 use std::mem::transmute;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 // ------------------------------------------------------
 // CXL Shared Memory Data Structures

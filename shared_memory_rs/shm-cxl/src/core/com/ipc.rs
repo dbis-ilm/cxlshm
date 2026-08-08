@@ -11,7 +11,7 @@
 //!   index 5:  3 -> 2
 //!
 
-use crate::core::Cacheline;
+use crate::core::{Cacheline, RBSlice};
 use crate::core::host::{self, PeerID, PeerMachineID};
 use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::cxl::cxl_typed_new_sync;
@@ -334,6 +334,79 @@ impl CXLIpc {
         let start = Instant::now();
         loop {
             if let Some(r) = self.try_pop_any()? {
+                return Ok(r);
+            }
+
+            if let Some(t) = timeout {
+                if start.elapsed() >= t {
+                    return Err(anyhow!("ipc await: timeout"));
+                }
+            }
+            std::hint::spin_loop();
+        }
+    }
+
+    //
+    // Slice variants for messages of arbitrary size
+    //
+
+    pub fn try_send_slice_to(&mut self, target_peer: PeerMachineID, payload: &[u8]) -> Result<()> {
+        if target_peer == host::MACHINE_ID_INVALID {
+            return Err(anyhow!("ipc send: cannot send invalid machine id"));
+        }
+        if target_peer as usize > self.n_hosts {
+            return Err(anyhow!(
+                "ipc send: target_host={} out of range (n_hosts={})",
+                target_peer,
+                self.n_hosts
+            ));
+        }
+        if CXLIpc::is_this_machine(target_peer) {
+            return Err(anyhow!("ipc send: cannot send to self"));
+        }
+
+        let rb = self.peer_to_writer(target_peer);
+        let rbslice = RBSlice::from_slice(payload);
+        match rb.try_push_slice(rbslice) {
+            Ok(()) => Ok(()),
+            Err(RingError::Full) => Err(anyhow!(
+                "ipc send: inbox[{}->{}] full",
+                PeerID::whoami().machine_id,
+                target_peer
+            )),
+            Err(e) => Err(anyhow!("ipc send: {:?}", e)),
+        }
+    }
+
+    pub fn try_pop_any_slice(&mut self) -> Result<Option<(PeerID, RBSlice)>> {
+        trace!("CXLIpc::try_pop_any_slice()");
+        let n = self.n_hosts as usize;
+        for i in 0..n {
+            let peer = (self.rr_cursor + i) % n;
+            if CXLIpc::is_this_machine((peer + 1) as u16) {
+                continue;
+            }
+            let reader = match self.readers[peer].as_mut() {
+                Some(r) => r,
+                None => continue,
+            };
+            match reader.try_pop_slice() {
+                Ok(slice) => {
+                    self.rr_cursor = (peer + 1) % n;
+                    return Ok(Some((PeerID::from_machine_id(peer as u16), slice)));
+                }
+                Err(RingError::Empty) => continue,
+                Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn await_any_slice(&mut self, timeout: Option<Duration>) -> Result<(PeerID, RBSlice)> {
+        trace!("CXLIpc::try_pop_any_slice(timeout={timeout:?})");
+        let start = Instant::now();
+        loop {
+            if let Some(r) = self.try_pop_any_slice()? {
                 return Ok(r);
             }
 

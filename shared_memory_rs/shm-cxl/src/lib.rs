@@ -4,8 +4,6 @@ pub mod cxl;
 pub mod core;
 // Implements MPI primitives
 pub mod mpi;
-// Implements IP-over-CXL
-pub mod ip;
 
 pub mod utils;
 pub mod error;

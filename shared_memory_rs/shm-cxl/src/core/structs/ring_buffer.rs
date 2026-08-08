@@ -22,6 +22,28 @@ pub const DEFAULT_SLOT_SIZE: usize = 1;
 const CXLRB_CAP_IDX: usize = 6;
 const CXLRB_SLOT_SIZE_IDX: usize = 7;
 
+// TODO if i would be better at rust i could find out how i could use [u8] instead of this thing...
+pub struct RBSlice {
+    base_cl: *const u8,
+    slice_len_bytes: usize,
+}
+impl RBSlice {
+    pub fn from_slice(slice: &[u8]) -> Self {
+        Self { base_cl: slice.as_ptr(), slice_len_bytes: slice.len() }
+    }
+    pub fn data_start(&self) -> *const u8 {
+        unsafe { (self.base_cl.add(1)) as *const u8 }
+    }
+    pub fn len(&self) -> usize {
+        self.slice_len_bytes
+    }
+    pub fn as_slice(&self) -> &[u8] {
+        unsafe{
+            std::slice::from_raw_parts(self.base_cl as *const u8, self.slice_len_bytes)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RingError {
     Full,
@@ -32,14 +54,18 @@ pub enum RingError {
 /// Once allocated its stays static.
 #[derive(Debug)]
 pub struct CXLRingBuffer {
+    // Parameter
     slot_size: usize, // How many cachelines a single slot occupies
     capacity: usize,  // How many slots are available
 
-    local_tail_counter: u64,
-    local_head_counter: u64,
+    // Stats
+    msg_counter: u64,
 
     // Shared state
     base_cl: *mut Cacheline,
+
+    local_tail_counter: u64,
+    local_head_counter: u64,
 }
 
 impl CXLRingBuffer {
@@ -61,11 +87,11 @@ impl CXLRingBuffer {
         cl_set_zero_sync(self.tail_cl());
     }
     #[inline]
-    fn idx_head(&self)-> usize {
+    fn idx_head(&self) -> usize {
         (self.local_head_counter as usize) % (self.capacity * self.slot_size)
     }
     #[inline]
-    fn idx_tail(&self)-> usize {
+    fn idx_tail(&self) -> usize {
         (self.local_tail_counter as usize) % (self.capacity * self.slot_size)
     }
 
@@ -106,8 +132,12 @@ impl CXLRingBuffer {
 
     /// Treat `base_cl` as the start of a CXLRingBuffer.
     /// Uses default parameters.
-    pub fn init_with_defaults(base_cl: *mut Cacheline)-> Self{
-        CXLRingBuffer::init(base_cl, Some(DEFAULT_RING_CAPACITY), Some(DEFAULT_SLOT_SIZE))
+    pub fn init_with_defaults(base_cl: *mut Cacheline) -> Self {
+        CXLRingBuffer::init(
+            base_cl,
+            Some(DEFAULT_RING_CAPACITY),
+            Some(DEFAULT_SLOT_SIZE),
+        )
     }
 
     /// Treat `base_cl` as the start of a CXLRingBuffer.
@@ -130,6 +160,7 @@ impl CXLRingBuffer {
             capacity,
             slot_size,
             base_cl,
+            msg_counter: 0,
             local_tail_counter: 0,
             local_head_counter: 0,
         };
@@ -149,6 +180,7 @@ impl CXLRingBuffer {
                 capacity: m.d[CXLRB_CAP_IDX] as usize,
                 slot_size: m.d[CXLRB_SLOT_SIZE_IDX] as usize,
                 base_cl,
+                msg_counter: 0,
                 local_tail_counter: 0,
                 local_head_counter: 0,
             };
@@ -207,6 +239,8 @@ impl CXLRingBuffer {
         self.local_tail_counter = self.local_tail_counter.wrapping_add(1);
         cxl_write_flush!((self.tail_cl(), self.local_tail_counter));
 
+        self.msg_counter = self.msg_counter.wrapping_add(1);
+
         Ok(())
     }
 
@@ -229,6 +263,64 @@ impl CXLRingBuffer {
         cxl_write_flush!((self.head_cl(), self.local_head_counter));
 
         Ok(cl)
+    }
+
+    pub fn try_push_slice(&mut self, entry: RBSlice) -> Result<(), RingError> {
+        trace!(
+            "[{:#}] CXLRingBuffer::try_push()",
+            Cacheline::ptr_to_offset(self.base_cl)
+        );
+        if self.is_full() {
+            return Err(RingError::Full);
+        }
+
+        let tail_idx = self.idx_tail();
+        let slot_cl = unsafe { self.slots().add(tail_idx) };
+        let mut meta = Cacheline::empty();
+        meta.d[0] = 0x1010;
+        meta.d[1] = entry.slice_len_bytes as u64;
+        meta.d[2] = self.msg_counter;
+        cxl_write_cl_flush(slot_cl, &meta);
+
+        unsafe {
+            std::ptr::copy(
+                entry.base_cl as *mut u8,
+                slot_cl.add(1) as *mut u8,
+                entry.slice_len_bytes,
+            )
+        };
+
+        // Update state
+        self.local_tail_counter = self.local_tail_counter.wrapping_add(1);
+        cxl_write_flush!((self.tail_cl(), self.local_tail_counter));
+
+        Ok(())
+    }
+
+    pub fn try_pop_slice(&mut self) -> Result<RBSlice, RingError> {
+        trace!(
+            "[{:#}] CXLRingBuffer::try_pop_slice()",
+            Cacheline::ptr_to_offset(self.base_cl)
+        );
+        if self.is_empty() {
+            return Err(RingError::Empty);
+        }
+
+        let head_idx = self.idx_head();
+        let slot_cl = unsafe { self.slots().add(head_idx) };
+        let cl = cxl_read_cacheline_sync(slot_cl);
+
+        // First CL contains packet information
+        let len = cl.d[1] as usize;
+
+        // Update state
+        self.local_head_counter = self.local_head_counter.wrapping_add(1);
+        cxl_write_flush!((self.head_cl(), self.local_head_counter));
+
+        Ok(RBSlice {
+            base_cl: slot_cl as *const u8,
+            slice_len_bytes: len,
+        })
     }
 }
 
@@ -307,6 +399,41 @@ mod test {
         assert!(res.is_err());
         let err = res.unwrap_err();
         assert_eq!(err, RingError::Empty);
+    }
+
+    #[test]
+    fn base_slice() {
+        let _ = env_logger::try_init();
+
+        let os_alloc = OSAlloc::create();
+
+        set_global_offset(0);
+
+        let mut rb = CXLRingBuffer::new(Arc::new(os_alloc), None, Some(1024));
+
+        let entry_size_bytes = 10;
+        let mut data = os_alloc
+            .allocate(std::alloc::Layout::from_size_align(entry_size_bytes, 64).unwrap())
+            .unwrap();
+        let ptr: *mut u8 = unsafe { data.as_mut().as_mut_ptr().add(8) };
+        for i in 0..entry_size_bytes {
+            debug!("{i}");
+            unsafe { *(ptr.add(i)) = i as u8 };
+        }
+        let entry = RBSlice {
+            base_cl: ptr,
+            slice_len_bytes: entry_size_bytes,
+        };
+        rb.try_push_slice(entry).unwrap();
+
+        let res = rb.try_pop_slice().unwrap();
+        assert!(res.slice_len_bytes == entry_size_bytes);
+        let result = res.data_start();
+        for i in 0..entry_size_bytes {
+            let v = unsafe { *result.add(i) };
+            debug!("{i} -> {v}");
+            assert!(v == i as u8)
+        }
     }
 
     #[test]
