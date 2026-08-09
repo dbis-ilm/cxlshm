@@ -1,14 +1,17 @@
 use clap::Parser;
-use log::error;
+use etherparse::Ipv4Header;
+use log::{debug, error, info};
 use shm_cxl::core::Cacheline;
-use shm_cxl::core::host::set_machine_id;
+use shm_cxl::core::com::ipc::CXLIpc;
+use shm_cxl::core::host::{get_machine_id, set_machine_id};
+use shm_cxl::core::utils::set_global_offset;
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::mem;
 use std::os::unix::io::FromRawFd;
-use etherparse::Ipv4Header;
 use std::sync::Arc;
+use std::time::Duration;
+use std::{mem, thread};
 
 #[derive(Clone, Debug, Parser)]
 pub struct Cli {
@@ -36,6 +39,7 @@ fn tun_alloc(name: &str) -> std::io::Result<File> {
     let path = CString::new("/dev/net/tun").unwrap();
     let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR) };
     if fd < 0 {
+        debug!("libc::open failed");
         return Err(std::io::Error::last_os_error());
     }
 
@@ -46,6 +50,7 @@ fn tun_alloc(name: &str) -> std::io::Result<File> {
 
     let res = unsafe { libc::ioctl(fd, TUNSETIFF, &ifr) };
     if res < 0 {
+        debug!("libc::ioctl failed");
         unsafe { libc::close(fd) };
         return Err(std::io::Error::last_os_error());
     }
@@ -61,22 +66,37 @@ fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
 
-    // Init CXL
-    let (dev, size) = shm_cxl::utils::open_test_cxl_dev();
-    let machine_id = shm_cxl::utils::init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
-    let ipc = Arc::new(shm_cxl::core::com::ipc::CXLIpc::init(dev, args.num_hosts));
-    let ipc_base = ipc.get_base_cl() as u64;
-
     // Alloc TUN
     let tun = Arc::new(tun_alloc("cxl").unwrap());
     let mut tun_reader = tun.clone();
     let mut tun_writer = tun.clone();
 
+    println!("TUN created.");
+
+    // Init CXL
+    let (dev, size) = shm_cxl::utils::open_test_cxl_dev();
+    set_global_offset(dev as u64);
+    shm_cxl::utils::init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
+    let machine_id = get_machine_id();
+
+    let ipc_base: u64 = if machine_id == 1 {
+        CXLIpc::init(dev, args.num_hosts)
+    } else {
+        thread::sleep(Duration::from_secs(1));
+        CXLIpc::from_cl_sync(dev).unwrap()
+    }
+    .get_base_cl() as u64;
+
+    println!("CXL init done.");
+
     //  Host to CXL
     let tx = std::thread::spawn(move || {
         set_machine_id(machine_id);
-        let mut ipc = shm_cxl::core::com::ipc::CXLIpc::from_cl_sync(ipc_base as *mut Cacheline).unwrap();
+        let mut ipc =
+            shm_cxl::core::com::ipc::CXLIpc::from_cl_sync(ipc_base as *mut Cacheline).unwrap();
         let mut buf = [0u8; IFF_BUF];
+
+        info!("Host to CXL ready.");
 
         loop {
             // Get a packet
@@ -86,21 +106,47 @@ fn main() {
             let (header, _) = Ipv4Header::from_slice(&buf).unwrap();
             let dst = header.destination;
 
+            if dst[3] as u16 == machine_id {
+                // We drop messages that require loop back
+                continue;
+            }
+
+            let ip_slice = &buf[..packet_len];
+
+            debug!(
+                "Sending a message to {:?} (len={}) {ip_slice:02X?}",
+                dst, packet_len
+            );
+
             // Relay the packet
-            ipc.try_send_slice_to(dst[3] as u16, &buf[..packet_len]).unwrap();
+            // TODO retry loop
+            ipc.try_send_slice_to(dst[3] as u16, ip_slice).unwrap();
         }
     });
 
     // CXL to Host
     let rx = std::thread::spawn(move || {
         set_machine_id(machine_id);
-        let mut ipc = shm_cxl::core::com::ipc::CXLIpc::from_cl_sync(ipc_base as *mut Cacheline).unwrap();
+        let mut ipc =
+            shm_cxl::core::com::ipc::CXLIpc::from_cl_sync(ipc_base as *mut Cacheline).unwrap();
+
+        info!("CXL to Host ready.");
 
         loop {
             match ipc.await_any_slice(None) {
                 Ok(packet) => {
-                    let payload = packet.1;
-                    tun_writer.write_all(payload.as_slice()).unwrap();
+                    let buf = packet.1.as_slice();
+
+                    debug!(
+                        "Found a message from {:?} (len={}) {buf:02X?}",
+                        packet.0,
+                        packet.1.len()
+                    );
+
+                    let (header, _) = Ipv4Header::from_slice(&buf).unwrap();
+                    let src = header.source;
+
+                    tun_writer.write_all(buf).unwrap();
                 }
                 Err(err) => error!("await_any_slice: {err}"),
             }

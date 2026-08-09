@@ -8,7 +8,10 @@
 //!
 
 use crate::core::utils::CACHELINE_SIZE;
-use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush};
+use crate::core::{
+    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush, range_flush,
+    range_invalidate, store_fence,
+};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
@@ -24,23 +27,24 @@ const CXLRB_SLOT_SIZE_IDX: usize = 7;
 
 // TODO if i would be better at rust i could find out how i could use [u8] instead of this thing...
 pub struct RBSlice {
-    base_cl: *const u8,
-    slice_len_bytes: usize,
+    ptr: *const u8,
+    len: usize,
 }
 impl RBSlice {
     pub fn from_slice(slice: &[u8]) -> Self {
-        Self { base_cl: slice.as_ptr(), slice_len_bytes: slice.len() }
+        Self {
+            ptr: slice.as_ptr(),
+            len: slice.len(),
+        }
     }
-    pub fn data_start(&self) -> *const u8 {
-        unsafe { (self.base_cl.add(1)) as *const u8 }
+    pub fn ptr(&self) -> *const u8 {
+        self.ptr
     }
     pub fn len(&self) -> usize {
-        self.slice_len_bytes
+        self.len
     }
     pub fn as_slice(&self) -> &[u8] {
-        unsafe{
-            std::slice::from_raw_parts(self.base_cl as *const u8, self.slice_len_bytes)
-        }
+        unsafe { std::slice::from_raw_parts(self.ptr as *const u8, self.len) }
     }
 }
 
@@ -278,17 +282,21 @@ impl CXLRingBuffer {
         let slot_cl = unsafe { self.slots().add(tail_idx) };
         let mut meta = Cacheline::empty();
         meta.d[0] = 0x1010;
-        meta.d[1] = entry.slice_len_bytes as u64;
+        meta.d[1] = entry.len as u64;
         meta.d[2] = self.msg_counter;
         cxl_write_cl_flush(slot_cl, &meta);
 
+        let dst_data_ptr = unsafe { slot_cl.add(1) };
         unsafe {
-            std::ptr::copy(
-                entry.base_cl as *mut u8,
-                slot_cl.add(1) as *mut u8,
-                entry.slice_len_bytes,
+            std::ptr::copy_nonoverlapping(
+                entry.ptr as *const u8,
+                dst_data_ptr as *mut u8,
+                entry.len,
             )
         };
+        range_invalidate(dst_data_ptr, entry.len.div_ceil(64));
+
+        store_fence();
 
         // Update state
         self.local_tail_counter = self.local_tail_counter.wrapping_add(1);
@@ -309,6 +317,7 @@ impl CXLRingBuffer {
         let head_idx = self.idx_head();
         let slot_cl = unsafe { self.slots().add(head_idx) };
         let cl = cxl_read_cacheline_sync(slot_cl);
+        let data_cl = unsafe { slot_cl.add(1) };
 
         // First CL contains packet information
         let len = cl.d[1] as usize;
@@ -318,8 +327,8 @@ impl CXLRingBuffer {
         cxl_write_flush!((self.head_cl(), self.local_head_counter));
 
         Ok(RBSlice {
-            base_cl: slot_cl as *const u8,
-            slice_len_bytes: len,
+            ptr: data_cl as *const u8,
+            len,
         })
     }
 }
@@ -421,18 +430,37 @@ mod test {
             unsafe { *(ptr.add(i)) = i as u8 };
         }
         let entry = RBSlice {
-            base_cl: ptr,
-            slice_len_bytes: entry_size_bytes,
+            ptr,
+            len: entry_size_bytes,
         };
         rb.try_push_slice(entry).unwrap();
 
         let res = rb.try_pop_slice().unwrap();
-        assert!(res.slice_len_bytes == entry_size_bytes);
-        let result = res.data_start();
+        assert!(res.len == entry_size_bytes);
+        let result = res.ptr();
         for i in 0..entry_size_bytes {
             let v = unsafe { *result.add(i) };
             debug!("{i} -> {v}");
             assert!(v == i as u8)
+        }
+
+        let icmp_vec = vec![
+            45, 00, 00, 54, 0x3D, 97, 40, 00, 40, 01, 0xE9, 0x0F, 0x0A, 00, 00, 00, 0x0A, 00, 00,
+            03, 08, 00, 53, 0xF8, 27, 0xCD, 00, 04, 33, 0xBE, 77, 0x6A, 00, 00, 00, 00, 03, 0x3B,
+            0x0F, 00, 00, 00, 00, 00, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 0x1A, 0x1B, 0x1C,
+            0x1D, 0x1E, 0x1F, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E,
+            0x2F, 30, 31, 32, 33, 34, 35, 36, 37,
+        ];
+        let icmp_slice = icmp_vec.as_slice();
+
+        for _i in 0..2 {
+            let entry2 = RBSlice::from_slice(icmp_slice);
+            rb.try_push_slice(entry2).unwrap();
+
+            let res = rb.try_pop_slice().unwrap();
+            let icmp_msg_slice = res.as_slice();
+
+            assert!(icmp_msg_slice.eq(icmp_msg_slice));
         }
     }
 

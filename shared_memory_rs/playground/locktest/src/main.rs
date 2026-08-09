@@ -1,5 +1,6 @@
 use llfree::TreesLock;
 use shm_cxl::core::host::get_machine_cnt;
+use shm_cxl::core::host::get_machine_id;
 use shm_cxl::core::mutex::common::CXLMutex;
 use shm_cxl::core::mutex::n_host::{BakeryLock, TournamentPetersonLock};
 use shm_cxl::core::mutex::two_host::PetersonLock;
@@ -168,7 +169,8 @@ fn main() {
     );
 
     let (dev, size) = open_test_cxl_dev();
-    let myid = init_n_host_ids(dev, num_hosts, Some(5000)) - 1;
+    init_n_host_ids(dev, num_hosts, Some(5000));
+    let myid = get_machine_id();
     let nhosts = get_machine_cnt() as usize;
     let persist: PersistantDataStructs;
     //if force_reset {

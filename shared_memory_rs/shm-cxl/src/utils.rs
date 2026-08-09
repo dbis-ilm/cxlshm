@@ -223,7 +223,7 @@ pub fn now_sec() -> u64 {
 }
 
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
-pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Option<u16>) -> u16 {
+pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Option<u16>) {
     //let machine_id_str = mid::get("mySecretKey").unwrap();
     //println!("My machine_id_str: {machine_id_str}");
     //let mut myid = Cacheline::empty();
@@ -356,8 +356,6 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
         get_machine_id(),
         get_machine_cnt()
     );
-
-    return myhostid;
 }
 
 pub fn align_up<T>(ptr: *const T, align: usize) -> *const T {
