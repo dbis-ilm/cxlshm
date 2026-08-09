@@ -162,8 +162,6 @@ fn main() {
                 Ok(packet) => {
                     let buf = packet.1.as_slice();
 
-                    debug!("{} {:02X?}", buf.len(), &buf[..10]);
-
                     tun_writer.write_all(buf).unwrap();
 
                     rx_bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
