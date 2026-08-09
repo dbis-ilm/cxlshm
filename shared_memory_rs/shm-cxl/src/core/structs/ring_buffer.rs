@@ -317,10 +317,12 @@ impl CXLRingBuffer {
         let head_idx = self.idx_head();
         let slot_cl = unsafe { self.slots().add(head_idx) };
         let cl = cxl_read_cacheline_sync(slot_cl);
-        let data_cl = unsafe { slot_cl.add(1) };
-
         // First CL contains packet information
         let len = cl.d[1] as usize;
+
+        let data_cl = unsafe { slot_cl.add(1) };
+
+        range_invalidate(data_cl, len.div_ceil(64));
 
         // Update state
         self.local_head_counter = self.local_head_counter.wrapping_add(1);
