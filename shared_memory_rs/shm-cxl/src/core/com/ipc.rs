@@ -11,7 +11,7 @@
 //!   index 5:  3 -> 2
 //!
 
-use crate::core::{Cacheline, RBSlice};
+use crate::core::{CXLRBParams, Cacheline, RBSlice};
 use crate::core::host::{self, PeerID, PeerMachineID};
 use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::cxl::cxl_typed_new_sync;
@@ -98,7 +98,7 @@ impl CXLIpc {
 
     /// Create a new IPC strucutre to interconnect `n_hosts` using `alloc` for memory allocations.
     /// Once created this structure remains static.
-    pub fn new(n_hosts: usize, alloc: Arc<impl Allocator>) -> Self {
+    pub fn new(n_hosts: usize, rb_opts: Option<CXLRBParams>, alloc: Arc<impl Allocator>) -> Self {
         debug!("CXLIpc::new(n_hosts={n_hosts})");
 
         let mem_layout =
@@ -107,11 +107,11 @@ impl CXLIpc {
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        CXLIpc::init(base_cl, n_hosts)
+        CXLIpc::init(base_cl, n_hosts, rb_opts)
     }
 
     /// Creates all necessary data structure for the given number of `n_hosts` starting at `base_cl`.
-    pub fn init(base_cl: *mut Cacheline, n_hosts: usize) -> Self {
+    pub fn init(base_cl: *mut Cacheline, n_hosts: usize, rb_opts: Option<CXLRBParams>) -> Self {
         assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
         let host_id = PeerID::whoami().machine_id as usize;
 
@@ -134,7 +134,7 @@ impl CXLIpc {
                     dst as PeerMachineID,
                     n_hosts as u16,
                 );
-                let rb = CXLRingBuffer::init_with_defaults(ring_addr);
+                let rb = CXLRingBuffer::init(ring_addr, rb_opts);
                 trace!("src:{src} -> dst:{dst} @ {ring_addr:?}: {rb:?}");
             }
         }
@@ -461,7 +461,7 @@ mod test {
 
         let hosts: usize = 2;
 
-        let ipc = CXLIpc::new(hosts, Arc::new(os_alloc));
+        let ipc = CXLIpc::new(hosts, None, Arc::new(os_alloc));
 
         let base_ptr = ipc.base_cl as u64;
         let mut threads = vec![];
@@ -521,7 +521,7 @@ mod test {
         let hosts: PeerMachineID = 5;
 
         set_machine_id(1);
-        CXLIpc::init(base, hosts as usize);
+        CXLIpc::init(base, hosts as usize, None);
 
         let base_ptr = base as usize;
         let mut threads = vec![];

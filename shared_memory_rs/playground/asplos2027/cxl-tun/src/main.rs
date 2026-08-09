@@ -1,15 +1,16 @@
 use clap::Parser;
 use etherparse::Ipv4Header;
 use log::{debug, error, info};
-use shm_cxl::core::Cacheline;
 use shm_cxl::core::com::ipc::CXLIpc;
 use shm_cxl::core::host::{get_machine_id, set_machine_id};
 use shm_cxl::core::utils::set_global_offset;
+use shm_cxl::core::{CXLRBParams, Cacheline};
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::io::FromRawFd;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use std::{mem, thread};
 
@@ -80,7 +81,11 @@ fn main() {
     let machine_id = get_machine_id();
 
     let ipc_base: u64 = if machine_id == 1 {
-        CXLIpc::init(dev, args.num_hosts)
+        CXLIpc::init(
+            dev,
+            args.num_hosts,
+            Some(CXLRBParams::default().with_slot_size_cl(1024)),
+        )
     } else {
         thread::sleep(Duration::from_secs(1));
         CXLIpc::from_cl_sync(dev).unwrap()
@@ -88,6 +93,15 @@ fn main() {
     .get_base_cl() as u64;
 
     println!("CXL init done.");
+
+    // Observing stats
+    let tx_bytes_obs: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+    let tx_packets_obs: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+    let tx_spins_obs: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+
+    let tx_bytes = tx_bytes_obs.clone();
+    let tx_packets = tx_packets_obs.clone();
+    let tx_spins = tx_spins_obs.clone();
 
     //  Host to CXL
     let tx = std::thread::spawn(move || {
@@ -113,16 +127,27 @@ fn main() {
 
             let ip_slice = &buf[..packet_len];
 
-            debug!(
-                "Sending a message to {:?} (len={}) {ip_slice:02X?}",
-                dst, packet_len
-            );
-
             // Relay the packet
-            // TODO retry loop
-            ipc.try_send_slice_to(dst[3] as u16, ip_slice).unwrap();
+            loop {
+                match ipc.try_send_slice_to(dst[3] as u16, ip_slice) {
+                    Ok(_) => break,
+                    Err(_err) => {
+                        tx_spins.fetch_add(1, Ordering::Relaxed);
+                        // Just retry
+                    }
+                }
+            }
+
+            tx_bytes.fetch_add(packet_len as u64, Ordering::Relaxed);
+            tx_packets.fetch_add(1, Ordering::Relaxed);
         }
     });
+
+    let rx_bytes_obs: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+    let rx_packets_obs: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+
+    let rx_bytes = rx_bytes_obs.clone();
+    let rx_packets = rx_packets_obs.clone();
 
     // CXL to Host
     let rx = std::thread::spawn(move || {
@@ -137,21 +162,49 @@ fn main() {
                 Ok(packet) => {
                     let buf = packet.1.as_slice();
 
-                    debug!(
-                        "Found a message from {:?} (len={}) {buf:02X?}",
-                        packet.0,
-                        packet.1.len()
-                    );
-
-                    let (header, _) = Ipv4Header::from_slice(&buf).unwrap();
-                    let src = header.source;
+                    debug!("{} {:02X?}", buf.len(), &buf[..10]);
 
                     tun_writer.write_all(buf).unwrap();
+
+                    rx_bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                    rx_packets.fetch_add(1, Ordering::Relaxed);
                 }
                 Err(err) => error!("await_any_slice: {err}"),
             }
         }
     });
+
+    let mut last_tx_bytes = 0;
+    let mut last_tx_packets = 0;
+    let mut last_tx_spins = 0;
+    let mut last_rx_bytes = 0;
+    let mut last_rx_packets = 0;
+    loop {
+        thread::sleep(Duration::from_secs(2));
+
+        let tx_bytes = tx_bytes_obs.load(Ordering::Relaxed);
+        let tx_packets = tx_packets_obs.load(Ordering::Relaxed);
+        let tx_spins = tx_spins_obs.load(Ordering::Relaxed);
+
+        let rx_bytes = rx_bytes_obs.load(Ordering::Relaxed);
+        let rx_packets = rx_packets_obs.load(Ordering::Relaxed);
+
+        println!(
+            "TX: {:.2} MB/s ({} pkt/s) spins/s: {} | RX: {:.2} MB/s ({} pkt/s)",
+            (tx_bytes - last_tx_bytes) as f64 / 2.0 / 1_000_000.0,
+            (tx_packets - last_tx_packets) / 2,
+            (rx_bytes - last_rx_bytes) as f64 / 2.0 / 1_000_000.0,
+            (rx_packets - last_rx_packets) / 2,
+            (tx_spins - last_tx_spins) / 2,
+        );
+
+        last_tx_bytes = tx_bytes;
+        last_tx_packets = tx_packets;
+        last_tx_spins = tx_spins;
+
+        last_rx_bytes = rx_bytes;
+        last_rx_packets = rx_packets;
+    }
 
     tx.join().unwrap();
     rx.join().unwrap();

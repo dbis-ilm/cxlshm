@@ -312,7 +312,7 @@ impl PersistantDataStructs {
 
         // IPC state structure
         let cl_ipc = next_cl;
-        let ipc = CXLIpc::init(cl_ipc, header.num_hosts as usize);
+        let ipc = CXLIpc::init(cl_ipc, header.num_hosts as usize, None);
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
         debug!("PersistantDataStructs::init()   IPC: {cl_ipc:p} <-> {next_cl:p}");
 
