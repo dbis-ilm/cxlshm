@@ -281,7 +281,8 @@ impl CXLRingBuffer {
     }
 
     pub fn try_push_slice(&mut self, entry: RBSlice) -> Result<(), RingError> {
-        assert!(entry.len() < self.params.slot_size_cl * 64);
+        // Slice API requires the first Cacheline as a metadata field
+        assert!(64 + entry.len() < self.params.slot_size_cl * 64);
         //trace!(
         //    "[{:#}] CXLRingBuffer::try_push()",
         //    Cacheline::ptr_to_offset(self.base_cl)

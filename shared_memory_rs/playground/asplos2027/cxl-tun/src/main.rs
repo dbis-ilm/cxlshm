@@ -1,5 +1,4 @@
 use clap::Parser;
-use etherparse::Ipv4Header;
 use log::{debug, error, info};
 use shm_cxl::core::com::ipc::CXLIpc;
 use shm_cxl::core::host::{get_machine_id, set_machine_id};
@@ -8,6 +7,7 @@ use shm_cxl::core::{CXLRBParams, Cacheline};
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::io::FromRawFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,7 +26,6 @@ pub struct Cli {
 const IFF_TUN: i16 = 0x0001;
 const IFF_NO_PI: i16 = 0x1000;
 const TUNSETIFF: u64 = 0x400454ca;
-const IFF_MTU: usize = 65535;
 const IFF_BUF: usize = 65535;
 
 #[repr(C)]
@@ -56,8 +55,6 @@ fn tun_alloc(name: &str) -> std::io::Result<File> {
         return Err(std::io::Error::last_os_error());
     }
 
-    // TODO set MTU to
-
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
@@ -68,9 +65,9 @@ fn main() {
     println!("Args: {args:?}");
 
     // Alloc TUN
-    let tun = Arc::new(tun_alloc("cxl").unwrap());
-    let mut tun_reader = tun.clone();
-    let mut tun_writer = tun.clone();
+    let tun = tun_alloc("cxl").unwrap();
+    let mut tun_reader = unsafe { File::from_raw_fd(libc::dup(tun.as_raw_fd())) };
+    let mut tun_writer = unsafe { File::from_raw_fd(libc::dup(tun.as_raw_fd())) };
 
     println!("TUN created.");
 
@@ -117,10 +114,9 @@ fn main() {
             let packet_len = tun_reader.read(&mut buf).unwrap();
 
             // Get the destination IP address
-            let (header, _) = Ipv4Header::from_slice(&buf).unwrap();
-            let dst = header.destination;
+            let target_host_id = buf[19] as u16;
 
-            if dst[3] as u16 == machine_id {
+            if target_host_id == machine_id {
                 // We drop messages that require loop back
                 continue;
             }
@@ -129,7 +125,7 @@ fn main() {
 
             // Relay the packet
             loop {
-                match ipc.try_send_slice_to(dst[3] as u16, ip_slice) {
+                match ipc.try_send_slice_to(target_host_id, ip_slice) {
                     Ok(_) => break,
                     Err(_err) => {
                         tx_spins.fetch_add(1, Ordering::Relaxed);
@@ -191,9 +187,9 @@ fn main() {
             "TX: {:.2} MB/s ({} pkt/s) spins/s: {} | RX: {:.2} MB/s ({} pkt/s)",
             (tx_bytes - last_tx_bytes) as f64 / 2.0 / 1_000_000.0,
             (tx_packets - last_tx_packets) / 2,
+            (tx_spins - last_tx_spins) / 2,
             (rx_bytes - last_rx_bytes) as f64 / 2.0 / 1_000_000.0,
             (rx_packets - last_rx_packets) / 2,
-            (tx_spins - last_tx_spins) / 2,
         );
 
         last_tx_bytes = tx_bytes;
