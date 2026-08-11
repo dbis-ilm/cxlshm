@@ -1,5 +1,16 @@
 pub mod bfs;
+pub mod cohtest;
+pub mod cxl_bfs;
 pub mod frontier;
+pub mod net;
+pub mod net_bfs;
+pub mod net_pagerank;
+pub mod pagerank;
 pub mod pregel;
+pub mod pregel_pagerank;
+pub mod pregel_sssp;
+pub mod pregel_triangle;
 pub mod primitives;
+pub mod sssp;
+pub mod triangle;
 pub mod utils;

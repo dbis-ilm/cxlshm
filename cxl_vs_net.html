@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CXL vs standard network — graph benchmark</title>
+<style>
+  :root{
+    color-scheme: light dark;
+    --surface-1:#fcfcfb; --text-primary:#0b0b0b; --text-secondary:#52514e; --text-muted:#86857f;
+    --grid:#e3e3df; --axis:#c9c9c4; --cxl:#2a78d6; --net:#eb6834;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{ --surface-1:#1a1a19; --text-primary:#fff; --text-secondary:#c3c2b7; --text-muted:#8b8a82;
+      --grid:#33332f; --axis:#454540; --cxl:#3987e5; --net:#d95926; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0 auto;max-width:880px;background:var(--surface-1);color:var(--text-primary);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:32px 26px 60px}
+  h1{font-size:20px;margin:0 0 4px} h2{font-size:15px;margin:30px 0 6px}
+  .sub{color:var(--text-secondary);font-size:13px;margin:0 0 16px}
+  .legend{display:flex;gap:20px;margin:4px 0 20px}
+  .legend span{display:flex;align-items:center;gap:7px;color:var(--text-secondary);font-size:13px}
+  .sw{width:12px;height:12px;border-radius:3px;display:inline-block}
+  .glabel{font-size:12px;color:var(--text-secondary);font-weight:600;margin:12px 0 3px}
+  .row{display:flex;align-items:center;height:23px;margin:2px 0}
+  .rlab{width:130px;flex:0 0 130px;text-align:right;padding-right:10px;color:var(--text-muted);font-size:12px;white-space:nowrap}
+  .track{position:relative;flex:1;height:100%}
+  .bar{position:absolute;top:2px;bottom:2px;left:0;border-radius:0 4px 4px 0;min-width:2px;
+    display:flex;align-items:center;justify-content:flex-end}
+  .bar .val{color:#fff;font-size:11px;font-weight:600;padding-right:6px;white-space:nowrap}
+  .bar.out .val{color:var(--text-primary);position:absolute;left:calc(100% + 6px);padding:0}
+  .gl{position:absolute;top:0;bottom:0;width:1px;background:var(--grid);z-index:0}
+  .axis{position:relative;height:20px;margin-top:6px;border-top:1px solid var(--axis)}
+  .tick{position:absolute;top:0;transform:translateX(-50%);color:var(--text-muted);font-size:11px;padding-top:3px}
+  .note{color:var(--text-muted);font-size:12px;margin-top:10px}
+  .win{color:var(--net);font-weight:600}
+</style>
+</head>
+<body>
+<h1>CXL shared-memory vs standard network (TCP)</h1>
+<p class="sub">Partitioned graph engines, host-1 runtime, log scale. Every run matches the sequential baseline. Bars labeled by engine; color = transport.</p>
+<div class="legend">
+  <span><i class="sw" style="background:var(--cxl)"></i>CXL shared memory</span>
+  <span><i class="sw" style="background:var(--net)"></i>standard network (TCP)</span>
+</div>
+
+<h2>road-usa · 23.9M nodes · 3 hosts</h2>
+<div id="road"></div>
+
+<h2>soc-twitter-2010 · 21.3M nodes · 2 hosts</h2>
+<div id="tw"></div>
+
+<p class="note">Reads: the standard-network BFS beats every CXL BFS engine on road-usa (per-message spin-polling / per-cacheline flush dominate the CXL paths); CXL shared-memory PageRank still wins decisively (bulk cacheline reads, no per-message framing); CXL <em>partitioned</em> BFS wins on the low-diameter Twitter graph.</p>
+
+<script type="module">
+const XMIN=1.5, XMAX=200, L0=Math.log10(XMIN), L1=Math.log10(XMAX);
+const pos=v=>(Math.log10(v)-L0)/(L1-L0)*100;
+const fmt=s=> s>=100? s.toFixed(0)+'s' : s>=10? s.toFixed(1)+'s' : s.toFixed(2)+'s';
+const ticks=[2,5,10,50,100];
+
+function draw(el, groups){
+  let h='<div style="position:relative">';
+  h+='<div style="position:absolute;left:130px;right:0;top:0;bottom:0;pointer-events:none">';
+  for(const t of ticks) h+=`<div class="gl" style="left:${pos(t)}%"></div>`;
+  h+='</div>';
+  for(const g of groups){
+    h+=`<div class="glabel">${g.algo}</div>`;
+    for(const b of g.bars){
+      const c = b.net? 'var(--net)':'var(--cxl)';
+      const w = pos(b.t); const out = w<16;
+      h+=`<div class="row" title="${g.algo} · ${b.name}: ${fmt(b.t)}"><div class="rlab">${b.name}</div>`+
+         `<div class="track"><div class="bar${out?' out':''}" style="width:${w}%;background:${c}">`+
+         `<span class="val">${fmt(b.t)}</span></div></div></div>`;
+    }
+  }
+  h+='</div><div style="display:flex"><div style="width:130px;flex:0 0 130px"></div>'+
+     '<div class="axis" style="flex:1">';
+  for(const t of ticks) h+=`<div class="tick" style="left:${pos(t)}%">${t}s</div>`;
+  h+='</div></div>';
+  el.innerHTML=h;
+}
+
+draw(document.getElementById('road'), [
+  {algo:'BFS', bars:[
+    {name:'CXL shared', t:68.08}, {name:'CXL Pregel', t:9.25},
+    {name:'CXL partitioned', t:9.09}, {name:'Network (TCP)', t:3.99, net:1},
+  ]},
+  {algo:'PageRank', bars:[
+    {name:'CXL shared', t:2.00}, {name:'Network (TCP)', t:17.36, net:1}, {name:'CXL Pregel', t:74.31},
+  ]},
+]);
+
+draw(document.getElementById('tw'), [
+  {algo:'BFS', bars:[
+    {name:'CXL shared', t:61.9}, {name:'Network (TCP)', t:13.9, net:1}, {name:'CXL partitioned', t:1.99},
+  ]},
+  {algo:'PageRank', bars:[
+    {name:'CXL shared', t:108.9}, {name:'Network (TCP)', t:95.3, net:1},
+  ]},
+]);
+</script>
+</body>
+</html>

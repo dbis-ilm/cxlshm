@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CXL vs network — BFS &amp; PageRank, 1–3 hosts</title>
+<style>
+  :root{ color-scheme:light dark;
+    --surface-1:#fcfcfb; --text-primary:#0b0b0b; --text-secondary:#52514e; --text-muted:#86857f;
+    --grid:#e6e6e2; --axis:#c9c9c4;
+    --net:#2a78d6; --shared:#eb6834; --part:#1baf7a; }
+  @media (prefers-color-scheme:dark){ :root{
+    --surface-1:#1a1a19; --text-primary:#fff; --text-secondary:#c3c2b7; --text-muted:#8b8a82;
+    --grid:#2f2f2b; --axis:#454540; --net:#3987e5; --shared:#d95926; --part:#199e70; } }
+  *{box-sizing:border-box}
+  body{margin:0 auto;max-width:940px;background:var(--surface-1);color:var(--text-primary);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:30px 24px 56px}
+  h1{font-size:20px;margin:0 0 4px} .sub{color:var(--text-secondary);font-size:13px;margin:0 0 12px}
+  .legend{display:flex;gap:18px;margin:2px 0 16px;flex-wrap:wrap}
+  .legend span{display:flex;align-items:center;gap:7px;color:var(--text-secondary);font-size:13px}
+  .sw{width:14px;height:3px;border-radius:2px;display:inline-block}
+  .panels{display:grid;grid-template-columns:1fr 1fr;gap:16px 18px}
+  .ptitle{font-size:13.5px;font-weight:600;margin:0} .pnote{font-size:11.5px;color:var(--text-muted);margin:0 0 2px}
+  svg{width:100%;height:auto;display:block} text{font:10.5px -apple-system,sans-serif}
+  table{border-collapse:collapse;margin-top:22px;font-size:12px;width:100%}
+  th,td{text-align:right;padding:3px 8px;border-bottom:1px solid var(--grid)}
+  th:first-child,td:first-child{text-align:left}
+  caption{caption-side:top;text-align:left;color:var(--text-secondary);font-size:12px;margin-bottom:6px}
+  .note{color:var(--text-muted);font-size:12px;margin-top:12px}
+</style>
+</head>
+<body>
+<h1>CXL shared memory vs standard network — BFS &amp; PageRank on 1–3 hosts</h1>
+<p class="sub">Runtime (log scale) vs host count, road-usa &amp; soc-twitter-2010. All runs match the sequential baseline. 1 host = single machine (no transport). Note: the network engine is single-threaded per rank; the CXL shared/partitioned engines are multi-threaded per host.</p>
+<div class="legend">
+  <span><i class="sw" style="background:var(--net)"></i>Network (TCP, message passing)</span>
+  <span><i class="sw" style="background:var(--shared)"></i>CXL shared memory</span>
+  <span><i class="sw" style="background:var(--part)"></i>CXL partitioned (BFS)</span>
+</div>
+<div class="panels" id="panels"></div>
+
+<h2 style="font-size:15px;margin:26px 0 0">Data (seconds)</h2>
+<div id="table"></div>
+<p class="note">Reads: CXL shared-memory <b>PageRank</b> is unbeatable at small scale (road-usa 2 s) but its per-cacheline flush cost makes it <em>anti-scale</em> on Twitter (22→149 s). The <b>network</b> engine is the most consistent multi-host performer for BFS on high-diameter road-usa, and CXL <b>partitioned</b> BFS dominates low-diameter Twitter (~2 s). CXL shared-frontier BFS is never competitive (bakery lock + flush per level).</p>
+
+<script type="module">
+const C={net:'var(--net)',shared:'var(--shared)',part:'var(--part)'};
+const panels=[
+ {title:'road-usa · BFS', note:'23.9M nodes · ~6,200 levels', series:[
+   {k:'net',   v:[1.75,3.31,3.98]},
+   {k:'part',  v:[9.10,7.17,8.90]},
+   {k:'shared',v:[9.10,70.00,69.69]},
+ ]},
+ {title:'road-usa · PageRank', note:'23.9M nodes · 20 iters', series:[
+   {k:'shared',v:[0.753,2.35,1.98]},
+   {k:'net',   v:[29.49,18.18,17.27]},
+ ]},
+ {title:'Twitter · BFS', note:'21.3M nodes · low diameter', series:[
+   {k:'part',  v:[0.318,2.34,2.13]},
+   {k:'net',   v:[10.21,13.82,13.41]},
+   {k:'shared',v:[0.318,66.59,68.64]},
+ ]},
+ {title:'Twitter · PageRank', note:'21.3M nodes · 20 iters', series:[
+   {k:'shared',v:[22.25,90.13,148.91]},
+   {k:'net',   v:[105.67,95.35,110.32]},
+ ]},
+];
+const YMIN=0.25,YMAX=200,l0=Math.log10(YMIN),l1=Math.log10(YMAX);
+const W=430,H=210,ml=42,mr=52,mt=12,mb=26;
+const px=i=>ml+(W-ml-mr)*i/2;
+const py=v=>mt+(H-mt-mb)*(1-(Math.log10(v)-l0)/(l1-l0));
+const fmt=s=> s>=100?s.toFixed(0)+'s':s>=10?s.toFixed(1)+'s':s>=1?s.toFixed(2)+'s':(s*1000).toFixed(0)+'ms';
+const yt=[0.3,1,10,100];
+function panel(p){
+  let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${p.title}">`;
+  for(const t of yt){const y=py(t);
+    s+=`<line x1="${ml}" y1="${y}" x2="${W-mr}" y2="${y}" stroke="var(--grid)"/>`;
+    s+=`<text x="${ml-6}" y="${y+3}" text-anchor="end" fill="var(--text-muted)">${t<1?t:t+'s'}</text>`;}
+  for(let i=0;i<3;i++) s+=`<text x="${px(i)}" y="${H-7}" text-anchor="middle" fill="var(--text-muted)">${i+1} host${i?'s':''}</text>`;
+  for(const ser of p.series){
+    const c=C[ser.k]; let d='';
+    for(let i=0;i<3;i++) d+=(i?'L':'M')+px(i)+' '+py(ser.v[i]);
+    s+=`<path d="${d}" fill="none" stroke="${c}" stroke-width="2"/>`;
+    for(let i=0;i<3;i++){ s+=`<circle cx="${px(i)}" cy="${py(ser.v[i])}" r="3.5" fill="${c}" stroke="var(--surface-1)" stroke-width="1.5"/>`; }
+    // label the endpoint (3 hosts) to the right
+    s+=`<text x="${px(2)+6}" y="${py(ser.v[2])+3}" fill="${c}" style="font-weight:600">${fmt(ser.v[2])}</text>`;
+    // label the 1-host start above-left
+    s+=`<text x="${px(0)}" y="${py(ser.v[0])-6}" text-anchor="middle" fill="var(--text-secondary)">${fmt(ser.v[0])}</text>`;
+  }
+  s+='</svg>';
+  return `<div><div class="ptitle">${p.title}</div><div class="pnote">${p.note}</div>${s}</div>`;
+}
+document.getElementById('panels').innerHTML=panels.map(panel).join('');
+
+// table
+const rows=[
+ ['road-usa','BFS','Network',1.75,3.31,3.98],
+ ['road-usa','BFS','CXL partitioned',9.10,7.17,8.90],
+ ['road-usa','BFS','CXL shared',9.10,70.00,69.69],
+ ['road-usa','PageRank','Network',29.49,18.18,17.27],
+ ['road-usa','PageRank','CXL shared',0.753,2.35,1.98],
+ ['Twitter','BFS','Network',10.21,13.82,13.41],
+ ['Twitter','BFS','CXL partitioned',0.318,2.34,2.13],
+ ['Twitter','BFS','CXL shared',0.318,66.59,68.64],
+ ['Twitter','PageRank','Network',105.67,95.35,110.32],
+ ['Twitter','PageRank','CXL shared',22.25,90.13,148.91],
+];
+const c=v=>v>=1?v.toFixed(2)+'s':(v*1000).toFixed(0)+'ms';
+let h='<table><caption>1 host = single machine (CXL rows use the multi-threaded host-parallel baseline).</caption>'+
+ '<thead><tr><th>Graph</th><th>Algo</th><th>Engine</th><th>1 host</th><th>2 hosts</th><th>3 hosts</th></tr></thead><tbody>';
+for(const r of rows) h+=`<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${c(r[3])}</td><td>${c(r[4])}</td><td>${c(r[5])}</td></tr>`;
+h+='</tbody></table>';
+document.getElementById('table').innerHTML=h;
+</script>
+</body>
+</html>

@@ -321,7 +321,6 @@ impl CXLIpc {
             match reader.try_pop() {
                 Ok(cl) => {
                     self.rr_cursor = (peer + 1) % n;
-                    // `peer` is a 0-based index; machine ids are 1-based.
                     return Ok(Some((PeerID::from_machine_id((peer + 1) as u16), cl)));
                 }
                 Err(RingError::Empty) => continue,

@@ -215,7 +215,6 @@ impl PregelBfs {
             superstep += 1;
         }
 
-        // Publish 
         let lo = me * self.block;
         let hi = ((me + 1) * self.block).min(self.n);
         for v in lo..hi {

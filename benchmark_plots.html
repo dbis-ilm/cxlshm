@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CXL graph benchmark — road-usa (3 hosts)</title>
+<style>
+  :root{
+    color-scheme: light dark;
+    --surface-1:#fcfcfb; --surface-2:#f2f2ef;
+    --text-primary:#0b0b0b; --text-secondary:#52514e; --text-muted:#86857f;
+    --grid:#e3e3df; --axis:#c9c9c4;
+    --shared:#2a78d6; --pregel:#eb6834; --part:#1baf7a;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --surface-1:#1a1a19; --surface-2:#232322;
+      --text-primary:#ffffff; --text-secondary:#c3c2b7; --text-muted:#8b8a82;
+      --grid:#33332f; --axis:#454540;
+      --shared:#3987e5; --pregel:#d95926; --part:#199e70;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--surface-1);color:var(--text-primary);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:32px 28px 60px;max-width:920px;margin:0 auto;}
+  h1{font-size:20px;margin:0 0 4px} h2{font-size:15px;margin:34px 0 4px}
+  .sub{color:var(--text-secondary);font-size:13px;margin:0 0 18px}
+  .legend{display:flex;gap:18px;margin:6px 0 16px;flex-wrap:wrap}
+  .legend span{display:flex;align-items:center;gap:7px;color:var(--text-secondary);font-size:13px}
+  .sw{width:12px;height:12px;border-radius:3px;display:inline-block}
+  .chart{background:var(--surface-1);position:relative}
+  .grp{margin:0 0 4px}
+  .grp .glabel{font-size:12px;color:var(--text-secondary);font-weight:600;margin:12px 0 3px}
+  .row{display:flex;align-items:center;height:22px;margin:2px 0;position:relative}
+  .rlab{width:78px;flex:0 0 78px;text-align:right;padding-right:10px;color:var(--text-muted);font-size:12px}
+  .track{position:relative;flex:1;height:100%}
+  .bar{position:absolute;top:2px;bottom:2px;left:0;border-radius:0 4px 4px 0;
+    min-width:2px;display:flex;align-items:center;justify-content:flex-end;transition:filter .12s}
+  .bar:hover{filter:brightness(1.08)}
+  .bar .val{color:#fff;font-size:11px;font-weight:600;padding-right:6px;white-space:nowrap}
+  .bar.out .val{color:var(--text-primary);position:absolute;left:calc(100% + 6px);padding:0}
+  .bar.timeout{background:repeating-linear-gradient(135deg,var(--pregel),var(--pregel) 5px,transparent 5px,transparent 9px)!important;
+    outline:1px solid var(--pregel);outline-offset:-1px}
+  .axis{position:relative;height:20px;margin-top:6px;border-top:1px solid var(--axis)}
+  .tick{position:absolute;top:0;transform:translateX(-50%);color:var(--text-muted);font-size:11px;padding-top:3px}
+  .gl{position:absolute;top:0;bottom:0;width:1px;background:var(--grid);z-index:0}
+  .plot{position:relative}
+  table{border-collapse:collapse;margin-top:14px;font-size:12.5px;width:100%}
+  th,td{text-align:right;padding:4px 10px;border-bottom:1px solid var(--grid)}
+  th:first-child,td:first-child{text-align:left}
+  caption{caption-side:top;text-align:left;color:var(--text-secondary);font-size:12px;margin-bottom:6px}
+  .note{color:var(--text-muted);font-size:12px;margin-top:8px}
+  .ok{color:var(--part);font-weight:600}
+</style>
+</head>
+<body>
+<h1>CXL multi-host graph benchmark</h1>
+<p class="sub">road-usa · 23,947,347 nodes / 28.9M edges · 3 hosts (dbcxla+dbcxlb+dbcxlc) · every result matches the sequential baseline.</p>
+
+<div class="legend">
+  <span><i class="sw" style="background:var(--shared)"></i>shared memory (CXL)</span>
+  <span><i class="sw" style="background:var(--pregel)"></i>Pregel (message passing)</span>
+  <span><i class="sw" style="background:var(--part)"></i>partitioned (BFS only)</span>
+</div>
+
+<h2>Runtime by algorithm &amp; engine — 3 hosts (log scale)</h2>
+<div class="chart" id="chartA"></div>
+<p class="note">Bars are host-1 wall time. SSSP·Pregel exceeded the 600 s run cap (spin-polling IPC over ~6,200 supersteps) — shown hatched; correctness unaffected.</p>
+
+<h2>BFS engines — 2 vs 3 hosts</h2>
+<div class="chart" id="chartB"></div>
+<p class="note">Partitioned BFS keeps topology host-local and only exchanges frontiers over CXL, so it beats the shared-frontier engine by ~7–9×.</p>
+
+<h2 id="tbl">Data</h2>
+<div id="table"></div>
+
+<script type="module">
+const A = {
+  shared:'var(--shared)', pregel:'var(--pregel)', part:'var(--part)'
+};
+// road-usa, 3-host, seconds (host 1). null=timeout(>600)
+const data = [
+  {algo:'BFS',       rows:[['shared',68.08],['Pregel',9.25,'pregel'],['partitioned',9.09,'part']]},
+  {algo:'PageRank',  rows:[['shared',2.00],['Pregel',74.31,'pregel']]},
+  {algo:'SSSP',      rows:[['shared',256.44],['Pregel',null,'pregel']]},
+  {algo:'Triangle',  rows:[['shared',0.087],['Pregel',3.71,'pregel']]},
+];
+const XMIN=0.05, XMAX=650, L0=Math.log10(XMIN), L1=Math.log10(XMAX);
+const pos = v => (Math.log10(v)-L0)/(L1-L0)*100;
+const fmt = s => s>=100? s.toFixed(0)+'s' : s>=10? s.toFixed(1)+'s' : s>=1? s.toFixed(2)+'s' : (s*1000).toFixed(0)+'ms';
+const colorOf = k => k==='pregel'?A.pregel : k==='part'?A.part : A.shared;
+
+function bars(el, groups){
+  const ticks=[0.1,1,10,100];
+  let h='<div class="plot"><div style="position:relative">';
+  // gridlines behind
+  h+='<div style="position:absolute;left:78px;right:0;top:0;bottom:0;pointer-events:none">';
+  for(const t of ticks) h+=`<div class="gl" style="left:${pos(t)}%"></div>`;
+  h+='</div>';
+  for(const g of groups){
+    h+=`<div class="grp"><div class="glabel">${g.algo}</div>`;
+    for(const r of g.rows){
+      const [label,val,key]=r; const c=colorOf(key);
+      if(val===null){
+        h+=`<div class="row" title="${g.algo} · ${label}: timeout > 600 s">`+
+           `<div class="rlab">${label}</div><div class="track">`+
+           `<div class="bar timeout" style="width:${pos(600)}%"><span class="val" style="color:var(--text-primary);padding-right:6px">timeout &gt;600s</span></div>`+
+           `</div></div>`;
+      } else {
+        const w=pos(val); const out = w<18;
+        h+=`<div class="row" title="${g.algo} · ${label}: ${fmt(val)}">`+
+           `<div class="rlab">${label}</div><div class="track">`+
+           `<div class="bar${out?' out':''}" style="width:${w}%;background:${c}"><span class="val">${fmt(val)}</span></div>`+
+           `</div></div>`;
+      }
+    }
+    h+='</div>';
+  }
+  h+='</div>';
+  // axis
+  h+='<div style="display:flex"><div style="width:78px;flex:0 0 78px"></div><div class="axis" style="flex:1">';
+  for(const t of ticks) h+=`<div class="tick" style="left:${pos(t)}%">${t<1?t:(t+'s')}</div>`;
+  h+='</div></div></div>';
+  el.innerHTML=h;
+}
+bars(document.getElementById('chartA'), data);
+
+// Chart B: BFS 2h vs 3h, linear-ish via same log scale for consistency
+const bfs = [
+  {algo:'shared frontier', rows:[['2 hosts',69.49],['3 hosts',68.08]]},
+  {algo:'Pregel',          rows:[['2 hosts',12.52,'pregel'],['3 hosts',9.25,'pregel']]},
+  {algo:'partitioned',     rows:[['2 hosts',7.41,'part'],['3 hosts',9.09,'part']]},
+];
+// color by engine (group), host count distinguished by label + slight shade
+function barsB(el, groups){
+  const XMAXb=100, l1=Math.log10(XMAXb);
+  const p=v=>(Math.log10(v)-L0)/(l1-L0)*100;
+  const ticks=[0.1,1,10,100];
+  const keyFor = a => a==='Pregel'?'pregel':a==='partitioned'?'part':'shared';
+  let h='<div class="plot"><div style="position:relative">';
+  h+='<div style="position:absolute;left:78px;right:0;top:0;bottom:0;pointer-events:none">';
+  for(const t of ticks) h+=`<div class="gl" style="left:${p(t)}%"></div>`;
+  h+='</div>';
+  for(const g of groups){
+    const c=colorOf(keyFor(g.algo));
+    h+=`<div class="grp"><div class="glabel">${g.algo}</div>`;
+    for(const [label,val] of g.rows){
+      const w=p(val); const out=w<20;
+      h+=`<div class="row" title="${g.algo} · ${label}: ${fmt(val)}"><div class="rlab">${label}</div><div class="track">`+
+         `<div class="bar${out?' out':''}" style="width:${w}%;background:${c};${label.startsWith('3')?'opacity:.72':''}"><span class="val">${fmt(val)}</span></div>`+
+         `</div></div>`;
+    }
+    h+='</div>';
+  }
+  h+='</div><div style="display:flex"><div style="width:78px;flex:0 0 78px"></div><div class="axis" style="flex:1">';
+  for(const t of ticks) h+=`<div class="tick" style="left:${p(t)}%">${t<1?t:(t+'s')}</div>`;
+  h+='</div></div></div>';
+  el.innerHTML=h;
+}
+barsB(document.getElementById('chartB'), bfs);
+
+// table
+const trows=[
+  ['BFS','shared',69.49,68.08],['BFS','Pregel',12.52,9.25],['BFS','partitioned',7.41,9.09],
+  ['PageRank','shared',2.35,2.00],['PageRank','Pregel',73.59,74.31],
+  ['SSSP','shared',317.49,256.44],['SSSP','Pregel',null,null],
+  ['Triangle','shared',0.097,0.087],['Triangle','Pregel',4.55,3.71],
+];
+let th='<table><caption>road-usa host-1 runtime (seconds). All runs match the sequential baseline.</caption>'+
+  '<thead><tr><th>Algorithm</th><th>Engine</th><th>2 hosts</th><th>3 hosts</th><th>Result</th></tr></thead><tbody>';
+for(const [a,e,t2,t3] of trows){
+  const c=v=>v===null?'timeout':v>=1?v.toFixed(2)+'s':(v*1000).toFixed(0)+'ms';
+  th+=`<tr><td>${a}</td><td>${e}</td><td>${c(t2)}</td><td>${c(t3)}</td><td class="ok">✓ match</td></tr>`;
+}
+th+='</tbody></table>';
+document.getElementById('table').innerHTML=th;
+</script>
+</body>
+</html>

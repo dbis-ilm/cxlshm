@@ -6,10 +6,7 @@ use allocator_api2::alloc::Allocator;
 use llfree::TreesLock;
 use log::trace;
 
-use std::{
-    ops::{BitAnd, BitOr},
-    ptr::NonNull,
-};
+use std::ptr::NonNull;
 
 /// A CXL global Block allocator
 /// Bitmap of free blocks.
@@ -22,10 +19,12 @@ pub struct CXLBitMapAlloc {
     pub block_size: usize,
     pub memory_size: usize,
 
-    // Number of cachelines available for this alloc
+    // Number of cachelines used by the bitmap itself
     bit_map_cls: usize,
-    // Index of the cacheline where we stopped for our last alloc
-    last_bit_map_cl_idx: usize,
+    // Number of blocks that actually fit in the free-memory region. Allocations
+    // are only served from bits [0, max_blocks); the tail bits of the last
+    // bitmap cacheline are unused.
+    max_blocks: usize,
 
     // Remote state
     // ------------
@@ -48,36 +47,51 @@ impl CXLBitMapAlloc {
         memory_size: usize,
         hosts: usize,
     ) -> Result<Self, allocator_api2::alloc::AllocError> {
-        // Meta
-        cxl_write_sync!( (addr=>[(0, block_size), (1, memory_size), (2, hosts)]) );
         let mut next_cl = unsafe { addr.add(1) };
         // Locks
         let lock = CXLMutexImpl::init(next_cl, hosts);
-        next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
+        let bit_map_start_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
 
-        let bit_map_start_cl = next_cl;
-        // How many blocks we could alloc
-        let bit_map_entries = memory_size.div_ceil(block_size);
-        // How many cachelines we need to track allocs.
-        // We need require that each cacheline needs to be full so we
-        // drop the last if its non empty.
-        let bit_map_cls = bit_map_entries.div_ceil(64 * 8) - 1;
-        if bit_map_cls == 0 {
+        // Space left for the bitmap + the data it tracks, after the meta
+        // cacheline and the lock state.
+        let overhead_bytes = (bit_map_start_cl as usize) - (addr as usize);
+        if memory_size <= overhead_bytes {
             return Err(allocator_api2::alloc::AllocError);
         }
+        let usable = memory_size - overhead_bytes;
+
+        // The bitmap steals a (tiny, relative to block_size) slice of `usable`;
+        // one bit tracks one block. Size the bitmap for the whole region then
+        // clamp the number of actually-usable blocks to what is left after it.
+        let bit_map_cls = (usable / block_size).div_ceil(512).max(1);
+        let bitmap_bytes = bit_map_cls * 64;
+        if usable <= bitmap_bytes {
+            return Err(allocator_api2::alloc::AllocError);
+        }
+        let max_blocks = (usable - bitmap_bytes) / block_size;
+        if max_blocks == 0 {
+            return Err(allocator_api2::alloc::AllocError);
+        }
+
+        // Meta: persisted so peers attaching via `from_cl` derive the identical
+        // layout instead of recomputing (and possibly disagreeing).
+        cxl_write_sync!( (addr=>[
+            (0, block_size), (1, memory_size), (2, hosts),
+            (3, bit_map_cls), (4, max_blocks)
+        ]) );
+
         // Clear the bitmap
         for i in 0..bit_map_cls {
             cl_set_zero_sync(unsafe { bit_map_start_cl.add(i) });
         }
-        next_cl = unsafe { next_cl.add(bit_map_cls) };
+        next_cl = unsafe { bit_map_start_cl.add(bit_map_cls) };
 
-        // Free Mem
         Ok(CXLBitMapAlloc {
             block_size,
             memory_size,
             bit_map_cls,
+            max_blocks,
             lock,
-            last_bit_map_cl_idx: 0,
             bit_map_start: bit_map_start_cl,
             free_memory_start: next_cl,
         })
@@ -85,186 +99,131 @@ impl CXLBitMapAlloc {
 
     pub fn from_cl(base: *mut Cacheline) -> Self {
         let meta = cxl_read_cacheline_sync(base);
-        let mut next_cl = unsafe { base.add(1) };
         let block_size = meta.d[0] as usize;
         let memory_size = meta.d[1] as usize;
-        let bit_map_cls = memory_size.div_ceil(block_size).div_ceil((64 * 8) - 1);
+        let bit_map_cls = meta.d[3] as usize;
+        let max_blocks = meta.d[4] as usize;
+
+        let next_cl = unsafe { base.add(1) };
         let lock = CXLMutexImpl::from_cl_sync(next_cl).unwrap();
-        next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
-        let free_memory_start = unsafe { next_cl.add(bit_map_cls) };
+        let bit_map_start = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
+        let free_memory_start = unsafe { bit_map_start.add(bit_map_cls) };
         CXLBitMapAlloc {
             block_size,
             memory_size,
             bit_map_cls,
-            last_bit_map_cl_idx: 0,
+            max_blocks,
             lock,
-            bit_map_start: next_cl,
+            bit_map_start,
             free_memory_start,
         }
     }
 
-    fn create_alloc_mask(start_bit_idx: usize, bit_count: usize) -> u64 {
-        match bit_count >= 64 {
-            true => u64::MAX,
-            false => ((1 << bit_count) - 1) << start_bit_idx,
+    /// Scans the bitmap for the first run of `need` consecutive free blocks and
+    /// returns its global start bit index. Runs may span u64 words and
+    /// cachelines. Each bitmap cacheline is read from CXL exactly once.
+    fn find_run(&self, need: usize) -> Option<usize> {
+        let mut run = 0usize;
+        let mut start = 0usize;
+        let mut cur_cl = usize::MAX;
+        let mut cl = Cacheline::empty();
+        for bit in 0..self.max_blocks {
+            let cl_idx = bit / 512;
+            if cl_idx != cur_cl {
+                cl = cxl_read_cacheline_sync(unsafe { self.bit_map_start.add(cl_idx) });
+                cur_cl = cl_idx;
+            }
+            let word = (bit % 512) / 64;
+            let b = bit % 64;
+            let free = (cl.d[word] >> b) & 1 == 0;
+            if free {
+                if run == 0 {
+                    start = bit;
+                }
+                run += 1;
+                if run == need {
+                    return Some(start);
+                }
+            } else {
+                run = 0;
+            }
         }
+        None
     }
 
-    //
-    fn reserve_blocks(
-        &self,
-        cl: *mut Cacheline,
-        cl_v: &mut Cacheline,
-        cl_idx: usize,
-        u64_idx: usize,
-        u64_bit_offset: usize,
-        requested_blocks: usize,
-    ) -> *mut Cacheline {
-        let global_start_bit_idx = (cl_idx * 512) + (u64_idx * 64) + u64_bit_offset;
-        // Create Mask & combine with current cl then store that change
-        let mask = CXLBitMapAlloc::create_alloc_mask(u64_bit_offset, requested_blocks);
-        trace!("reserve_blocks: mask => {mask:#b}");
-        cl_v.d[u64_idx] = cl_v.d[u64_idx].bitor(mask);
-        cxl_write_cl_sync(cl, cl_v);
-
-        let reserved_blocks = mask.count_ones() as usize;
-
-        // handle case where more bits are needed
-        let remainig_blocks = requested_blocks - reserved_blocks;
-        if remainig_blocks > 0 {
-            // We need to alloc on the subsequent cachelines as well
-            unimplemented!()
+    /// Sets (or clears) the `len` bits starting at global bit index `start`.
+    /// Handles spans crossing u64-word and cacheline boundaries, doing one
+    /// read-modify-write per affected cacheline.
+    fn set_span(&self, start: usize, len: usize, value: bool) {
+        let end = start + len;
+        let mut bit = start;
+        while bit < end {
+            let cl_idx = bit / 512;
+            let cl_addr = unsafe { self.bit_map_start.add(cl_idx) };
+            let mut cl = cxl_read_cacheline_sync(cl_addr);
+            let cl_end = end.min((cl_idx + 1) * 512);
+            while bit < cl_end {
+                let word = (bit % 512) / 64;
+                let b = bit % 64;
+                let word_end = cl_end.min((bit / 64 + 1) * 64);
+                let cnt = word_end - bit;
+                let mask = if cnt >= 64 {
+                    u64::MAX
+                } else {
+                    ((1u64 << cnt) - 1) << b
+                };
+                if value {
+                    cl.d[word] |= mask;
+                } else {
+                    cl.d[word] &= !mask;
+                }
+                bit = word_end;
+            }
+            cxl_write_cl_sync(cl_addr, &cl);
         }
-
-        // Calc cachline offset and return addr of allocation
-        let addr_byte_offset = global_start_bit_idx * self.block_size;
-        let res = unsafe { self.free_memory_start.add(addr_byte_offset / 64) };
-
-        trace!(
-            "reserve_blocks: glob_start_bit_idx:{global_start_bit_idx} cl_idx:{cl_idx}[u64_idx:{u64_idx}][bit_offset:{u64_bit_offset}] -> {res:p} {requested_blocks}"
-        );
-
-        res
     }
 
     /// Tries to Allocate at least `bytes` amount of consecutive memory.
     /// Overfits allocation based on the configured block size.
     pub fn try_alloc(&self, bytes: usize) -> Result<*mut [u8], allocator_api2::alloc::AllocError> {
+        let need = bytes.div_ceil(self.block_size).max(1);
+
         self.lock.lock();
-
-        if bytes > 64 * self.block_size {
-            panic!("current version cant alloc more than 64*self.block_size at once");
-        }
-
-        // This is equal to the number of consecutive bits we need for the alloc
-        let requested_blocks = bytes.div_ceil(self.block_size);
-
-        let mut consecutive_bits = 0;
-        let cacheline_idx = self.last_bit_map_cl_idx;
-
         trace!(
-            "try_alloc(bytes:{bytes}) -> bit_map_start:{:p} requested_blocks:{requested_blocks}",
+            "try_alloc(bytes:{bytes}) -> bit_map_start:{:p} need:{need}",
             self.bit_map_start
         );
 
-        // Iterate through cachelines
-        for cl_idx in cacheline_idx..self.bit_map_cls {
-            let cl_addr = unsafe { self.bit_map_start.add(cl_idx) };
-            let mut cl_v = cxl_read_cacheline_sync(cl_addr);
-            trace!("try_alloc cl[{cl_idx}]:{cl_addr:p} -> {cl_v:?}");
-            for u64_idx in 0..8 {
-                let v = cl_v.d[u64_idx];
-                match v {
-                    // All used
-                    0xFFFFFFFFFFFFFFFF => {
-                        trace!("cl[{u64_idx}] == u64::MAX");
-                        consecutive_bits = 0;
-                        continue;
-                    }
-                    // All bits are free
-                    0 => {
-                        trace!("cl[{u64_idx}] == 0");
-                        consecutive_bits = consecutive_bits + 64;
-                        if consecutive_bits >= requested_blocks {
-                            let mem_addr = self.reserve_blocks(
-                                cl_addr,
-                                &mut cl_v,
-                                cl_idx,
-                                u64_idx,
-                                0,
-                                requested_blocks,
-                            );
-                            //self.last_bit_map_cl_idx = cl_idx;
-                            self.lock.unlock();
-                            return Ok(std::ptr::slice_from_raw_parts_mut(
-                                mem_addr as *mut u8,
-                                requested_blocks * self.block_size,
-                            ));
-                        }
-                    }
-                    // Some
-                    _ => {
-                        trace!("cl[{u64_idx}] -> is:{v:#b} could have space");
-                        if (v.count_zeros() as usize) >= requested_blocks {
-                            let mask = CXLBitMapAlloc::create_alloc_mask(0, requested_blocks);
-                            for i in 0..(64 - requested_blocks) {
-                                if v & (mask << i) == 0 {
-                                    let mem_addr = self.reserve_blocks(
-                                        cl_addr,
-                                        &mut cl_v,
-                                        cl_idx,
-                                        u64_idx,
-                                        i,
-                                        requested_blocks,
-                                    );
-                                    //self.last_bit_map_cl_idx = start_idx as usize+requested_blocks;
-                                    self.lock.unlock();
-                                    return Ok(std::ptr::slice_from_raw_parts_mut(
-                                        mem_addr as *mut u8,
-                                        requested_blocks * self.block_size,
-                                    ));
-                                }
-                            }
-                        }
-                        trace!("cl[{u64_idx}] failed to find enough consecutive bits ");
-                        consecutive_bits = 0;
-                        continue;
-                    }
-                }
+        let start = match self.find_run(need) {
+            Some(s) => s,
+            None => {
+                self.lock.unlock();
+                return Err(allocator_api2::alloc::AllocError);
             }
-        }
-
+        };
+        self.set_span(start, need, true);
         self.lock.unlock();
-        Err(allocator_api2::alloc::AllocError)
+
+        let mem_addr = unsafe { (self.free_memory_start as *mut u8).add(start * self.block_size) };
+        trace!("try_alloc -> start_bit:{start} need:{need} addr:{mem_addr:p}");
+        Ok(std::ptr::slice_from_raw_parts_mut(
+            mem_addr,
+            need * self.block_size,
+        ))
     }
 
     pub fn free_blocks(&self, ptr: *mut [u8]) {
-        self.lock.lock();
-
-        let offset = unsafe {
-            (ptr.as_ref().unwrap().as_ptr() as usize) - (self.free_memory_start as usize)
-        };
-        let cl_bitmap_idx = offset / (512 * self.block_size);
-        let bitmap_cl_u64_idx = cl_bitmap_idx % 512 / 64;
-        let bitmap_cl_u64_startbit_idx = offset / self.block_size;
-        let consecutive_bits = ptr.len() / self.block_size;
-
-        let mask = CXLBitMapAlloc::create_alloc_mask(bitmap_cl_u64_startbit_idx, consecutive_bits);
-        let mask_flipped = mask ^ u64::MAX;
+        let base = unsafe { ptr.as_ref().unwrap().as_ptr() as usize };
+        let offset = base - (self.free_memory_start as usize);
+        let start_bit = offset / self.block_size;
+        let len_blocks = ptr.len().div_ceil(self.block_size).max(1);
 
         trace!(
-            "free({ptr:p}) {offset} -> {cl_bitmap_idx}[{bitmap_cl_u64_idx}][{bitmap_cl_u64_startbit_idx}..{}] mask:{mask:#b} block_size:{}",
-            bitmap_cl_u64_startbit_idx + consecutive_bits,
-            self.block_size
+            "free({ptr:p}) offset:{offset} -> start_bit:{start_bit} blocks:{len_blocks}"
         );
 
-        let cl_addr = unsafe { self.bit_map_start.add(cl_bitmap_idx) };
-        let mut cl = cxl_read_cacheline_sync(cl_addr);
-        for i in bitmap_cl_u64_idx..8 {
-            cl.d[i] = cl.d[i].bitand(mask_flipped);
-        }
-        cxl_write_cl_sync(cl_addr, &cl);
-
+        self.lock.lock();
+        self.set_span(start_bit, len_blocks, false);
         self.lock.unlock();
     }
 
@@ -288,7 +247,7 @@ impl CXLBitMapAlloc {
     }
 
     pub fn get_owned_memory_size(&self) -> usize {
-        self.bit_map_cls * 512 * self.block_size
+        self.max_blocks * self.block_size
     }
 }
 
@@ -331,80 +290,84 @@ unsafe impl Allocator for CXLBitMapAlloc {
 
 #[cfg(test)]
 mod tests {
-    use std::{alloc::Layout, collections::HashSet};
-    use crate::core::allocator::CXL_ALLOC_MIN_SIZE;
     use super::*;
-    use log::*;
+    use std::alloc::Layout;
+    use std::collections::HashSet;
 
-    #[test]
-    fn masks() {
-        let mut m = CXLBitMapAlloc::create_alloc_mask(0, 64);
-        assert_eq!(m, u64::MAX);
-
-        m = CXLBitMapAlloc::create_alloc_mask(31, 32);
-        assert_eq!(m, ((1u64 << 32) - 1));
-
-        m = CXLBitMapAlloc::create_alloc_mask(1, 2);
-        assert_eq!(m, 0b0110);
+    fn make(block_size: usize, mem_size: usize) -> (CXLBitMapAlloc, *mut u8, Layout) {
+        crate::core::host::set_machine_id(1);
+        crate::core::host::set_machine_cnt(4);
+        let layout = Layout::from_size_align(mem_size, 64).unwrap();
+        let mem = unsafe { std::alloc::alloc(layout) };
+        let alloc = CXLBitMapAlloc::try_new(mem as *mut Cacheline, block_size, mem_size, 4).unwrap();
+        (alloc, mem, layout)
     }
 
     #[test]
-    fn base() {
-        let _ = env_logger::try_init();
+    fn basic_alloc_free() {
+        let block_size = 64;
+        let (alloc, mem, layout) = make(block_size, block_size * 512 * 4);
 
-        let block_size = CXL_ALLOC_MIN_SIZE;
-        let mem_size = block_size * 512 * 3;
-        let mem = unsafe { std::alloc::alloc(Layout::from_size_align(mem_size, 64).unwrap()) };
-        info!("{mem:?}");
+        let a = alloc.try_alloc(8).unwrap();
+        assert_eq!(a.len(), block_size);
+        let b = alloc.try_alloc(block_size + 1).unwrap();
+        assert_eq!(b.len(), 2 * block_size);
+        assert_ne!(a.addr(), b.addr());
+        assert_eq!(alloc.calc_used_space(), 3 * block_size);
 
-        let alloc =
-            CXLBitMapAlloc::try_new(mem as *mut Cacheline, block_size, mem_size, 4).unwrap();
-        info!("{alloc:?}");
-
-        let first_8_bytes = alloc.try_alloc(8).unwrap();
-        info!("first_8_bytes:{first_8_bytes:?}");
-        let slice_ref: &mut [u8] = unsafe { first_8_bytes.as_mut().unwrap() };
-        assert_eq!(block_size, first_8_bytes.len());
-        for i in slice_ref {
-            *i = 1;
-        }
-
-        let next_32_bytes = alloc.try_alloc(32).unwrap();
-        info!("next_32_bytes:{next_32_bytes:?}");
-        assert_ne!(first_8_bytes, next_32_bytes);
-        let slice_ref: &mut [u8] = unsafe { next_32_bytes.as_mut().unwrap() };
-        assert_eq!(block_size, next_32_bytes.len());
-        for i in slice_ref {
-            *i = 1;
-        }
-        assert_ne!(first_8_bytes, next_32_bytes);
-
-        alloc.free_blocks(next_32_bytes);
-
-        alloc.free_blocks(first_8_bytes);
-
+        alloc.free_blocks(a);
+        alloc.free_blocks(b);
         assert_eq!(alloc.calc_used_space(), 0);
 
-        let first_8_bytes_again = alloc.try_alloc(8).unwrap();
-        info!("{first_8_bytes_again:?}");
-        let slice_ref: &mut [u8] = unsafe { first_8_bytes_again.as_mut().unwrap() };
-        assert_eq!(block_size, first_8_bytes_again.len());
-        for i in slice_ref {
-            *i = 1;
+        let mut seen = HashSet::new();
+        for _ in 0..20 {
+            let r = alloc.try_alloc(1).unwrap();
+            assert!(seen.insert(r.addr()));
         }
-        assert_ne!(alloc.calc_used_space(), 0);
+        unsafe { std::alloc::dealloc(mem, layout) };
+    }
 
-        alloc.free_blocks(first_8_bytes_again);
+    // Regression: allocations larger than 64 blocks (one u64 word) and larger
+    // than 512 blocks (one bitmap cacheline) used to panic / be unimplemented.
+    #[test]
+    fn large_spans_cross_word_and_cacheline() {
+        let block_size = 64;
+        let (alloc, mem, layout) = make(block_size, block_size * 512 * 4);
 
+        // Spans multiple u64 words within a cacheline.
+        let big = alloc.try_alloc(70 * block_size).unwrap();
+        assert_eq!(big.len(), 70 * block_size);
+        // Spans a bitmap-cacheline boundary (> 512 blocks).
+        let huge = alloc.try_alloc(600 * block_size).unwrap();
+        assert_eq!(huge.len(), 600 * block_size);
+
+        // Disjoint ranges.
+        let (a, la) = (big.addr(), 70 * block_size);
+        let (c, lc) = (huge.addr(), 600 * block_size);
+        assert!(a + la <= c || c + lc <= a);
+        assert_eq!(alloc.calc_used_space(), (70 + 600) * block_size);
+
+        // Free the front block, a small alloc must reuse it (first-fit).
+        alloc.free_blocks(big);
+        assert_eq!(alloc.calc_used_space(), 600 * block_size);
+        let small = alloc.try_alloc(1).unwrap();
+        assert_eq!(small.addr(), a);
+
+        alloc.free_blocks(small);
+        alloc.free_blocks(huge);
         assert_eq!(alloc.calc_used_space(), 0);
+        unsafe { std::alloc::dealloc(mem, layout) };
+    }
 
-        info!("---");
-        // Ensure that consecutive alloc get different addresses when no free has been called
-        let mut allocs: HashSet<usize> = HashSet::new();
-        for _ in 0..10 {
-            let res = alloc.try_alloc(1).unwrap();
-            assert!(!allocs.contains(&res.addr()));
-            allocs.insert(res.addr());
-        }
+    // init and attach must derive the identical layout.
+    #[test]
+    fn attach_matches_init() {
+        let block_size = 64;
+        let (alloc, mem, layout) = make(block_size, block_size * 512 * 4);
+        let attached = CXLBitMapAlloc::from_cl(mem as *mut Cacheline);
+        assert_eq!(alloc.bit_map_cls, attached.bit_map_cls);
+        assert_eq!(alloc.max_blocks, attached.max_blocks);
+        assert_eq!(alloc.free_memory_start, attached.free_memory_start);
+        unsafe { std::alloc::dealloc(mem, layout) };
     }
 }

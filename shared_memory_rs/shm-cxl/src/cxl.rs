@@ -325,7 +325,7 @@ impl PersistantDataStructs {
         // Last is the Allocator
         //next_cl = unsafe{next_cl.add(next_cl.align_offset(CXL_ALLOC_MIN_SIZE))};
 
-        let remaining_space = (cxl_shm_size - (next_cl as usize - base_cl as usize)) * 8;
+        let remaining_space = cxl_shm_size - (next_cl as usize - base_cl as usize);
         //println!("ALLOC_MIN_SIZE {CXL_ALLOC_MIN_SIZE}");
         //println!("before remaining_space {remaining_space}");
         //remaining_space -= remaining_space % CXL_ALLOC_MIN_SIZE;

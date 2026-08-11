@@ -73,6 +73,14 @@ impl ShmU64Array {
         flush_sync(self.cl_of(i));
     }
 
+    // Read-modify-write a single slot
+    pub fn set_rmw(&self, i: usize, v: u64) {
+        let cl = self.cl_of(i);
+        invalidate_sync(cl);
+        self.store_local(i, v);
+        flush_sync(cl);
+    }
+
     pub fn atomic(&self, i: usize) -> &AtomicU64 {
         unsafe { AtomicU64::from_ptr(self.base.add(i)) }
     }
@@ -97,6 +105,44 @@ impl ShmU64Array {
 
     pub fn invalidate_range(&self, len: usize) {
         range_invalidate_sync(self.base as *const Cacheline, len.div_ceil(8));
+    }
+
+    #[inline]
+    fn cacheline_span(start: usize, len: usize) -> (usize, usize) {
+        if len == 0 {
+            return (0, 0);
+        }
+        let first = start / 8;
+        let last = (start + len - 1) / 8;
+        (first, last - first + 1)
+    }
+
+    /// Flush only the cachelines covering `[start, start+len)`.
+    pub fn flush_slice(&self, start: usize, len: usize) {
+        let (first, cls) = Self::cacheline_span(start, len);
+        if cls == 0 {
+            return;
+        }
+        range_flush_sync(unsafe { (self.base as *const Cacheline).add(first) }, cls);
+    }
+
+    /// Invalidate only the cachelines covering `[start, start+len)`.
+    pub fn invalidate_slice(&self, start: usize, len: usize) {
+        let (first, cls) = Self::cacheline_span(start, len);
+        if cls == 0 {
+            return;
+        }
+        range_invalidate_sync(unsafe { (self.base as *const Cacheline).add(first) }, cls);
+    }
+
+    #[inline]
+    pub fn load_f64_local(&self, i: usize) -> f64 {
+        f64::from_bits(self.load_local(i))
+    }
+
+    #[inline]
+    pub fn store_f64_local(&self, i: usize, x: f64) {
+        self.store_local(i, x.to_bits());
     }
 }
 
@@ -281,5 +327,48 @@ unsafe fn filter_unvisited_avx2(
             }
             k += 1;
         }
+    }
+}
+
+pub fn gather_sum_f64(vals: *const f64, nbrs: *const u64, len: usize) -> f64 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx2") {
+            return unsafe { gather_sum_f64_avx2(vals, nbrs, len) };
+        }
+    }
+    gather_sum_f64_scalar(vals, nbrs, len)
+}
+
+pub fn gather_sum_f64_scalar(vals: *const f64, nbrs: *const u64, len: usize) -> f64 {
+    let mut s = 0.0f64;
+    for k in 0..len {
+        s += unsafe { *vals.add(*nbrs.add(k) as usize) };
+    }
+    s
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn gather_sum_f64_avx2(vals: *const f64, nbrs: *const u64, len: usize) -> f64 {
+    use std::arch::x86_64::*;
+
+    unsafe {
+        let mut acc = _mm256_setzero_pd();
+        let mut k = 0usize;
+        while k + 4 <= len {
+            let idx = _mm256_loadu_si256(nbrs.add(k) as *const __m256i);
+            let g = _mm256_i64gather_pd::<8>(vals, idx);
+            acc = _mm256_add_pd(acc, g);
+            k += 4;
+        }
+        let mut tmp = [0.0f64; 4];
+        _mm256_storeu_pd(tmp.as_mut_ptr(), acc);
+        let mut s = tmp[0] + tmp[1] + tmp[2] + tmp[3];
+        while k < len {
+            s += *vals.add(*nbrs.add(k) as usize);
+            k += 1;
+        }
+        s
     }
 }

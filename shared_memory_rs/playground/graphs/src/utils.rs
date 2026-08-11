@@ -1,5 +1,7 @@
-use crate::primitives::{UNVISITED, filter_unvisited};
+use crate::primitives::{UNVISITED, filter_unvisited, gather_sum_f64};
 use clap::Parser;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::io;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -26,9 +28,38 @@ pub struct Cli {
     #[arg(long, default_value_t = 0xC0FFEE)]
     pub seed: u64,
 
-    /// Load the graph from a Matrix Market (.mtx) file instead of generating one
     #[arg(long)]
     pub mtx: Option<String>,
+
+    #[arg(long)]
+    pub pregel: bool,
+
+    #[arg(long)]
+    pub partitioned: bool,
+
+    /// Use the standard-network (MPI-style TCP) engine instead of CXL. Only
+    /// applies to --algo bfs and pagerank. Requires --net-peers.
+    #[arg(long)]
+    pub net: bool,
+
+    /// Comma-separated host:port list of all ranks, e.g.
+    /// "dbcxla:9100,dbcxlb:9100,dbcxlc:9100". This rank is inferred from the
+    /// local hostname unless --net-rank is given.
+    #[arg(long)]
+    pub net_peers: Option<String>,
+
+    /// Explicit rank of this process within --net-peers (0-based).
+    #[arg(long)]
+    pub net_rank: Option<usize>,
+
+    #[arg(long, default_value = "bfs")]
+    pub algo: String,
+
+    #[arg(long, default_value_t = 20)]
+    pub iters: usize,
+
+    #[arg(long, default_value_t = 0.85)]
+    pub damping: f64,
 }
 
 pub fn resolve_threads(requested: usize) -> usize {
@@ -228,7 +259,7 @@ pub fn load_mtx(path: &str, threads: usize) -> io::Result<Csr> {
     // Phase 2: scatter both directions into col_idx (disjoint slots via atomic cursors).
     std::thread::scope(|s| {
         for t in 0..nthreads {
-            let col_ptr = &col_ptr;s
+            let col_ptr = &col_ptr;
             s.spawn(move || {
                 for &(a, b) in &per_thread_ref[t] {
                     let pa = cursor_ref[a as usize].fetch_add(1, Ordering::Relaxed) as usize;
@@ -330,4 +361,267 @@ pub fn bfs_host_parallel(csr: &Csr, source: u64, threads: usize) -> Vec<u64> {
     }
 
     dist.into_iter().map(|a| a.into_inner()).collect()
+}
+
+#[inline]
+fn deg_of(csr: &Csr, v: usize) -> usize {
+    (csr.row_ptr[v + 1] - csr.row_ptr[v]) as usize
+}
+
+pub fn pagerank_sequential(csr: &Csr, iters: usize, damping: f64) -> Vec<f64> {
+    let n = csr.row_ptr.len() - 1;
+    let nf = n as f64;
+    let base = (1.0 - damping) / nf;
+    let mut rank = vec![1.0 / nf; n];
+    let mut contrib = vec![0.0f64; n];
+    for _ in 0..iters {
+        for v in 0..n {
+            let d = deg_of(csr, v);
+            contrib[v] = if d > 0 { rank[v] / d as f64 } else { 0.0 };
+        }
+        for v in 0..n {
+            let mut s = 0.0f64;
+            for e in csr.row_ptr[v] as usize..csr.row_ptr[v + 1] as usize {
+                s += contrib[csr.col_idx[e] as usize];
+            }
+            rank[v] = base + damping * s;
+        }
+    }
+    rank
+}
+
+pub fn pagerank_host_parallel(csr: &Csr, iters: usize, damping: f64, threads: usize) -> Vec<f64> {
+    let n = csr.row_ptr.len() - 1;
+    let nf = n as f64;
+    let base = (1.0 - damping) / nf;
+    let nt = threads.max(1);
+
+    let mut rank = vec![1.0 / nf; n];
+    let mut rank2 = vec![0.0f64; n];
+    let mut contrib = vec![0.0f64; n];
+
+    for _ in 0..iters {
+        // phase 1: contrib[v] = rank[v] / deg(v)
+        {
+            let c_addr = contrib.as_mut_ptr() as usize;
+            let r_addr = rank.as_ptr() as usize;
+            let csr_ref = &*csr;
+            std::thread::scope(|s| {
+                for t in 0..nt {
+                    let a = n * t / nt;
+                    let b = n * (t + 1) / nt;
+                    s.spawn(move || {
+                        let c = c_addr as *mut f64;
+                        let r = r_addr as *const f64;
+                        for v in a..b {
+                            let d = deg_of(csr_ref, v);
+                            let rv = unsafe { *r.add(v) };
+                            let val = if d > 0 { rv / d as f64 } else { 0.0 };
+                            unsafe { *c.add(v) = val };
+                        }
+                    });
+                }
+            });
+        }
+        // phase 2: rank2[v] = base + d * sum contrib[neighbors]
+        {
+            let out_addr = rank2.as_mut_ptr() as usize;
+            let c_addr = contrib.as_ptr() as usize;
+            let csr_ref = &*csr;
+            std::thread::scope(|s| {
+                for t in 0..nt {
+                    let a = n * t / nt;
+                    let b = n * (t + 1) / nt;
+                    s.spawn(move || {
+                        let out = out_addr as *mut f64;
+                        let c = c_addr as *const f64;
+                        let col = csr_ref.col_idx.as_ptr();
+                        for v in a..b {
+                            let rs = csr_ref.row_ptr[v] as usize;
+                            let re = csr_ref.row_ptr[v + 1] as usize;
+                            let s = gather_sum_f64(c, unsafe { col.add(rs) }, re - rs);
+                            unsafe { *out.add(v) = base + damping * s };
+                        }
+                    });
+                }
+            });
+        }
+        std::mem::swap(&mut rank, &mut rank2);
+    }
+    rank
+}
+
+#[inline]
+pub fn edge_weight(u: u64, v: u64) -> u64 {
+    let (a, b) = if u < v { (u, v) } else { (v, u) };
+    let mut h = a
+        .wrapping_mul(0x9E3779B97F4A7C15)
+        .wrapping_add(b.wrapping_mul(0xC2B2AE3D27D4EB4F));
+    h ^= h >> 29;
+    h = h.wrapping_mul(0xBF58476D1CE4E5B9);
+    h ^= h >> 32;
+    1 + (h % 16)
+}
+
+pub fn sssp_sequential(csr: &Csr, source: u64) -> Vec<u64> {
+    let n = csr.row_ptr.len() - 1;
+    let mut dist = vec![UNVISITED; n];
+    dist[source as usize] = 0;
+    let mut heap: BinaryHeap<Reverse<(u64, u64)>> = BinaryHeap::new();
+    heap.push(Reverse((0, source)));
+    while let Some(Reverse((d, u))) = heap.pop() {
+        if d > dist[u as usize] {
+            continue;
+        }
+        let rs = csr.row_ptr[u as usize] as usize;
+        let re = csr.row_ptr[u as usize + 1] as usize;
+        for e in rs..re {
+            let v = csr.col_idx[e];
+            let nd = d + edge_weight(u, v);
+            if nd < dist[v as usize] {
+                dist[v as usize] = nd;
+                heap.push(Reverse((nd, v)));
+            }
+        }
+    }
+    dist
+}
+
+pub fn sssp_host_parallel(csr: &Csr, source: u64, threads: usize) -> Vec<u64> {
+    let n = csr.row_ptr.len() - 1;
+    let dist: Vec<AtomicU64> = (0..n).map(|_| AtomicU64::new(UNVISITED)).collect();
+    dist[source as usize].store(0, Ordering::Relaxed);
+
+    let mut cur = vec![source];
+    while !cur.is_empty() {
+        let cursor = AtomicUsize::new(0);
+        let next: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+        let cur_ref = &cur;
+        let dist_ref = &dist;
+        let csr_ref = csr;
+        let next_ref = &next;
+        let cursor_ref = &cursor;
+
+        std::thread::scope(|s| {
+            for _ in 0..threads.max(1) {
+                s.spawn(move || {
+                    let mut local: Vec<u64> = Vec::new();
+                    loop {
+                        let start = cursor_ref.fetch_add(CHUNK, Ordering::Relaxed);
+                        if start >= cur_ref.len() {
+                            break;
+                        }
+                        let end = (start + CHUNK).min(cur_ref.len());
+                        for idx in start..end {
+                            let u = cur_ref[idx];
+                            let du = dist_ref[u as usize].load(Ordering::Relaxed);
+                            let rs = csr_ref.row_ptr[u as usize] as usize;
+                            let re = csr_ref.row_ptr[u as usize + 1] as usize;
+                            for e in rs..re {
+                                let v = csr_ref.col_idx[e];
+                                let cand = du + edge_weight(u, v);
+                                let prev = dist_ref[v as usize].fetch_min(cand, Ordering::Relaxed);
+                                if cand < prev {
+                                    local.push(v);
+                                }
+                            }
+                        }
+                    }
+                    next_ref.lock().unwrap().extend(local);
+                });
+            }
+        });
+
+        let mut nxt = next.into_inner().unwrap();
+        nxt.sort_unstable();
+        nxt.dedup();
+        cur = nxt;
+    }
+
+    dist.into_iter().map(|a| a.into_inner()).collect()
+}
+
+pub fn sorted_adjacency(csr: &Csr) -> Vec<Vec<u64>> {
+    let n = csr.row_ptr.len() - 1;
+    let mut adj = Vec::with_capacity(n);
+    for v in 0..n {
+        let rs = csr.row_ptr[v] as usize;
+        let re = csr.row_ptr[v + 1] as usize;
+        let mut row: Vec<u64> = csr.col_idx[rs..re].to_vec();
+        row.sort_unstable();
+        row.dedup();
+        adj.push(row);
+    }
+    adj
+}
+
+pub fn intersect_count_gt(a: &[u64], b: &[u64], bound: u64) -> u64 {
+    let mut i = 0usize;
+    let mut j = 0usize;
+    let mut c = 0u64;
+    while i < a.len() && j < b.len() {
+        let av = a[i];
+        let bv = b[j];
+        if av == bv {
+            if av > bound {
+                c += 1;
+            }
+            i += 1;
+            j += 1;
+        } else if av < bv {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    c
+}
+
+pub fn triangle_sequential(csr: &Csr) -> u64 {
+    let adj = sorted_adjacency(csr);
+    let n = adj.len();
+    let mut total = 0u64;
+    for u in 0..n {
+        for &v in &adj[u] {
+            if v as usize > u {
+                total += intersect_count_gt(&adj[u], &adj[v as usize], v);
+            }
+        }
+    }
+    total
+}
+
+pub fn triangle_host_parallel(csr: &Csr, threads: usize) -> u64 {
+    let adj = sorted_adjacency(csr);
+    let n = adj.len();
+    let total = AtomicU64::new(0);
+    let cursor = AtomicUsize::new(0);
+    let adj_ref = &adj;
+    let total_ref = &total;
+    let cursor_ref = &cursor;
+
+    std::thread::scope(|s| {
+        for _ in 0..threads.max(1) {
+            s.spawn(move || {
+                let mut local = 0u64;
+                loop {
+                    let start = cursor_ref.fetch_add(CHUNK, Ordering::Relaxed);
+                    if start >= n {
+                        break;
+                    }
+                    let end = (start + CHUNK).min(n);
+                    for u in start..end {
+                        for &v in &adj_ref[u] {
+                            if v as usize > u {
+                                local += intersect_count_gt(&adj_ref[u], &adj_ref[v as usize], v);
+                            }
+                        }
+                    }
+                }
+                total_ref.fetch_add(local, Ordering::Relaxed);
+            });
+        }
+    });
+
+    total.into_inner()
 }

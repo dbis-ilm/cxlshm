@@ -100,7 +100,8 @@ impl SharedFrontier {
         for &nb in candidates {
             if dist.get(nb as usize) == UNVISITED {
                 dist.set(nb as usize, level + 1);
-                next.set(ni as usize, nb);
+                // RMW: hosts append to interleaved slots that may share a cacheline.
+                next.set_rmw(ni as usize, nb);
                 ni += 1;
                 added += 1;
             }
