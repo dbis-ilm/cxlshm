@@ -11,7 +11,7 @@
 //!   index 5:  3 -> 2
 //!
 
-use crate::core::Cacheline;
+use crate::core::{CXLRBParams, Cacheline, RBSlice};
 use crate::core::host::{self, PeerID, PeerMachineID};
 use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::cxl::cxl_typed_new_sync;
@@ -98,7 +98,7 @@ impl CXLIpc {
 
     /// Create a new IPC strucutre to interconnect `n_hosts` using `alloc` for memory allocations.
     /// Once created this structure remains static.
-    pub fn new(n_hosts: usize, alloc: Arc<impl Allocator>) -> Self {
+    pub fn new(n_hosts: usize, rb_opts: Option<CXLRBParams>, alloc: Arc<impl Allocator>) -> Self {
         debug!("CXLIpc::new(n_hosts={n_hosts})");
 
         let mem_layout = Layout::from_size_align(
@@ -109,11 +109,11 @@ impl CXLIpc {
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        CXLIpc::init(base_cl, n_hosts)
+        CXLIpc::init(base_cl, n_hosts, rb_opts)
     }
 
     /// Creates all necessary data structure for the given number of `n_hosts` starting at `base_cl`.
-    pub fn init(base_cl: *mut Cacheline, n_hosts: usize) -> Self {
+    pub fn init(base_cl: *mut Cacheline, n_hosts: usize, rb_opts: Option<CXLRBParams>) -> Self {
         assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
         let host_id = PeerID::whoami().machine_id as usize;
 
@@ -136,7 +136,7 @@ impl CXLIpc {
                     dst as PeerMachineID,
                     n_hosts as u16,
                 );
-                let rb = CXLRingBuffer::init(ring_addr);
+                let rb = CXLRingBuffer::init(ring_addr, rb_opts);
                 trace!("src:{src} -> dst:{dst} @ {ring_addr:?}: {rb:?}");
             }
         }
@@ -347,6 +347,79 @@ impl CXLIpc {
             std::hint::spin_loop();
         }
     }
+
+    //
+    // Slice variants for messages of arbitrary size
+    //
+
+    pub fn try_send_slice_to(&mut self, target_peer: PeerMachineID, payload: &[u8]) -> Result<()> {
+        if target_peer == host::MACHINE_ID_INVALID {
+            return Err(anyhow!("ipc send: cannot send invalid machine id"));
+        }
+        if target_peer as usize > self.n_hosts {
+            return Err(anyhow!(
+                "ipc send: target_host={} out of range (n_hosts={})",
+                target_peer,
+                self.n_hosts
+            ));
+        }
+        if CXLIpc::is_this_machine(target_peer) {
+            return Err(anyhow!("ipc send: cannot send to self"));
+        }
+
+        let rb = self.peer_to_writer(target_peer);
+        let rbslice = RBSlice::from_slice(payload);
+        match rb.try_push_slice(rbslice) {
+            Ok(()) => Ok(()),
+            Err(RingError::Full) => Err(anyhow!(
+                "ipc send: inbox[{}->{}] full",
+                PeerID::whoami().machine_id,
+                target_peer
+            )),
+            Err(e) => Err(anyhow!("ipc send: {:?}", e)),
+        }
+    }
+
+    pub fn try_pop_any_slice(&mut self) -> Result<Option<(PeerID, RBSlice)>> {
+        trace!("CXLIpc::try_pop_any_slice()");
+        let n = self.n_hosts as usize;
+        for i in 0..n {
+            let peer = (self.rr_cursor + i) % n;
+            if CXLIpc::is_this_machine((peer + 1) as u16) {
+                continue;
+            }
+            let reader = match self.readers[peer].as_mut() {
+                Some(r) => r,
+                None => continue,
+            };
+            match reader.try_pop_slice() {
+                Ok(slice) => {
+                    self.rr_cursor = (peer + 1) % n;
+                    return Ok(Some((PeerID::from_machine_id(peer as u16), slice)));
+                }
+                Err(RingError::Empty) => continue,
+                Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn await_any_slice(&mut self, timeout: Option<Duration>) -> Result<(PeerID, RBSlice)> {
+        trace!("CXLIpc::try_pop_any_slice(timeout={timeout:?})");
+        let start = Instant::now();
+        loop {
+            if let Some(r) = self.try_pop_any_slice()? {
+                return Ok(r);
+            }
+
+            if let Some(t) = timeout {
+                if start.elapsed() >= t {
+                    return Err(anyhow!("ipc await: timeout"));
+                }
+            }
+            std::hint::spin_loop();
+        }
+    }
 }
 
 unsafe impl Send for CXLIpc {}
@@ -390,7 +463,7 @@ mod test {
 
         let hosts: usize = 2;
 
-        let ipc = CXLIpc::new(hosts, Arc::new(os_alloc));
+        let ipc = CXLIpc::new(hosts, None, Arc::new(os_alloc));
 
         let base_ptr = ipc.base_cl as u64;
         let mut threads = vec![];
@@ -450,7 +523,7 @@ mod test {
         let hosts: PeerMachineID = 5;
 
         set_machine_id(1);
-        CXLIpc::init(base, hosts as usize);
+        CXLIpc::init(base, hosts as usize, None);
 
         let base_ptr = base as usize;
         let mut threads = vec![];

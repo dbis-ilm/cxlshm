@@ -9,7 +9,7 @@ use crate::mpi::barrier::{CXLBarrier, set_global_barrier, barrier_wait_all};
 use log::debug;
 use std::mem::transmute;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 // ------------------------------------------------------
 // CXL Shared Memory Data Structures
@@ -312,7 +312,7 @@ impl PersistantDataStructs {
 
         // IPC state structure
         let cl_ipc = next_cl;
-        let ipc = CXLIpc::init(cl_ipc, header.num_hosts as usize);
+        let ipc = CXLIpc::init(cl_ipc, header.num_hosts as usize, None);
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
         debug!("PersistantDataStructs::init()   IPC: {cl_ipc:p} <-> {next_cl:p}");
 
@@ -409,8 +409,9 @@ impl PersistantDataStructs {
 /// Uses /dev/dax0.0 as a CXL shared memory device and create PersistantDataStructs on it.
 /// `expected_hosts` determines on how many other machines this function will wait until
 /// it returns.
-/// `offset` allows setting a fixed offset within the CXL shared memory.
-pub fn cxl_init(expected_hosts: u16, offset: Option<u64>) -> PersistantDataStructs {
+/// To set a fixed offset within the CXL shared memory use environment variable CXL_MAPOFFSET.
+/// `open_test_cxl_dev` uses that. Keep in mind that the offset value but be 2MB aligned.
+pub fn cxl_init(expected_hosts: u16) -> PersistantDataStructs {
     if expected_hosts < 2 {
         panic!("Must use at least 2 hosts");
     }

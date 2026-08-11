@@ -1,3 +1,4 @@
+use shm_cxl::core::host::get_machine_id;
 use shm_cxl::cxl::PersistantDataStructs;
 use shm_cxl::core::Cacheline;
 use shm_cxl::mpi::barrier_wait_all;
@@ -25,7 +26,8 @@ fn main() {
     println!("Reset? {force_reset}");
 
     let (dev, size) = open_test_cxl_dev();
-    let myid = init_n_host_ids(dev, num_hosts, Some(5000)) - 1;
+    init_n_host_ids(dev, num_hosts, Some(5000));
+    let myid = get_machine_id();
     if myid > 1 {
         thread::sleep(time::Duration::from_millis(50)); // "force" 0 to be first
     }
