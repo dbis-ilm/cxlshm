@@ -24,6 +24,23 @@ use std::alloc::Layout;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[derive(Debug)]
+pub struct CXLIpcOptions {
+    // Used for all created ringbuffer
+    rb_opts: Option<CXLRBParams>
+}
+impl CXLIpcOptions {
+    pub fn default() -> Self {
+        CXLIpcOptions {
+            rb_opts: Some(CXLRBParams::default())
+        }
+    }
+    pub fn with_ipc_opts(mut self, rb_opts: CXLRBParams) -> Self {
+        self.rb_opts = Some(rb_opts);
+        self
+    }
+}
+
 /// Sentinel meaning "this message has no accociated CXL object".
 pub const IPC_NO_OFFSET: u64 = u64::MAX;
 
@@ -98,7 +115,7 @@ impl CXLIpc {
 
     /// Create a new IPC strucutre to interconnect `n_hosts` using `alloc` for memory allocations.
     /// Once created this structure remains static.
-    pub fn new(n_hosts: usize, rb_opts: Option<CXLRBParams>, alloc: Arc<impl Allocator>) -> Self {
+    pub fn new(n_hosts: usize, ipc_opts: CXLIpcOptions, alloc: Arc<impl Allocator>) -> Self {
         debug!("CXLIpc::new(n_hosts={n_hosts})");
 
         let mem_layout =
@@ -107,11 +124,11 @@ impl CXLIpc {
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        CXLIpc::init(base_cl, n_hosts, rb_opts)
+        CXLIpc::init(base_cl, n_hosts, ipc_opts)
     }
 
     /// Creates all necessary data structure for the given number of `n_hosts` starting at `base_cl`.
-    pub fn init(base_cl: *mut Cacheline, n_hosts: usize, rb_opts: Option<CXLRBParams>) -> Self {
+    pub fn init(base_cl: *mut Cacheline, n_hosts: usize, ipc_opts: CXLIpcOptions) -> Self {
         assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
         let host_id = PeerID::whoami().machine_id as usize;
 
@@ -134,7 +151,7 @@ impl CXLIpc {
                     dst as PeerMachineID,
                     n_hosts as u16,
                 );
-                let rb = CXLRingBuffer::init(ring_addr, rb_opts);
+                let rb = CXLRingBuffer::init(ring_addr, ipc_opts.rb_opts.unwrap_or(CXLRBParams::default()));
                 trace!("src:{src} -> dst:{dst} @ {ring_addr:?}: {rb:?}");
             }
         }
@@ -443,7 +460,7 @@ impl CXLSharedState for CXLIpc {
 #[cfg(test)]
 mod test {
     use crate::core::Cacheline;
-    use crate::core::com::ipc::CXLIpc;
+    use crate::core::com::ipc::{CXLIpc, CXLIpcOptions};
     use crate::core::host::{PeerID, PeerMachineID, set_machine_id};
     use crate::core::{allocator::os::OSAlloc, utils::set_global_offset};
     use crate::utils::open_test_cxl_dev;
@@ -461,7 +478,7 @@ mod test {
 
         let hosts: usize = 2;
 
-        let ipc = CXLIpc::new(hosts, None, Arc::new(os_alloc));
+        let ipc = CXLIpc::new(hosts, CXLIpcOptions::default(), Arc::new(os_alloc));
 
         let base_ptr = ipc.base_cl as u64;
         let mut threads = vec![];
@@ -521,7 +538,7 @@ mod test {
         let hosts: PeerMachineID = 5;
 
         set_machine_id(1);
-        CXLIpc::init(base, hosts as usize, None);
+        CXLIpc::init(base, hosts as usize, CXLIpcOptions::default());
 
         let base_ptr = base as usize;
         let mut threads = vec![];

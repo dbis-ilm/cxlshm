@@ -1,6 +1,6 @@
 use clap::Parser;
 use log::{debug, error, info};
-use shm_cxl::core::com::ipc::CXLIpc;
+use shm_cxl::core::com::ipc::{CXLIpc, CXLIpcOptions};
 use shm_cxl::core::host::{get_machine_id, set_machine_id};
 use shm_cxl::core::utils::set_global_offset;
 use shm_cxl::core::{CXLRBParams, Cacheline};
@@ -81,7 +81,7 @@ fn main() {
         CXLIpc::init(
             dev,
             args.num_hosts,
-            Some(CXLRBParams::default().with_slot_size_cl(1024)),
+            CXLIpcOptions::default().with_ipc_opts(CXLRBParams::default().with_slot_size_cl(1024)),
         )
     } else {
         thread::sleep(Duration::from_secs(1));

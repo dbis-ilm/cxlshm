@@ -1,4 +1,4 @@
-use llfree::TreesLock;
+pub use llfree::TreesLock;
 
 use crate::core::Cacheline;
 
