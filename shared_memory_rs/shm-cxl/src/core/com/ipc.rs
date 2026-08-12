@@ -11,7 +11,7 @@
 //!   index 5:  3 -> 2
 //!
 
-use crate::core::{CXLRBParams, Cacheline, RBSlice, cxl_read_cacheline_sync};
+use crate::core::{CXLRBParams, Cacheline, RBSlice};
 use crate::core::host::{self, PeerID, PeerMachineID};
 use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::cxl::cxl_typed_new_sync;
@@ -24,14 +24,27 @@ use std::alloc::Layout;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[derive(Debug)]
+pub struct CXLIpcOptions {
+    // Used for all created ringbuffer
+    rb_opts: Option<CXLRBParams>
+}
+impl CXLIpcOptions {
+    pub fn default() -> Self {
+        CXLIpcOptions {
+            rb_opts: Some(CXLRBParams::default())
+        }
+    }
+    pub fn with_ipc_opts(mut self, rb_opts: CXLRBParams) -> Self {
+        self.rb_opts = Some(rb_opts);
+        self
+    }
+}
+
 /// Sentinel meaning "this message has no accociated CXL object".
 pub const IPC_NO_OFFSET: u64 = u64::MAX;
 
 const IPC_N_HOSTS_IDX: usize = 7;
-// Cachelines per ring (stride between consecutive rings). Persisted so peers
-// attaching via `from_cl_sync` use the same stride as the creator — the static
-// default is only correct for default ring params.
-const IPC_RING_STRIDE_IDX: usize = 6;
 
 ///
 #[derive(Debug)]
@@ -50,12 +63,6 @@ impl CXLIpc {
     #[inline]
     pub fn get_base_cl(&self) -> *mut Cacheline {
         self.base_cl
-    }
-    /// Cachelines an IPC instance occupies for `n_hosts` with the given ring
-    /// params: 1 header + n*(n-1) directed rings. Use this stride to place
-    /// multiple parallel IPC instances back-to-back in a shared region.
-    pub fn required_cachelines(n_hosts: usize, params: &CXLRBParams) -> usize {
-        1 + n_hosts * (n_hosts - 1) * params.ring_cachelines()
     }
     #[inline]
     fn rb_start(base: *mut Cacheline) -> *mut Cacheline {
@@ -95,9 +102,9 @@ impl CXLIpc {
         src: PeerMachineID,
         dst: PeerMachineID,
         n: PeerMachineID,
-        stride: isize,
     ) -> *mut Cacheline {
         let idx = CXLIpc::ring_index(src, dst, n) as isize;
+        let stride = CXLRingBuffer::required_cxl_shared_state_cachelines_static() as isize;
         let result = unsafe { CXLIpc::rb_start(base).offset(idx * stride) };
         trace!(
             "ring_base_cl(base={base:p}, src={src}, dst={dst}, n={n}) -> {idx} @ {:p}",
@@ -108,22 +115,20 @@ impl CXLIpc {
 
     /// Create a new IPC strucutre to interconnect `n_hosts` using `alloc` for memory allocations.
     /// Once created this structure remains static.
-    pub fn new(n_hosts: usize, rb_opts: Option<CXLRBParams>, alloc: Arc<impl Allocator>) -> Self {
+    pub fn new(n_hosts: usize, ipc_opts: CXLIpcOptions, alloc: Arc<impl Allocator>) -> Self {
         debug!("CXLIpc::new(n_hosts={n_hosts})");
 
-        let mem_layout = Layout::from_size_align(
-            Self::required_cxl_shared_state_cachelines_n(n_hosts) * crate::core::utils::CACHELINE_SIZE,
-            64,
-        )
-        .unwrap();
+        let mem_layout =
+            Layout::from_size_align(Self::required_cxl_shared_state_cachelines_n(n_hosts), 64)
+                .unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        CXLIpc::init(base_cl, n_hosts, rb_opts)
+        CXLIpc::init(base_cl, n_hosts, ipc_opts)
     }
 
     /// Creates all necessary data structure for the given number of `n_hosts` starting at `base_cl`.
-    pub fn init(base_cl: *mut Cacheline, n_hosts: usize, rb_opts: Option<CXLRBParams>) -> Self {
+    pub fn init(base_cl: *mut Cacheline, n_hosts: usize, ipc_opts: CXLIpcOptions) -> Self {
         assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
         let host_id = PeerID::whoami().machine_id as usize;
 
@@ -131,11 +136,6 @@ impl CXLIpc {
 
         cxl_typed_new_sync::<Self>(base_cl);
         cxl_write_sync!((base_cl, IPC_N_HOSTS_IDX, n_hosts as u64));
-
-        // Ring stride must reflect the actual ring params, not the static
-        // default; persist it so peers agree on ring placement.
-        let stride = rb_opts.unwrap_or(CXLRBParams::default()).ring_cachelines() as isize;
-        cxl_write_sync!((base_cl, IPC_RING_STRIDE_IDX, stride as u64));
 
         let mut writers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
         let mut readers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
@@ -150,9 +150,8 @@ impl CXLIpc {
                     src as PeerMachineID,
                     dst as PeerMachineID,
                     n_hosts as u16,
-                    stride,
                 );
-                let rb = CXLRingBuffer::init(ring_addr, rb_opts);
+                let rb = CXLRingBuffer::init(ring_addr, ipc_opts.rb_opts.unwrap_or(CXLRBParams::default()));
                 trace!("src:{src} -> dst:{dst} @ {ring_addr:?}: {rb:?}");
             }
         }
@@ -167,7 +166,6 @@ impl CXLIpc {
                         host_id as u16,
                         peer_id,
                         n_hosts as u16,
-                        stride,
                     ))
                     .unwrap(),
                 );
@@ -178,7 +176,6 @@ impl CXLIpc {
                         peer_id,
                         host_id as u16,
                         n_hosts as u16,
-                        stride,
                     ))
                     .unwrap(),
                 );
@@ -219,7 +216,6 @@ impl CXLIpc {
             return res;
         }
         let mut ipc = res.unwrap();
-        let stride = cxl_read_cacheline_sync(base_cl).d[IPC_RING_STRIDE_IDX] as isize;
 
         for peer_id_m in 1..(ipc.n_hosts as PeerMachineID) + 1 {
             if peer_id_m == host_id.machine_id {
@@ -234,7 +230,6 @@ impl CXLIpc {
                     host_id.machine_id,
                     peer_id,
                     ipc.n_hosts as u16,
-                    stride,
                 ))
                 .unwrap(),
             );
@@ -246,7 +241,6 @@ impl CXLIpc {
                     peer_id,
                     host_id.machine_id,
                     ipc.n_hosts as u16,
-                    stride,
                 ))
                 .unwrap(),
             );
@@ -342,7 +336,7 @@ impl CXLIpc {
             match reader.try_pop() {
                 Ok(cl) => {
                     self.rr_cursor = (peer + 1) % n;
-                    return Ok(Some((PeerID::from_machine_id((peer + 1) as u16), cl)));
+                    return Ok(Some((PeerID::from_machine_id(peer as u16), cl)));
                 }
                 Err(RingError::Empty) => continue,
                 Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),
@@ -466,7 +460,7 @@ impl CXLSharedState for CXLIpc {
 #[cfg(test)]
 mod test {
     use crate::core::Cacheline;
-    use crate::core::com::ipc::CXLIpc;
+    use crate::core::com::ipc::{CXLIpc, CXLIpcOptions};
     use crate::core::host::{PeerID, PeerMachineID, set_machine_id};
     use crate::core::{allocator::os::OSAlloc, utils::set_global_offset};
     use crate::utils::open_test_cxl_dev;
@@ -484,7 +478,7 @@ mod test {
 
         let hosts: usize = 2;
 
-        let ipc = CXLIpc::new(hosts, None, Arc::new(os_alloc));
+        let ipc = CXLIpc::new(hosts, CXLIpcOptions::default(), Arc::new(os_alloc));
 
         let base_ptr = ipc.base_cl as u64;
         let mut threads = vec![];
@@ -544,7 +538,7 @@ mod test {
         let hosts: PeerMachineID = 5;
 
         set_machine_id(1);
-        CXLIpc::init(base, hosts as usize, None);
+        CXLIpc::init(base, hosts as usize, CXLIpcOptions::default());
 
         let base_ptr = base as usize;
         let mut threads = vec![];

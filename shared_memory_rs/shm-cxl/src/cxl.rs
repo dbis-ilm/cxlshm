@@ -1,5 +1,6 @@
 use crate::core::allocator::CXL_ALLOC_MIN_SIZE;
 use crate::core::allocator::bitmap::CXLBitMapAlloc;
+use crate::core::com::ipc::CXLIpcOptions;
 use crate::core::com::{ipc::CXLIpc, pipe::NamedPipes};
 use crate::core::host::{MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID, get_machine_id};
 use crate::core::utils::set_global_offset;
@@ -312,7 +313,7 @@ impl PersistantDataStructs {
 
         // IPC state structure
         let cl_ipc = next_cl;
-        let ipc = CXLIpc::init(cl_ipc, header.num_hosts as usize, None);
+        let ipc = CXLIpc::init(cl_ipc, header.num_hosts as usize, CXLIpcOptions::default());
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
         debug!("PersistantDataStructs::init()   IPC: {cl_ipc:p} <-> {next_cl:p}");
 
@@ -325,7 +326,7 @@ impl PersistantDataStructs {
         // Last is the Allocator
         //next_cl = unsafe{next_cl.add(next_cl.align_offset(CXL_ALLOC_MIN_SIZE))};
 
-        let remaining_space = cxl_shm_size - (next_cl as usize - base_cl as usize);
+        let remaining_space = (cxl_shm_size - (next_cl as usize - base_cl as usize)) * 8;
         //println!("ALLOC_MIN_SIZE {CXL_ALLOC_MIN_SIZE}");
         //println!("before remaining_space {remaining_space}");
         //remaining_space -= remaining_space % CXL_ALLOC_MIN_SIZE;

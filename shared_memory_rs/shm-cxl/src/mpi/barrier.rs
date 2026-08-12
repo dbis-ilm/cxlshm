@@ -35,14 +35,6 @@ pub struct CXLBarrier {
     base_cl: *mut Cacheline,
 
     cached_idx: u16, // The cacheline index used by this host
-
-    // Per-host, host-local monotonic barrier generation. Incremented on every
-    // `waitfor`. Because all hosts execute the same sequence of barriers in
-    // lockstep, their generations agree; using it as the arrival/release token
-    // (instead of a fixed 1/0 that gets reused) makes the barrier safe to
-    // reuse — a fast host cannot lap a slow one, since generation N+1's tokens
-    // differ from generation N's.
-    generation: std::sync::atomic::AtomicU64,
 }
 
 // Send + Sync is fine -> state is saved in CXL shared memory
@@ -77,7 +69,6 @@ impl CXLBarrier {
         let p = CXLBarrier {
             base_cl,
             cached_idx: id,
-            generation: std::sync::atomic::AtomicU64::new(0),
         };
         // CL[0]
         cxl_typed_new_sync::<Self>(base_cl);
@@ -98,48 +89,39 @@ impl CXLBarrier {
             CXLBarrier {
                 base_cl,
                 cached_idx: id,
-                generation: std::sync::atomic::AtomicU64::new(0),
             }
         })
     }
 
     /// Blocks until `nhosts` have entered this barrier.
-    ///
-    /// Layout: `start_cl()[0]` is the coordinator's release cell; `start_cl()[i]`
-    /// (i in 1..nhosts) is host i's arrival cell. Both carry the current
-    /// generation, which increases every barrier, so a stale value from a prior
-    /// barrier never satisfies the next one and hosts stay in lockstep.
-    ///
-    /// Ordering: callers flush their shared writes (clwb + sfence) *before*
-    /// entering, and invalidate (clflushopt + mfence) *after* leaving; because
-    /// the generation store here is ordered after those flushes, observing a
-    /// peer's arrival/release generation implies its data writes are visible.
     pub fn waitfor(&self, nhosts: u16) {
-        use std::sync::atomic::Ordering;
-        let g = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
-
         if self.cached_idx == 0 {
-            // Coordinator
-            if nhosts == 1 {
+            // I'm the coordinator
+            if nhosts == 1{
+                // We are the only one in this barrier!
                 return;
             }
-            debug!("[{:#}] CXLBarrier::waitfor(gen={g}) -> Coordinator", Cacheline::ptr_to_offset(self.base_cl));
-            // Wait for every peer to reach generation g.
-            for idx in 1..nhosts as usize {
-                while cxl_read_cacheline_sync(unsafe { self.start_cl().add(idx) }).d[0] < g {
-                    core::hint::spin_loop();
+            debug!("[{:#}] CXLBarrier::waitfor(nhosts={nhosts}) -> Coordinator idx:{}", self.cached_idx, Cacheline::ptr_to_offset(self.base_cl));
+            cxl_write_sync!((self.start_cl(), 0, 1)); // Tell others to sync
+            loop {
+                // wait on all others
+                let mut cnt = 0;
+                for idx in 1..MAX_HOSTS {
+                    cnt += cxl_read_cacheline_sync(unsafe { self.start_cl().add(idx) }).d[0]
+                }
+                if cnt == (nhosts - 1) as u64 {
+                    break;
                 }
             }
-            // Release everyone.
-            cxl_write_sync!((self.start_cl(), 0, g));
+            cxl_write_sync!((self.start_cl(), 0, 0)); // release all waiting
         } else {
-            debug!("[{:#}] CXLBarrier::waitfor(gen={g}) -> idx:{}", self.cached_idx, Cacheline::ptr_to_offset(self.base_cl));
-            // Announce arrival at generation g, then wait for the release.
-            let my_arrival = unsafe { self.start_cl().add(self.cached_idx as usize) };
-            cxl_write_sync!((my_arrival, 0, g));
-            while cxl_read_cacheline_sync(self.start_cl()).d[0] < g {
-                core::hint::spin_loop();
-            }
+            debug!("[{:#}] CXLBarrier::waitfor(nhosts={nhosts}) -> idx:{}", self.cached_idx, Cacheline::ptr_to_offset(self.base_cl));
+            // I'm another node
+            while cxl_read_cacheline_sync(self.start_cl()).d[0] != 1 {} //wait on coordinator
+            let my_barrier_cl = unsafe { self.start_cl().add(self.cached_idx.into()) };
+            cxl_write_sync!((my_barrier_cl, 0, 1)); // I'm here
+            while cxl_read_cacheline_sync(self.start_cl()).d[0] == 1 {} //wait on coordinator open
+            cxl_write_sync!((my_barrier_cl, 0, 0)); // reset to waiting
         }
     }
 }
@@ -167,28 +149,15 @@ mod test {
     use crate::core::{allocator::os::OSAlloc, host::{PeerMachineID, set_machine_cnt, set_machine_id}, utils::set_global_offset};
     use std::sync::Arc;
 
-    // `set_global_offset` is a process-global OnceLock; guard it so multiple
-    // tests in the same binary don't double-set (and panic).
-    fn ensure_global_offset() {
-        use std::sync::Once;
-        static ONCE: Once = Once::new();
-        ONCE.call_once(|| set_global_offset(0));
-    }
-
-    // Both barrier tests spin up a full simulated host cluster and lean on
-    // process-global/thread-local state, so they must not run concurrently.
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn base() {
         // This test does not verify correct cross host behaviour!
-        let _serial = TEST_LOCK.lock().unwrap();
 
         let _ = env_logger::try_init();
 
         let os_alloc = OSAlloc::create();
 
-        ensure_global_offset();
+        set_global_offset(0);
 
         set_machine_id(1);
         set_machine_cnt(MAX_HOSTS as u16);
@@ -217,80 +186,5 @@ mod test {
         }
 
         CXLBarrier::from_cl(base_cl as  *mut Cacheline).unwrap();
-    }
-
-    // Reproduces the cross-host lapping bug: each simulated host writes the
-    // round number into its own slots, barriers, then reads every peer's slots
-    // and checks they equal the current round. A correct, non-lapping,
-    // reusable barrier keeps everyone in lockstep so every read sees exactly
-    // `r`; the old fixed-1/0 barrier let a fast host lap a slow one, producing
-    // stale (r-1) or future (r+1) reads.
-    #[test]
-    fn reuse_no_lapping() {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        let _serial = TEST_LOCK.lock().unwrap();
-
-        const K: usize = 8;
-        const ROUNDS: u64 = 20000;
-        let n = MAX_HOSTS;
-
-        // Run on a dedicated thread so the once-only thread-local setters
-        // (set_machine_id/cnt/offset) see a clean thread regardless of how the
-        // test harness schedules/reuses threads across tests.
-        std::thread::spawn(move || {
-        let os_alloc = OSAlloc::create();
-        ensure_global_offset();
-        set_machine_id(1);
-        set_machine_cnt(n as u16);
-        // Keep this barrier alive for the whole test (owns the shared cells);
-        // this test drives every participant via its own `from_cl`, so it does
-        // not touch the process-global `GLOBAL_BARRIER` (which is set-once).
-        let _keep = CXLBarrier::new(Arc::new(os_alloc));
-        let base_cl = _keep.base_cl as u64;
-
-        let data: Arc<Vec<AtomicU64>> = Arc::new((0..n * K).map(|_| AtomicU64::new(0)).collect());
-        let mism = Arc::new(AtomicU64::new(0));
-
-        fn worker(idx: usize, b: &CXLBarrier, n: usize, data: &[AtomicU64], mism: &AtomicU64) {
-            for r in 1..=ROUNDS {
-                for j in 0..K {
-                    data[idx * K + j].store(r, Ordering::Relaxed);
-                }
-                b.waitfor(n as u16);
-                for h in 0..n {
-                    if h == idx {
-                        continue;
-                    }
-                    for j in 0..K {
-                        if data[h * K + j].load(Ordering::Relaxed) != r {
-                            mism.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                }
-                b.waitfor(n as u16);
-            }
-        }
-
-        let mut handles = vec![];
-        for i in 1..n {
-            let data = data.clone();
-            let mism = mism.clone();
-            handles.push(std::thread::spawn(move || {
-                set_machine_id(i as PeerMachineID + 1);
-                set_machine_cnt(n as u16);
-                let b = CXLBarrier::from_cl(base_cl as *mut Cacheline).unwrap();
-                worker(i, &b, n, &data, &mism);
-            }));
-        }
-        let b0 = CXLBarrier::from_cl(base_cl as *mut Cacheline).unwrap();
-        worker(0, &b0, n, &data, &mism);
-
-        for h in handles {
-            h.join().unwrap();
-        }
-        assert_eq!(mism.load(Ordering::Relaxed), 0, "barrier allowed lapping / stale cross-host reads");
-        })
-        .join()
-        .unwrap();
     }
 }

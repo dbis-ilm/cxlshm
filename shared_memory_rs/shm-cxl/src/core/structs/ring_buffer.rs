@@ -43,14 +43,6 @@ impl CXLRBParams {
         self
     }
 
-    /// Number of cachelines a ring with these params occupies:
-    /// header + head counter + tail counter + capacity*slot_size slots.
-    /// This is the correct stride between consecutive rings (the static default
-    /// is wrong for non-default slot sizes).
-    pub fn ring_cachelines(&self) -> usize {
-        1 + 1 + 1 + (self.capacity * self.slot_size_cl)
-    }
-
     //
     fn write_to_meta_cl(&self, base_cl: *mut Cacheline) {
         cxl_write_flush!((base_cl => [(CXLRB_CAP_IDX, self.capacity),(CXLRB_SLOT_SIZE_IDX, self.slot_size_cl)]));
@@ -160,28 +152,27 @@ impl CXLRingBuffer {
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        CXLRingBuffer::init(base_cl, Some(params))
+        CXLRingBuffer::init(base_cl, params)
     }
 
     /// Treat `base_cl` as the start of a CXLRingBuffer.
     /// Uses default parameters.
     pub fn init_with_defaults(base_cl: *mut Cacheline) -> Self {
-        CXLRingBuffer::init(base_cl, None)
+        CXLRingBuffer::init(base_cl, CXLRBParams::default())
     }
 
     /// Treat `base_cl` as the start of a CXLRingBuffer.
     /// `capacity` indicates how many slots are available
     /// `slot_size` indicates how many cachelines a single slot occupies
-    pub fn init(base_cl: *mut Cacheline, params_opt: Option<CXLRBParams>) -> Self {
+    pub fn init(base_cl: *mut Cacheline, rb_params: CXLRBParams) -> Self {
         debug!(
-            "[{:#}] CXLRingBuffer::init(base_cl={base_cl:p}, params={params_opt:?})",
+            "[{:#}] CXLRingBuffer::init(base_cl={base_cl:p}, params={rb_params:?})",
             Cacheline::ptr_to_offset(base_cl)
         );
-        let params = params_opt.unwrap_or(CXLRBParams::default());
         cxl_typed_new_sync::<Self>(base_cl);
-        params.write_to_meta_cl(base_cl);
+        rb_params.write_to_meta_cl(base_cl);
         let rb = CXLRingBuffer {
-            params,
+            params: rb_params,
             base_cl,
             msg_counter: 0,
             local_tail_counter: 0,
