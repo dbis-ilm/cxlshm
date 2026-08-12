@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Distributed sort — Ethernet vs IP over CXL</title>
+<style>
+  :root{ color-scheme:light dark;
+    --surface-1:#fcfcfb; --text-primary:#0b0b0b; --text-secondary:#52514e; --text-muted:#86857f;
+    --grid:#e6e6e2; --axis:#c9c9c4; --net:#2a78d6; --hyb:#eb6834; --ref:#86857f; }
+  @media (prefers-color-scheme:dark){ :root{
+    --surface-1:#1a1a19; --text-primary:#fff; --text-secondary:#c3c2b7; --text-muted:#8b8a82;
+    --grid:#2f2f2b; --axis:#454540; --net:#3987e5; --hyb:#d95926; --ref:#8b8a82; } }
+  *{box-sizing:border-box}
+  body{margin:0 auto;max-width:760px;background:var(--surface-1);color:var(--text-primary);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:32px 26px 50px}
+  h1{font-size:20px;margin:0 0 4px} .sub{color:var(--text-secondary);font-size:13px;margin:0 0 16px}
+  .legend{display:flex;gap:20px;margin:2px 0 14px;flex-wrap:wrap}
+  .legend span{display:flex;align-items:center;gap:7px;color:var(--text-secondary);font-size:13px}
+  .sw{width:16px;height:3px;border-radius:2px;display:inline-block}
+  .sw.dash{background:none;border-top:2px dashed var(--ref);height:0}
+  svg{width:100%;height:auto;display:block} text{font:12px -apple-system,sans-serif}
+  .note{color:var(--text-muted);font-size:12.5px;margin-top:14px}
+</style>
+</head>
+<body>
+<h1>Distributed sort — fixed 150M-key dataset: Ethernet vs IP over CXL</h1>
+<p class="sub">Strong scaling: the same 150M keys are partitioned across 1/2/3 hosts (150M → 75M → 50M per rank). Same sample-sort code; only the transport changes. The heavy phase is an all-to-all shuffle + gather that moves ~the whole dataset — bandwidth-bound, unlike BFS/PageRank.</p>
+<div class="legend">
+  <span><i class="sw" style="background:var(--net)"></i>Ethernet (standard network)</span>
+  <span><i class="sw" style="background:var(--hyb)"></i>IP over CXL (Hybrid)</span>
+  <span><i class="sw dash"></i>single node (no shuffle)</span>
+</div>
+<svg id="chart" viewBox="0 0 640 360" role="img" aria-label="sort runtime vs hosts"></svg>
+<p class="note">Over Ethernet, splitting the fixed sort across nodes is <b>always slower than one node</b> (20.5 / 18.5 s vs 12.5 s) — the shuffle + gather saturate the NIC, so communication swamps the parallelism. Over IP-over-CXL the same communication is cheap enough that distribution eventually <b>pays off</b> (12.5 → 13.0 → 8.8 s, ~1.4× at 3 hosts). Head-to-head: Hybrid is 1.6× faster at 2 hosts, 2.1× at 3.</p>
+
+<script type="module">
+const net=[12.53,20.51,18.48], hyb=[12.53,13.05,8.77], ref=12.53;
+const W=640,H=360,ml=54,mr=80,mt=20,mb=40;
+const YMAX=22;
+const px=i=>ml+(W-ml-mr)*(i/2);
+const py=v=>mt+(H-mt-mb)*(1-v/YMAX);
+const svg=document.getElementById('chart');
+let s='';
+// y grid + labels
+for(let t=0;t<=20;t+=4){const y=py(t);
+  s+=`<line x1="${ml}" y1="${y}" x2="${W-mr}" y2="${y}" stroke="var(--grid)"/>`;
+  s+=`<text x="${ml-8}" y="${y+4}" text-anchor="end" fill="var(--text-muted)">${t}s</text>`;}
+// x labels
+for(let i=0;i<3;i++) s+=`<text x="${px(i)}" y="${H-14}" text-anchor="middle" fill="var(--text-secondary)">${i+1} host${i?'s':''}</text>`;
+// reference line (single node)
+s+=`<line x1="${ml}" y1="${py(ref)}" x2="${W-mr}" y2="${py(ref)}" stroke="var(--ref)" stroke-width="2" stroke-dasharray="6 5"/>`;
+s+=`<text x="${W-mr+6}" y="${py(ref)-6}" fill="var(--ref)">1 node ${ref}s</text>`;
+function line(v,c,name){
+  let d='';
+  for(let i=0;i<3;i++) d+=(i?'L':'M')+px(i)+' '+py(v[i]);
+  let g=`<path d="${d}" fill="none" stroke="${c}" stroke-width="2.5"/>`;
+  for(let i=0;i<3;i++){ g+=`<circle cx="${px(i)}" cy="${py(v[i])}" r="4.5" fill="${c}" stroke="var(--surface-1)" stroke-width="1.5"/>`;
+    if(i>0){ const dy = c.includes('net')? -10 : 18;
+      g+=`<text x="${px(i)}" y="${py(v[i])+dy}" text-anchor="middle" fill="${c}" style="font-weight:600">${v[i].toFixed(1)}s</text>`; } }
+  g+=`<text x="${px(2)+6}" y="${py(v[2])+4}" fill="${c}" style="font-weight:600">${name}</text>`;
+  return g;
+}
+s+=line(net,'var(--net)','Ethernet');
+s+=line(hyb,'var(--hyb)','CXL');
+// shared 1-host start label
+s+=`<text x="${px(0)}" y="${py(ref)+20}" text-anchor="middle" fill="var(--text-secondary)">${ref}s</text>`;
+svg.innerHTML=s;
+</script>
+</body>
+</html>

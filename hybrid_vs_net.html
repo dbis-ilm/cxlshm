@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IP over Ethernet vs IP over CXL (Hybrid)</title>
+<style>
+  :root{ color-scheme:light dark;
+    --surface-1:#fcfcfb; --text-primary:#0b0b0b; --text-secondary:#52514e; --text-muted:#86857f;
+    --grid:#e6e6e2; --axis:#c9c9c4; --net:#2a78d6; --hyb:#eb6834; }
+  @media (prefers-color-scheme:dark){ :root{
+    --surface-1:#1a1a19; --text-primary:#fff; --text-secondary:#c3c2b7; --text-muted:#8b8a82;
+    --grid:#2f2f2b; --axis:#454540; --net:#3987e5; --hyb:#d95926; } }
+  *{box-sizing:border-box}
+  body{margin:0 auto;max-width:900px;background:var(--surface-1);color:var(--text-primary);
+    font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:30px 24px 50px}
+  h1{font-size:20px;margin:0 0 4px} .sub{color:var(--text-secondary);font-size:13px;margin:0 0 14px}
+  .legend{display:flex;gap:20px;margin:2px 0 18px}
+  .legend span{display:flex;align-items:center;gap:7px;color:var(--text-secondary);font-size:13px}
+  .sw{width:14px;height:3px;border-radius:2px;display:inline-block}
+  .panels{display:grid;grid-template-columns:1fr 1fr;gap:16px 20px}
+  .ptitle{font-size:13.5px;font-weight:600;margin:0} .pnote{font-size:11.5px;color:var(--text-muted);margin:0 0 2px}
+  svg{width:100%;height:auto;display:block} text{font:11px -apple-system,sans-serif}
+  .note{color:var(--text-muted);font-size:12px;margin-top:14px}
+</style>
+</head>
+<body>
+<h1>Same message-passing engine, two transports: IP over Ethernet vs IP over CXL</h1>
+<p class="sub">Identical partitioned BFS/PageRank; only the wire changes. "Hybrid" = TCP/IP tunneled over the CXL fabric (cxl-tun, ~19 Gbit/s) vs the host's Ethernet. Runtime, log scale, 1–3 hosts. All runs match the sequential baseline. 1 host = single process (no transport → the lines coincide).</p>
+<div class="legend">
+  <span><i class="sw" style="background:var(--net)"></i>Network — IP over Ethernet</span>
+  <span><i class="sw" style="background:var(--hyb)"></i>Hybrid — IP over CXL</span>
+</div>
+<div class="panels" id="panels"></div>
+<p class="note">The Hybrid transport wins every multi-host case — e.g. road-usa BFS 2.4 s vs 4.0 s (3h), Twitter BFS 8.2 s vs 13.4 s, Twitter PageRank 87 s vs 110 s — because the CXL fabric has far more bandwidth / lower latency than the Ethernet NIC. It also <em>scales better</em>: road-usa PageRank drops 29→16→13 s over CXL but only 29→18→17 s over Ethernet.</p>
+
+<script type="module">
+const panels=[
+ {title:'road-usa · BFS', note:'23.9M nodes', net:[1.75,3.31,3.98], hyb:[1.729,2.313,2.428]},
+ {title:'road-usa · PageRank', note:'20 iters', net:[29.49,18.18,17.27], hyb:[29.12,16.36,12.69]},
+ {title:'Twitter · BFS', note:'21.3M nodes', net:[10.21,13.82,13.41], hyb:[10.69,8.19,8.21]},
+ {title:'Twitter · PageRank', note:'20 iters', net:[105.67,95.35,110.32], hyb:[105.0,78.21,86.87]},
+];
+const YMIN=1,YMAX=200,l0=Math.log10(YMIN),l1=Math.log10(YMAX);
+const W=420,H=190,ml=40,mr=52,mt=12,mb=26;
+const px=i=>ml+(W-ml-mr)*(i/2);              // i in {0,1,2}
+const py=v=>mt+(H-mt-mb)*(1-(Math.log10(v)-l0)/(l1-l0));
+const fmt=s=> s>=100?s.toFixed(0)+'s':s>=10?s.toFixed(1)+'s':s.toFixed(2)+'s';
+const yt=[1,10,100];
+function panel(p){
+  let s=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${p.title}">`;
+  for(const t of yt){const y=py(t);
+    s+=`<line x1="${ml}" y1="${y}" x2="${W-mr}" y2="${y}" stroke="var(--grid)"/>`;
+    s+=`<text x="${ml-6}" y="${y+3}" text-anchor="end" fill="var(--text-muted)">${t}s</text>`;}
+  for(let i=0;i<3;i++) s+=`<text x="${px(i)}" y="${H-7}" text-anchor="middle" fill="var(--text-muted)">${i+1}h</text>`;
+  const line=(v,c)=>{
+    let d='';
+    for(let i=0;i<3;i++) d+=(i?'L':'M')+px(i)+' '+py(v[i]);
+    let g=`<path d="${d}" fill="none" stroke="${c}" stroke-width="2"/>`;
+    for(let i=0;i<3;i++) g+=`<circle cx="${px(i)}" cy="${py(v[i])}" r="3.5" fill="${c}" stroke="var(--surface-1)" stroke-width="1.5"/>`;
+    g+=`<text x="${px(2)+7}" y="${py(v[2])+3}" fill="${c}" style="font-weight:600">${fmt(v[2])}</text>`;
+    return g;
+  };
+  s+=line(p.net,'var(--net)');
+  s+=line(p.hyb,'var(--hyb)');
+  s+=`<text x="${px(0)}" y="${py(Math.max(p.net[0],p.hyb[0]))-8}" text-anchor="middle" fill="var(--text-secondary)">${fmt(p.net[0])}</text>`;
+  s+='</svg>';
+  return `<div><div class="ptitle">${p.title}</div><div class="pnote">${p.note}</div>${s}</div>`;
+}
+document.getElementById('panels').innerHTML=panels.map(panel).join('');
+</script>
+</body>
+</html>

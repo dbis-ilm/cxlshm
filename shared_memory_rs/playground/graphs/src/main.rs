@@ -5,6 +5,9 @@ use graphs::cxl_bfs::CxlBfs;
 use graphs::net::{NetComm, infer_rank, parse_peers};
 use graphs::net_bfs::net_bfs;
 use graphs::net_pagerank::net_pagerank;
+use graphs::net_bitonic::net_bitonic;
+use graphs::net_sort::net_sort;
+use graphs::utils::{gen_keys_range, sort_host_parallel, sort_sequential};
 use graphs::pagerank::SharedPageRank;
 use graphs::pregel::PregelBfs;
 use graphs::pregel_pagerank::PregelPageRank;
@@ -73,11 +76,90 @@ fn validate_scalar(label: &str, got: u64, expected: u64) {
     }
 }
 
+fn validate_sorted(label: &str, got: &[u64], expected: &[u64]) {
+    let mut mismatches = 0usize;
+    if got.len() != expected.len() {
+        println!("[{label}] length got {} expected {}", got.len(), expected.len());
+        mismatches += 1;
+    }
+    let n = got.len().min(expected.len());
+    for i in 0..n {
+        if got[i] != expected[i] {
+            mismatches += 1;
+        }
+    }
+    let sorted = got.windows(2).all(|w| w[0] <= w[1]);
+    if mismatches == 0 && sorted {
+        println!("<<- {label}: matches sequential baseline ({} keys sorted) ->>", got.len());
+    } else {
+        println!("<<- {label} FAIL: {mismatches} mismatches, sorted={sorted} ->>");
+    }
+}
+
+fn run_sort(args: &Cli, threads: usize) {
+    let n = args.nodes;
+    let seed = args.seed;
+    let bitonic = args.algo == "bitonic";
+    let label = if bitonic { "net_bitonic" } else { "net_sort" };
+    if args.net {
+        let peers = parse_peers(&args.net_peers.clone().expect("--net requires --net-peers"));
+        let rank = args
+            .net_rank
+            .or_else(|| infer_rank(&peers))
+            .expect("could not determine rank (set --net-rank or match hostname to --net-peers)");
+        let p = peers.len();
+        // Fixed total dataset (strong scaling): `--nodes` is the total key count,
+        // partitioned across ranks (~n/p each). Same dataset size for every host
+        // count, so distributing it is meant to make the same sort faster.
+        let total = n;
+        if bitonic && (!p.is_power_of_two() || total % p != 0) {
+            eprintln!("bitonic requires a power-of-2 rank count dividing --nodes (got p={p}, n={n})");
+            exit(1);
+        }
+        let block = if bitonic { total / p } else { total.div_ceil(p) };
+        let lo = (rank * block).min(total);
+        let hi = if bitonic { (rank + 1) * block } else { ((rank + 1) * block).min(total) };
+        let keys = gen_keys_range(seed, lo, hi - lo);
+        println!("-- {label} init (rank {rank}/{p}, {} keys/rank, {total} total) --", hi - lo);
+        let mut comm = NetComm::connect(&peers, rank);
+        let start = time::SystemTime::now();
+        let got = if bitonic {
+            net_bitonic(&mut comm, &keys, threads)
+        } else {
+            net_sort(&mut comm, &keys, threads)
+        };
+        println!("[{label}] rank {rank} finished in {:?}", start.elapsed().unwrap());
+        if let Some(got) = got {
+            let expected = sort_sequential(total, seed);
+            validate_sorted(label, &got, &expected);
+        }
+    } else if args.num_hosts == 0 {
+        let start = time::SystemTime::now();
+        let _ = sort_sequential(n, seed);
+        println!("[sort_baseline] {n} keys in {:?}", start.elapsed().unwrap());
+    } else if args.num_hosts == 1 {
+        let start = time::SystemTime::now();
+        let got = sort_host_parallel(n, seed, threads);
+        println!("[sort_host_parallel] {n} keys in {:?}", start.elapsed().unwrap());
+        let expected = sort_sequential(n, seed);
+        validate_sorted("sort_host_parallel", &got, &expected);
+    } else {
+        eprintln!("distributed sort with >=2 hosts requires --net");
+        exit(1);
+    }
+}
+
 fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
 
     let threads = resolve_threads(args.threads);
+
+    // Sort works on generated keys, not a graph — dispatch before building any CSR.
+    if args.algo == "sort" || args.algo == "bitonic" {
+        run_sort(&args, threads);
+        exit(0);
+    }
 
     let csr = match &args.mtx {
         Some(path) => {
@@ -210,7 +292,7 @@ fn main() {
     }
 
     // ------------------------------------------------------------------ multi host (CXL)
-    let mut persist: PersistantDataStructs = cxl_init(args.num_hosts as u16, None);
+    let mut persist: PersistantDataStructs = cxl_init(args.num_hosts as u16);
     let myid = get_machine_id();
 
     let send_offsets = |persist: &mut PersistantDataStructs, offsets| {

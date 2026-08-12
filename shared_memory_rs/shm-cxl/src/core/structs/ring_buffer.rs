@@ -43,6 +43,14 @@ impl CXLRBParams {
         self
     }
 
+    /// Number of cachelines a ring with these params occupies:
+    /// header + head counter + tail counter + capacity*slot_size slots.
+    /// This is the correct stride between consecutive rings (the static default
+    /// is wrong for non-default slot sizes).
+    pub fn ring_cachelines(&self) -> usize {
+        1 + 1 + 1 + (self.capacity * self.slot_size_cl)
+    }
+
     //
     fn write_to_meta_cl(&self, base_cl: *mut Cacheline) {
         cxl_write_flush!((base_cl => [(CXLRB_CAP_IDX, self.capacity),(CXLRB_SLOT_SIZE_IDX, self.slot_size_cl)]));

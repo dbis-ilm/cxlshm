@@ -591,6 +591,134 @@ pub fn triangle_sequential(csr: &Csr) -> u64 {
     total
 }
 
+// ---------------------------------------------------------------------------
+// Distributed sort (sample sort) — keys are generated deterministically per
+// global index so every rank and the sequential baseline agree.
+// ---------------------------------------------------------------------------
+
+#[inline]
+pub fn sort_key_at(i: u64, seed: u64) -> u64 {
+    let mut z = i.wrapping_add(seed).wrapping_mul(0x9E3779B97F4A7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+    z ^ (z >> 31)
+}
+
+/// Generate `count` keys for global indices `start..start+count`.
+pub fn gen_keys_range(seed: u64, start: usize, count: usize) -> Vec<u64> {
+    (0..count)
+        .map(|k| sort_key_at((start + k) as u64, seed))
+        .collect()
+}
+
+pub fn sort_sequential(n: usize, seed: u64) -> Vec<u64> {
+    let mut v = gen_keys_range(seed, 0, n);
+    v.sort_unstable();
+    v
+}
+
+fn merge_two(a: &[u64], b: &[u64]) -> Vec<u64> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        if a[i] <= b[j] {
+            out.push(a[i]);
+            i += 1;
+        } else {
+            out.push(b[j]);
+            j += 1;
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
+}
+
+/// Host-local parallel sort: split into `threads` chunks, sort each on its own
+/// thread, then merge the sorted runs pairwise in a parallel tree (each level's
+/// merges run concurrently), avoiding a serial k-way merge bottleneck.
+pub fn par_sort(mut v: Vec<u64>, threads: usize) -> Vec<u64> {
+    let nt = threads.max(1);
+    let len = v.len();
+    if nt == 1 || len < 200_000 {
+        v.sort_unstable();
+        return v;
+    }
+    let chunk = len.div_ceil(nt);
+    std::thread::scope(|s| {
+        for c in v.chunks_mut(chunk) {
+            s.spawn(move || c.sort_unstable());
+        }
+    });
+
+    // Split the in-place-sorted buffer into owned runs, then tree-merge.
+    let mut runs: Vec<Vec<u64>> = Vec::new();
+    let mut rest = v;
+    while !rest.is_empty() {
+        let take = chunk.min(rest.len());
+        let tail = rest.split_off(take);
+        runs.push(rest);
+        rest = tail;
+    }
+
+    while runs.len() > 1 {
+        runs = std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            let mut it = runs.into_iter();
+            loop {
+                match (it.next(), it.next()) {
+                    (Some(a), Some(b)) => handles.push(s.spawn(move || merge_two(&a, &b))),
+                    (Some(a), None) => handles.push(s.spawn(move || a)),
+                    (None, _) => break,
+                }
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+    }
+    runs.pop().unwrap_or_default()
+}
+
+fn kway_merge(runs: Vec<Vec<u64>>) -> Vec<u64> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let total: usize = runs.iter().map(|r| r.len()).sum();
+    let mut out = Vec::with_capacity(total);
+    let mut idx = vec![0usize; runs.len()];
+    let mut heap: BinaryHeap<Reverse<(u64, usize)>> = BinaryHeap::new();
+    for (r, run) in runs.iter().enumerate() {
+        if !run.is_empty() {
+            heap.push(Reverse((run[0], r)));
+        }
+    }
+    while let Some(Reverse((v, r))) = heap.pop() {
+        out.push(v);
+        idx[r] += 1;
+        if idx[r] < runs[r].len() {
+            heap.push(Reverse((runs[r][idx[r]], r)));
+        }
+    }
+    out
+}
+
+pub fn sort_host_parallel(n: usize, seed: u64, threads: usize) -> Vec<u64> {
+    let nt = threads.max(1);
+    let runs: Vec<Vec<u64>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..nt)
+            .map(|t| {
+                let lo = n * t / nt;
+                let hi = n * (t + 1) / nt;
+                s.spawn(move || {
+                    let mut v = gen_keys_range(seed, lo, hi - lo);
+                    v.sort_unstable();
+                    v
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    kway_merge(runs)
+}
+
 pub fn triangle_host_parallel(csr: &Csr, threads: usize) -> u64 {
     let adj = sorted_adjacency(csr);
     let n = adj.len();

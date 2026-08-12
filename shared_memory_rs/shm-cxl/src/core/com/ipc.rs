@@ -11,7 +11,7 @@
 //!   index 5:  3 -> 2
 //!
 
-use crate::core::{CXLRBParams, Cacheline, RBSlice};
+use crate::core::{CXLRBParams, Cacheline, RBSlice, cxl_read_cacheline_sync};
 use crate::core::host::{self, PeerID, PeerMachineID};
 use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::cxl::cxl_typed_new_sync;
@@ -28,6 +28,10 @@ use std::time::{Duration, Instant};
 pub const IPC_NO_OFFSET: u64 = u64::MAX;
 
 const IPC_N_HOSTS_IDX: usize = 7;
+// Cachelines per ring (stride between consecutive rings). Persisted so peers
+// attaching via `from_cl_sync` use the same stride as the creator — the static
+// default is only correct for default ring params.
+const IPC_RING_STRIDE_IDX: usize = 6;
 
 ///
 #[derive(Debug)]
@@ -46,6 +50,12 @@ impl CXLIpc {
     #[inline]
     pub fn get_base_cl(&self) -> *mut Cacheline {
         self.base_cl
+    }
+    /// Cachelines an IPC instance occupies for `n_hosts` with the given ring
+    /// params: 1 header + n*(n-1) directed rings. Use this stride to place
+    /// multiple parallel IPC instances back-to-back in a shared region.
+    pub fn required_cachelines(n_hosts: usize, params: &CXLRBParams) -> usize {
+        1 + n_hosts * (n_hosts - 1) * params.ring_cachelines()
     }
     #[inline]
     fn rb_start(base: *mut Cacheline) -> *mut Cacheline {
@@ -85,9 +95,9 @@ impl CXLIpc {
         src: PeerMachineID,
         dst: PeerMachineID,
         n: PeerMachineID,
+        stride: isize,
     ) -> *mut Cacheline {
         let idx = CXLIpc::ring_index(src, dst, n) as isize;
-        let stride = CXLRingBuffer::required_cxl_shared_state_cachelines_static() as isize;
         let result = unsafe { CXLIpc::rb_start(base).offset(idx * stride) };
         trace!(
             "ring_base_cl(base={base:p}, src={src}, dst={dst}, n={n}) -> {idx} @ {:p}",
@@ -122,6 +132,11 @@ impl CXLIpc {
         cxl_typed_new_sync::<Self>(base_cl);
         cxl_write_sync!((base_cl, IPC_N_HOSTS_IDX, n_hosts as u64));
 
+        // Ring stride must reflect the actual ring params, not the static
+        // default; persist it so peers agree on ring placement.
+        let stride = rb_opts.unwrap_or(CXLRBParams::default()).ring_cachelines() as isize;
+        cxl_write_sync!((base_cl, IPC_RING_STRIDE_IDX, stride as u64));
+
         let mut writers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
         let mut readers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
 
@@ -135,6 +150,7 @@ impl CXLIpc {
                     src as PeerMachineID,
                     dst as PeerMachineID,
                     n_hosts as u16,
+                    stride,
                 );
                 let rb = CXLRingBuffer::init(ring_addr, rb_opts);
                 trace!("src:{src} -> dst:{dst} @ {ring_addr:?}: {rb:?}");
@@ -151,6 +167,7 @@ impl CXLIpc {
                         host_id as u16,
                         peer_id,
                         n_hosts as u16,
+                        stride,
                     ))
                     .unwrap(),
                 );
@@ -161,6 +178,7 @@ impl CXLIpc {
                         peer_id,
                         host_id as u16,
                         n_hosts as u16,
+                        stride,
                     ))
                     .unwrap(),
                 );
@@ -201,6 +219,7 @@ impl CXLIpc {
             return res;
         }
         let mut ipc = res.unwrap();
+        let stride = cxl_read_cacheline_sync(base_cl).d[IPC_RING_STRIDE_IDX] as isize;
 
         for peer_id_m in 1..(ipc.n_hosts as PeerMachineID) + 1 {
             if peer_id_m == host_id.machine_id {
@@ -215,6 +234,7 @@ impl CXLIpc {
                     host_id.machine_id,
                     peer_id,
                     ipc.n_hosts as u16,
+                    stride,
                 ))
                 .unwrap(),
             );
@@ -226,6 +246,7 @@ impl CXLIpc {
                     peer_id,
                     host_id.machine_id,
                     ipc.n_hosts as u16,
+                    stride,
                 ))
                 .unwrap(),
             );
