@@ -36,7 +36,7 @@ impl SharedBfs {
 
         let lock_base = crate::primitives::alloc_cachelines(
             alloc,
-            crate::primitives::CxlBakeryLock::required_cachelines(nhosts),
+            crate::primitives::HostSharedLock::required_cachelines(nhosts),
         );
         let lock = Arc::new(HostSharedLock::init_shared(lock_base, nhosts));
 
