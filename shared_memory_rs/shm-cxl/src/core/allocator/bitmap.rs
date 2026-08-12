@@ -61,7 +61,7 @@ impl CXLBitMapAlloc {
         // How many cachelines we need to track allocs.
         // We need require that each cacheline needs to be full so we
         // drop the last if its non empty.
-        let bit_map_cls = bit_map_entries.div_ceil(64 * 8) - 1;
+        let bit_map_cls = bit_map_entries.div_ceil((64 * 8) - 1);
         if bit_map_cls == 0 {
             return Err(allocator_api2::alloc::AllocError);
         }

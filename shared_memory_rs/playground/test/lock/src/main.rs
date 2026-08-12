@@ -1,11 +1,11 @@
-use llfree::TreesLock;
+use shm_cxl::core::mutex::common::TreesLock;
 use shm_cxl::core::host::get_machine_cnt;
 use shm_cxl::core::host::get_machine_id;
 use shm_cxl::core::mutex::common::CXLMutex;
 use shm_cxl::core::mutex::n_host::{BakeryLock, TournamentPetersonLock};
 use shm_cxl::core::mutex::two_host::PetersonLock;
 use shm_cxl::cxl::PersistantDataStructs;
-use shm_cxl::mpi::barrier_wait_all;
+use shm_cxl::core::com::barrier::barrier_wait_all;
 use shm_cxl::{
     core::{Cacheline, cxl_read_cacheline_sync},
     cxl_write_sync,

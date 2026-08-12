@@ -121,11 +121,11 @@ impl CXLRingBuffer {
     }
     #[inline]
     fn idx_head(&self) -> usize {
-        ((self.local_head_counter as usize) % self.params.capacity) * self.params.slot_size_cl
+        (self.local_head_counter as usize) % self.params.capacity
     }
     #[inline]
     fn idx_tail(&self) -> usize {
-        ((self.local_tail_counter as usize) % self.params.capacity) * self.params.slot_size_cl
+        (self.local_tail_counter as usize) % self.params.capacity
     }
 
     /// Create a ringbuffer structue allocating memory from `alloc`.
@@ -279,6 +279,9 @@ impl CXLRingBuffer {
         Ok(cl)
     }
 
+    // -- slice API
+
+    /// Push a slice of size up to `params.slot_size_cl` into the rb if able
     pub fn try_push_slice(&mut self, entry: RBSlice) -> Result<(), RingError> {
         // Slice API requires the first Cacheline as a metadata field
         assert!(64 + entry.len() < self.params.slot_size_cl * 64);
@@ -290,7 +293,7 @@ impl CXLRingBuffer {
             return Err(RingError::Full);
         }
 
-        let tail_idx = self.idx_tail();
+        let tail_idx = self.idx_tail() * self.params.slot_size_cl;
         let slot_cl = unsafe { self.slots().add(tail_idx) };
         let mut meta = Cacheline::empty();
         meta.d[0] = 0x1010;
@@ -319,6 +322,7 @@ impl CXLRingBuffer {
         Ok(())
     }
 
+    /// Pop a slice of size up to `params.slot_size_cl` from the rb if able
     pub fn try_pop_slice(&mut self) -> Result<RBSlice, RingError> {
         //trace!(
         //    "[{:#}] CXLRingBuffer::try_pop_slice()",
@@ -328,7 +332,7 @@ impl CXLRingBuffer {
             return Err(RingError::Empty);
         }
 
-        let head_idx = self.idx_head();
+        let head_idx = self.idx_head() * self.params.slot_size_cl;
         let slot_cl = unsafe { self.slots().add(head_idx) };
         let cl = cxl_read_cacheline_sync(slot_cl);
         // First CL contains packet information

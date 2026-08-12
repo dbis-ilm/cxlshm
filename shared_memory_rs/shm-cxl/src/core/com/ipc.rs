@@ -24,7 +24,7 @@ use std::alloc::Layout;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-#[derive(Debug)]
+#[derive(Debug, Copy, Clone)]
 pub struct CXLIpcOptions {
     // Used for all created ringbuffer
     rb_opts: Option<CXLRBParams>

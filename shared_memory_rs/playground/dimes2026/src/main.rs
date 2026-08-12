@@ -8,7 +8,7 @@ use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{
     PeerMachineID, get_machine_cnt, get_machine_id, set_machine_cnt, set_machine_id,
 };
-use shm_cxl::mpi::barrier::barrier_wait_all;
+use shm_cxl::core::com::barrier::barrier_wait_all;
 use shm_cxl::cxl::PersistantDataStructs;
 use shm_cxl::core::allocator::CXLBitMapAlloc;
 use shm_cxl::utils::{FnvBuildHasher, FnvHashMap, init_n_host_ids, open_test_cxl_dev};

@@ -42,7 +42,7 @@ impl MemoryObject {
             }
             MemProviderType::CXL => {
                 // Maybe we should read once again?
-                // Maybe we should check he ownership?
+                // Maybe we should check the ownership?
                 let b = self.owner.to_bytes();
                 cxl_write_sync!((meta, 1, b[0]), (meta, 2, b[1]));
             }

@@ -1,3 +1,4 @@
+use crate::cxl_v2::Context;
 use crate::core::host::{MAX_HOSTS, get_machine_cnt, get_machine_id};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
@@ -91,6 +92,11 @@ impl CXLBarrier {
                 cached_idx: id,
             }
         })
+    }
+
+    /// Blocks until all hosts registered within this `context` have entered this barrier.
+    pub fn wait_for_all(&self, context: &Context) {
+        self.waitfor(context.num_hosts as u16);
     }
 
     /// Blocks until `nhosts` have entered this barrier.

@@ -1,7 +1,7 @@
 use shm_cxl::core::host::get_machine_id;
 use shm_cxl::cxl::PersistantDataStructs;
 use shm_cxl::core::Cacheline;
-use shm_cxl::mpi::barrier_wait_all;
+use shm_cxl::core::com::barrier::barrier_wait_all;
 use shm_cxl::utils::{init_n_host_ids, open_test_cxl_dev};
 use std::{env, thread, time};
 
