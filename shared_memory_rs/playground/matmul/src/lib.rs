@@ -1,0 +1,380 @@
+use std::alloc::Layout;
+use shm_cxl::allocator_api2::alloc::Allocator;
+use shm_cxl::core::{Cacheline, range_flush_sync, range_invalidate_sync};
+use std::time::{Duration, Instant};
+use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
+use shm_cxl::core::{cxl_read_cacheline_sync, cxl_write_cl_sync};
+use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
+use shm_cxl::mpi::barrier::barrier_wait_all;
+
+const MATMUL_MAGIC: u64 = 0x4d41_544d_554c_3031; // "MATMUL01"
+
+
+fn alloc_cacheline<A: Allocator>(alloc: &A, cls: usize) -> *mut Cacheline {
+    let mem = alloc
+        .allocate(Layout::from_size_align(cls.max(1) * 64, 64).unwrap())
+        .unwrap();
+    mem.as_ptr() as *mut Cacheline
+}
+
+#[derive(Copy, Clone)]
+struct DistMatrix {
+    base_cl: *mut Cacheline,
+    rows: usize,
+    cols: usize,
+    row_cls: usize,
+    stride: usize,
+    total_cls: usize,
+}
+
+unsafe impl Send for DistMatrix {}
+unsafe impl Sync for DistMatrix {}
+
+impl DistMatrix {
+    fn create<A: Allocator>(alloc: &A, rows: usize, cols: usize) -> Self {
+        let row_cls = cols.div_ceil(8).max(1);
+        let stride = row_cls * 8;
+        let total_cls = rows.max(1) * row_cls;
+        let base_cl = alloc_cacheline(alloc, total_cls);
+
+        DistMatrix { base_cl, rows, cols, row_cls, stride, total_cls }
+    }
+
+    fn attach(offset: u64, rows: usize, cols: usize) -> Self {
+        let row_cls = cols.div_ceil(8).max(1);
+        let stride = row_cls * 8;
+        DistMatrix {
+            base_cl: Cacheline::ptr_from_offset(offset),
+            rows,
+            cols,
+            row_cls,
+            stride,
+            total_cls: rows.max(1) * row_cls,
+        }
+    }
+
+    fn offset(&self) -> u64 {
+        Cacheline::ptr_to_offset(self.base_cl)
+    }
+
+    fn idx(&self, row: usize, col: usize) -> usize {
+        row * self.stride + col
+    }
+
+    fn as_f64_ptr(&self) -> *mut f64 {
+        self.base_cl as *mut f64
+    }
+
+    fn load_local(&self, row: usize, col: usize) -> f64 {
+        unsafe { *self.as_f64_ptr().add(self.idx(row, col)) }
+    }
+
+    fn store_local(&self, row: usize, col: usize, value: f64) {
+        unsafe { *self.as_f64_ptr().add(self.idx(row, col)) = value; }
+    }
+
+    fn zero_fill_flush(&self) {
+        unsafe {
+            std::ptr::write_bytes(self.base_cl as *mut u8, 0, self.total_cls * 64);
+        }
+        self.flush_all();
+    }
+    
+    fn fill_from_dense(&self, dense: &[f64]) {
+        debug_assert_eq!(dense.len(), self.rows * self.cols);
+        for i in 0..self.rows {
+            for j in 0..self.cols {
+                self.store_local(i, j, dense[i * self.cols + j]);
+            }
+        }
+    }
+
+    fn row_cl(&self, row: usize) -> *mut Cacheline {
+        unsafe { self.base_cl.add(row * self.row_cls) }
+    }
+
+    fn flush_all(&self) {
+        range_flush_sync(self.base_cl, self.total_cls);
+    }
+
+    fn flush_rows(&self, row_begin: usize, row_end: usize) {
+        if row_begin >= row_end || self.rows == 0 {
+            return;
+        }
+        range_flush_sync(self.row_cl(row_begin), (row_end - row_begin) * self.row_cls);
+    }
+
+    fn invalidate_rows(&self, row_begin: usize, row_end: usize) {
+        if row_begin >= row_end || self.rows == 0 {
+            return;
+        }
+        range_invalidate_sync(self.row_cl(row_begin), (row_end - row_begin) * self.row_cls);
+    }
+
+    fn snapshot_dense(&self) -> Vec<f64> {
+        self.invalidate_rows(0, self.rows);
+        let mut dense = vec![0.0; self.rows * self.cols];
+        for i in 0..self.rows {
+            for j in 0..self.cols {
+                dense[i * self.cols + j] = self.load_local(i, j);
+            }
+        }
+        dense
+    }
+}
+
+fn partition_rows(total_rows: usize, machine_id: u16, nhosts: u16) -> (usize, usize) {
+    let workers = nhosts.max(1) as usize;
+    let part = machine_id.saturating_sub(1) as usize;
+    let row_begin = part * total_rows / workers;
+    let row_end = (part + 1) * total_rows / workers;
+    (row_begin, row_end)
+}
+
+fn make_descriptor(a: &DistMatrix, b: &DistMatrix, c: &DistMatrix, nhosts: u16) -> Cacheline {
+    Cacheline {
+        d: [MATMUL_MAGIC, a.offset(), b.offset(), c.offset(), nhosts as u64, 0, 0, 0],
+    }
+}
+
+fn matrices_from_descriptor(
+    desc: &Cacheline,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> (DistMatrix, DistMatrix, DistMatrix) {
+    assert_eq!(desc.d[0], MATMUL_MAGIC, "invalid matmul descriptor");
+
+    let a = DistMatrix::attach(desc.d[1], m, k);
+    let b = DistMatrix::attach(desc.d[2], k, n);
+    let c = DistMatrix::attach(desc.d[3], m, n);
+    (a, b, c)
+}
+
+fn init_or_attach_dist_state(
+    m: usize,
+    k: usize,
+    n: usize,
+    expected_hosts: u16,
+) -> (PersistantDataStructs, DistMatrix, DistMatrix, DistMatrix) {
+    let mut persist = cxl_init(expected_hosts);
+    let myid = get_machine_id();
+
+    let (a, b, c) = if myid == 1 {
+        // Create three shared memory segments.
+        let a = DistMatrix::create(persist.alloc.as_ref(), m, k);
+        let b = DistMatrix::create(persist.alloc.as_ref(), k, n);
+        let c = DistMatrix::create(persist.alloc.as_ref(), m, n);
+
+        // Populate A and B using `make_matrix`, zero out C, and flush everything out.
+        a.fill_from_dense(&make_matrix(m, k));
+        a.flush_all();
+        b.fill_from_dense(&make_matrix(k, n));
+        b.flush_all();
+        c.zero_fill_flush();
+
+        // Pack the offsets of the three matrices into a descriptor 
+        // and write it to shared memory.
+        let desc_ptr = alloc_cacheline(persist.alloc.as_ref(), 1);
+        let desc = make_descriptor(&a, &b, &c, expected_hosts);
+        cxl_write_cl_sync(desc_ptr, &desc);
+
+        // Broadcast descriptor to all other hosts.
+        let msg = Cacheline::from_b0(Cacheline::ptr_to_offset(desc_ptr));
+        for peer in 2..=expected_hosts {
+            while persist.ipc.try_send_to(peer as PeerMachineID, &msg).is_err() {
+                std::hint::spin_loop();
+            }
+        }
+
+        (a, b, c)
+    } else {
+        // Waiting host1 
+        let (_, msg) = persist
+            .ipc
+            .try_pop_from(1 as PeerMachineID, Some(Duration::from_secs(10)))
+            .unwrap();
+        let desc = cxl_read_cacheline_sync(Cacheline::ptr_from_offset(msg.d[0]));
+        matrices_from_descriptor(&desc, m, k, n)
+    };
+
+    barrier_wait_all();
+    (persist, a, b, c)
+}
+
+pub struct DistRunResult {
+    pub init_elapsed: Duration,
+    pub compute_elapsed: Duration,
+    pub collect_elapsed: Duration,
+    pub result: Option<Vec<f64>>,
+}
+
+pub fn run_dist(m: usize, k: usize, n: usize, expected_hosts: u16) -> DistRunResult {
+    let init_start = Instant::now();
+    let (_persist, a, b, c) = init_or_attach_dist_state(m, k, n, expected_hosts);
+    let init_elapsed = init_start.elapsed();
+
+    let myid = get_machine_id();
+    let nhosts = get_machine_cnt();
+    let (row_begin, row_end) = partition_rows(m, myid, nhosts);
+
+    let compute_start = Instant::now();
+
+    // Must invalidate before reading: invalidate only the specific part of A to be read, 
+    //whereas all of B must be invalidated.
+    a.invalidate_rows(row_begin, row_end);
+    b.invalidate_rows(0, k);
+
+    for i in row_begin..row_end {
+        for j in 0..n {
+            let mut sum = 0.0;
+            for p in 0..k {
+                sum += a.load_local(i, p) * b.load_local(p, j);
+            }
+            c.store_local(i, j, sum);
+        }
+    }
+
+    // Push out the part of C that was written.
+    c.flush_rows(row_begin, row_end);
+    barrier_wait_all();
+
+    let compute_elapsed = compute_start.elapsed();
+
+    // Only host1 collects the results.
+    let collect_start = Instant::now();
+    let result = if myid == 1 {
+        Some(c.snapshot_dense())
+    } else {
+        None
+    };
+    let collect_elapsed = collect_start.elapsed();
+
+    DistRunResult { init_elapsed, compute_elapsed, collect_elapsed, result }
+}
+
+pub fn idx(i: usize, j: usize, cols: usize) -> usize {
+    i * cols + j
+}
+
+/// A: m x k, B: k x n and C: m x n
+pub fn matmul(a: &[f64], b: &[f64], m: usize, k: usize, n: usize) -> Vec<f64> {
+    debug_assert_eq!(a.len(), m * k);
+    debug_assert_eq!(b.len(), k * n);
+
+    let mut c = vec![0.0; m * n];
+    for i in 0..m {
+        for j in 0..n {
+            let mut sum = 0.0;
+            for p in 0..k {
+                sum += a[i * k + p] * b[p * n + j]; // a[i][p]*b[p][j]
+            }
+            c[i * n + j] = sum;
+        }
+    }
+    c
+}
+
+pub fn make_matrix(rows: usize, cols: usize) -> Vec<f64> {
+    (0..rows * cols)
+        .map(|idx| {
+            let i = idx / cols;
+            let j = idx % cols;
+            (i + 2 * j) as f64 * 0.5
+        })
+        .collect()
+}
+
+/// Each thread computes rows [row_begin, row_end) of C.
+/// a_block only contains those rows of A (row_end - row_begin rows, k cols each).
+fn matmul_block(a_block: &[f64], b: &[f64], c_block: &mut [f64], k: usize, n: usize) {
+    let rows = c_block.len() / n;
+    for i in 0..rows {
+        for j in 0..n {
+            let mut sum = 0.0;
+            for p in 0..k {
+                sum += a_block[i * k + p] * b[p * n + j];
+            }
+            c_block[i * n + j] = sum;
+        }
+    }
+}
+
+pub fn matmul_threads(
+    a: &[f64],
+    b: &[f64],
+    m: usize,
+    k: usize,
+    n: usize,
+    num_threads: usize,
+) -> Vec<f64> {
+    debug_assert_eq!(a.len(), m * k);
+    debug_assert_eq!(b.len(), k * n);
+
+    let mut c = vec![0.0; m * n];
+    let workers = num_threads.max(1).min(m.max(1));
+    let block_rows = m.div_ceil(workers.max(1));
+
+    std::thread::scope(|s| {
+        for (t, c_block) in c.chunks_mut(block_rows * n).enumerate() {
+            let row_begin = t * block_rows;
+            let rows_this = c_block.len() / n;
+            let a_block = &a[row_begin * k..(row_begin + rows_this) * k];
+
+            s.spawn(move || {
+                matmul_block(a_block, b, c_block, k, n);
+            });
+        }
+    });
+
+    c
+}
+
+pub fn run_serial(m: usize, k: usize, n: usize) -> Vec<f64> {
+    let a = make_matrix(m, k);
+    let b = make_matrix(k, n);
+    matmul(&a, &b, m, k, n)
+}
+
+pub fn run_threads(m: usize, k: usize, n: usize, num_threads: usize) -> Vec<f64> {
+    let a = make_matrix(m, k);
+    let b = make_matrix(k, n);
+    matmul_threads(&a, &b, m, k, n, num_threads)
+}
+
+pub fn checksum(c: &[f64]) -> f64 {
+    c.iter().sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_hand_computed_result() {
+        let a = vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]; // 2x3
+
+        let b = vec![7.0, 8.0, 9.0, 10.0, 11.0, 12.0]; // 3x2
+
+        let c = matmul(&a, &b, 2, 3, 2);
+        assert_eq!(c, vec![58.0, 64.0, 139.0, 154.0]);
+    }
+
+    #[test]
+    fn threads_matches_reference() {
+        let cases = [(1, 1, 1), (5, 3, 4), (16, 8, 16), (7, 6, 3)];
+        let thread_counts = [1, 2, 3, 8];
+        for (m, k, n) in cases {
+            let a = make_matrix(m, k);
+            let b = make_matrix(k, n);
+            let expected = matmul(&a, &b, m, k, n);
+            for &threads in &thread_counts {
+                let actual = matmul_threads(&a, &b, m, k, n, threads);
+                assert_eq!(
+                    actual, expected,
+                    "mismatch m={m} k={k} n={n} threads={threads}"
+                );
+            }
+        }
+    }
+}
