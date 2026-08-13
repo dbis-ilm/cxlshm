@@ -223,8 +223,8 @@ impl CXLIpc {
             host_id.machine_id
         );
 
-        let res = cxl_typed_from_cl_sync::<Self>(base_cl, |meta| {
-            let n_hosts = meta.d[IPC_N_HOSTS_IDX] as usize;
+        let res = cxl_typed_from_cl_sync::<Self>(base_cl, |_meta| {
+            let n_hosts = ipc_opts.hosts;
             CXLIpc {
                 base_cl,
                 n_hosts,
