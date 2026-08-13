@@ -1,8 +1,8 @@
-use crate::cxl_v2::Context;
 use crate::core::host::{MAX_HOSTS, get_machine_cnt, get_machine_id};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
+use crate::cxl_v2::CXLSizedObject;
 use allocator_api2::alloc::Allocator;
 use log::{trace,debug};
 use std::sync::{Arc,OnceLock};
@@ -16,14 +16,14 @@ pub fn barrier_wait_all() {
     GLOBAL_BARRIER
         .get()
         .expect("lib not correctly initialized. Must use `set_barrier` before calling this function.")
-        .waitfor(nhosts);
+        .wait_for(nhosts);
 }
 pub fn barrier_wait_for(nhosts: u16) {
     debug!("barrier_wait_for(nhosts={nhosts}) -> id:{}", get_machine_id());
     GLOBAL_BARRIER
         .get()
         .expect("lib not correctly initialized. Must use `set_barrier` before calling this function.")
-        .waitfor(nhosts);
+        .wait_for(nhosts);
 }
 
 // overwrite hostname
@@ -31,11 +31,46 @@ pub fn set_global_barrier(b: CXLBarrier) {
     GLOBAL_BARRIER.set(b).expect("Barrier can be set only once");
 }
 
-#[derive(Default, Debug)]
+
+// ------------------------------------------------------
+// CXLBarrierOptions
+// ------------------------------------------------------
+
+
+#[derive(Debug, Copy, Clone)]
+pub struct CXLBarrierOptions {
+    pub registered_hosts: usize,
+}
+impl CXLBarrierOptions {
+    pub fn from_hosts(num_hosts: usize)-> Self {
+        CXLBarrierOptions{
+            registered_hosts: num_hosts
+        }
+    }
+}
+
+impl CXLSizedObject for CXLBarrierOptions {
+    fn required_cachelines(&self) -> usize {
+        // Meta data + 1 * hosts
+        1 + self.registered_hosts
+    }
+}
+
+
+// ------------------------------------------------------
+// CXLBarrier
+// ------------------------------------------------------
+
+
+const REGISTERED_HOSTS_IDX: usize = 7;
+
+#[derive(Debug)]
 pub struct CXLBarrier {
     base_cl: *mut Cacheline,
 
     cached_idx: u16, // The cacheline index used by this host
+
+    options: CXLBarrierOptions,
 }
 
 // Send + Sync is fine -> state is saved in CXL shared memory
@@ -50,29 +85,31 @@ impl CXLBarrier {
     }
 
     /// Creates a new CXLBarrier allocating memory from `alloc`.
-    pub fn new(alloc: Arc<impl Allocator>) -> Self {
+    pub fn new(alloc: Arc<impl Allocator>, options: CXLBarrierOptions) -> Self {
         debug!("CXLBarrier::init()");
 
-        let layout = Layout::from_size_align(CXLBarrier::required_cxl_shared_state_cachelines_static(), 64).unwrap();
+        let layout = Layout::from_size_align(options.required_bytes(), 64).unwrap();
         let mem = alloc
             .allocate(layout)
             .unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        CXLBarrier::init(base_cl)
+        CXLBarrier::init(base_cl, options)
     }
 
     /// Treats `base_cl` as a `CXLBarrier` for MAX_HOSTS participants.
-    pub fn init(base_cl: *mut Cacheline) -> Self {
+    pub fn init(base_cl: *mut Cacheline, options: CXLBarrierOptions) -> Self {
         let id = get_machine_id() - 1;
         debug!("[{:#}] CXLBarrier::init(base_cl={base_cl:p}) -> id:{id}", Cacheline::ptr_to_offset(base_cl));
 
         let p = CXLBarrier {
             base_cl,
             cached_idx: id,
+            options,
         };
         // CL[0]
         cxl_typed_new_sync::<Self>(base_cl);
+
         // CL[1:MAX_HOSTS]
         let hosts_cl = p.start_cl();
         for n in 0..MAX_HOSTS {
@@ -82,25 +119,26 @@ impl CXLBarrier {
     }
 
     /// Tries to create a CXLBarrier from the given `base_cl`.
-    pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
+    pub fn from_cl(base_cl: *mut Cacheline, options: CXLBarrierOptions) -> Option<Self> {
         let id = get_machine_id() - 1;
         debug!("[{:#}] CXLBarrier::from_cl(base_cl={base_cl:p}) -> id:{id}", Cacheline::ptr_to_offset(base_cl));
 
-        cxl_typed_from_cl_sync::<Self>(base_cl, |_meta|{
+        cxl_typed_from_cl_sync::<Self>(base_cl, |_m|{
             CXLBarrier {
                 base_cl,
                 cached_idx: id,
+                options,
             }
         })
     }
 
     /// Blocks until all hosts registered within this `context` have entered this barrier.
-    pub fn wait_for_all(&self, context: &Context) {
-        self.waitfor(context.num_hosts as u16);
+    pub fn wait_for_all(&self) {
+        self.wait_for(self.options.registered_hosts as u16);
     }
 
     /// Blocks until `nhosts` have entered this barrier.
-    pub fn waitfor(&self, nhosts: u16) {
+    pub fn wait_for(&self, nhosts: u16) {
         if self.cached_idx == 0 {
             // I'm the coordinator
             if nhosts == 1{
@@ -168,7 +206,8 @@ mod test {
         set_machine_id(1);
         set_machine_cnt(MAX_HOSTS as u16);
 
-        let barrier = CXLBarrier::new(Arc::new(os_alloc));
+        let options = CXLBarrierOptions::from_hosts(MAX_HOSTS);
+        let barrier = CXLBarrier::new(Arc::new(os_alloc), options);
         let base_cl = barrier.base_cl as u64;
         set_global_barrier(barrier);
 
@@ -176,9 +215,9 @@ mod test {
         for i in 1..MAX_HOSTS {
             join_handles.push(std::thread::spawn(move ||{
                 set_machine_id(i as PeerMachineID + 1);
-                let b = CXLBarrier::from_cl(base_cl as *mut Cacheline).unwrap();
+                let b = CXLBarrier::from_cl(base_cl as *mut Cacheline, options).unwrap();
                 info!("[{}] Now starting to wait in barrier...", get_machine_id());
-                b.waitfor(MAX_HOSTS as u16);
+                b.wait_for(MAX_HOSTS as u16);
                 info!("[{}] Through the barrier", get_machine_id());
             }));
         }
@@ -191,6 +230,6 @@ mod test {
             i.join().unwrap();
         }
 
-        CXLBarrier::from_cl(base_cl as  *mut Cacheline).unwrap();
+        CXLBarrier::from_cl(base_cl as  *mut Cacheline, options).unwrap();
     }
 }

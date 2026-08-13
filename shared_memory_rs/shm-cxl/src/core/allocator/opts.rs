@@ -1,17 +1,17 @@
-use crate::cxl::cxl_new_sized_obj;
+use crate::core::Cacheline;
 use crate::core::allocator::CXL_ALLOC_MIN_SIZE;
 use crate::core::allocator::CXLBitMapAlloc;
-use crate::core::Cacheline;
 use crate::core::allocator::opts::CXLAllocVariant::BitMap;
 use crate::core::allocator::opts::CXLAllocVariant::None;
 use crate::cxl::CXLSharedState;
+use crate::cxl::cxl_new_sized_obj;
 use crate::cxl::cxl_typed_get_size_cl;
-use crate::cxl_v2::Context;
+use crate::cxl_v2::RuntimeContext;
+use crate::cxl_v2::SharedMemSegmentOptions;
 
 // ------------------------------------------------------
 // MemOptions
 // ------------------------------------------------------
-
 
 #[derive(Debug, Clone, Copy)]
 pub struct MemOptions {
@@ -48,7 +48,6 @@ pub enum CXLAllocVariant {
 // MemManager
 // ------------------------------------------------------
 
-
 pub struct MemManager {
     //
     base_cl: *mut Cacheline,
@@ -59,30 +58,40 @@ pub struct MemManager {
 }
 
 impl MemManager {
-    pub fn init(base_cl: *mut Cacheline, options: MemOptions, context: &Context) -> Self {
-
+    pub fn init(
+        base_cl: *mut Cacheline,
+        options: SharedMemSegmentOptions,
+        context: &RuntimeContext,
+    ) -> Self {
         let next_cl = base_cl;
-        let remaining_space = (options.size - (next_cl as usize - base_cl as usize));
+        let remaining_space = (options.mem.size - (next_cl as usize - base_cl as usize));
 
         let cl_alloc = next_cl;
         let alloc = CXLBitMapAlloc::try_new(
             cl_alloc,
             CXL_ALLOC_MIN_SIZE,
             remaining_space,
-            context.num_hosts,
+            options.num_hosts,
         )
         .unwrap();
 
         cxl_new_sized_obj::<MemManager>(base_cl, remaining_space as u64);
 
-        MemManager { base_cl, options, alloc }
+        MemManager {
+            base_cl,
+            options: options.mem,
+            alloc,
+        }
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, options: MemOptions) -> Option<Self> {
-
         let alloc = CXLBitMapAlloc::from_cl(base_cl);
 
-        Some(MemManager { base_cl, options, alloc })
+        Some(MemManager {
+            base_cl,
+            options,
+            alloc,
+        })
     }
 
     // Future API
@@ -90,7 +99,7 @@ impl MemManager {
     pub fn mem_reserve() {}
     pub fn mem_commit() {}
     // OR
-    pub fn mem_alloc(){}
+    pub fn mem_alloc() {}
 
     pub fn mem_copy() {}
 

@@ -77,15 +77,15 @@ fn main() {
     shm_cxl::utils::init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
     let machine_id = get_machine_id();
 
+    let ipc_opts = CXLIpcOptions::default()
+        .with_hosts(args.num_hosts)
+        .with_ringbuffer_options(CXLRBParams::default().with_slot_size_cl(1024));
+
     let ipc_base: u64 = if machine_id == 1 {
-        CXLIpc::init(
-            dev,
-            args.num_hosts,
-            CXLIpcOptions::default().with_ipc_opts(CXLRBParams::default().with_slot_size_cl(1024)),
-        )
+        CXLIpc::init(dev, ipc_opts)
     } else {
         thread::sleep(Duration::from_secs(1));
-        CXLIpc::from_cl_sync(dev).unwrap()
+        CXLIpc::from_cl_sync(dev, ipc_opts).unwrap()
     }
     .get_base_cl() as u64;
 
@@ -104,7 +104,8 @@ fn main() {
     let tx = std::thread::spawn(move || {
         set_machine_id(machine_id);
         let mut ipc =
-            shm_cxl::core::com::ipc::CXLIpc::from_cl_sync(ipc_base as *mut Cacheline).unwrap();
+            shm_cxl::core::com::ipc::CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, ipc_opts)
+                .unwrap();
         let mut buf = [0u8; IFF_BUF];
 
         info!("Host to CXL ready.");
@@ -149,7 +150,8 @@ fn main() {
     let rx = std::thread::spawn(move || {
         set_machine_id(machine_id);
         let mut ipc =
-            shm_cxl::core::com::ipc::CXLIpc::from_cl_sync(ipc_base as *mut Cacheline).unwrap();
+            shm_cxl::core::com::ipc::CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, ipc_opts)
+                .unwrap();
 
         info!("CXL to Host ready.");
 

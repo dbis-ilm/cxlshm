@@ -1,7 +1,7 @@
 use crate::core::host::MAX_HOSTS;
-use crate::core::mutex::{CXLMutexImpl,CXLMutexGuarded};
+use crate::core::mutex::{CXLMutexGuarded, CXLMutexImpl};
 use crate::core::utils::CACHELINE_SIZE;
-use crate::core::{CXLRingBuffer, Cacheline, RingError, cxl_read_cacheline_sync};
+use crate::core::{CXLRBParams, CXLRingBuffer, Cacheline, RingError, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
 use allocator_api2::alloc::Allocator;
@@ -50,11 +50,13 @@ impl Pipe {
     /// If `id` is given then directly set the
     pub fn from_cl_sync(base_cl: *mut Cacheline, id: Option<u64>) -> Option<Self> {
         debug!("Pipe::from_cl_sync(base_cl={base_cl:p})");
+        let rb_config = CXLRBParams::default();
         cxl_typed_from_cl_sync(base_cl, |meta| {
-            let rx = CXLRingBuffer::from_cl_sync(unsafe { base_cl.add(1) }).unwrap();
-            let tx = CXLRingBuffer::from_cl_sync(unsafe {
-                base_cl.add(1 + rx.required_cxl_shared_state_cachelines())
-            })
+            let rx = CXLRingBuffer::from_cl_sync(unsafe { base_cl.add(1) }, rb_config).unwrap();
+            let tx = CXLRingBuffer::from_cl_sync(
+                unsafe { base_cl.add(1 + rx.required_cxl_shared_state_cachelines()) },
+                rb_config,
+            )
             .unwrap();
             let rmeote_id = Pipe::get_id(&meta);
             if rmeote_id > 0 {
