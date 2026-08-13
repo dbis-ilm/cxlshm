@@ -23,6 +23,12 @@ pub trait CXLSizedObject: std::fmt::Debug + Copy + Clone {
     fn required_bytes(&self) -> usize {
         self.required_cachelines() * 64
     }
+
+    // Type ID
+    // During recovery or from_cl this should be checked
+
+    // During recover of from_cl this should be validated as well
+    //fn checksum()->
 }
 
 // ------------------------------------------------------
@@ -106,6 +112,11 @@ impl SharedMemSegmentOptions {
     pub fn with_mem_opts(mut self, mem_opts: MemOptions) -> Self {
         self.mem = mem_opts;
         self
+    }
+
+    ///
+    pub fn checksum()->u64{
+        0x42
     }
 }
 

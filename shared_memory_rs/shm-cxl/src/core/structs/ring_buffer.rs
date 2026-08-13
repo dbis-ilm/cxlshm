@@ -28,9 +28,6 @@ use crate::cxl_v2::CXLSizedObject;
 pub const DEFAULT_RING_CAPACITY: usize = 128;
 pub const DEFAULT_SLOT_SIZE: usize = 1;
 
-const CXLRB_CAP_IDX: usize = 6;
-const CXLRB_SLOT_SIZE_IDX: usize = 7;
-
 #[derive(Debug, Clone, Copy)]
 pub struct CXLRBParams {
     pub capacity: usize,     // How many slots are available
@@ -46,6 +43,10 @@ impl CXLRBParams {
     }
     pub fn with_slot_size_cl(mut self, slot_size_cl: usize) -> Self {
         self.slot_size_cl = slot_size_cl;
+        self
+    }
+    pub fn with_capacity(mut self, capacity: usize) -> Self {
+        self.capacity = capacity;
         self
     }
 }
