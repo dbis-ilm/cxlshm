@@ -1,8 +1,7 @@
-use crate::core::host::MAX_HOSTS;
-use crate::core::mutex::n_host::TournamentPetersonLock;
-use crate::core::mutex::opts::CXLMutexVariant::Bakery;
-use crate::core::mutex::opts::CXLMutexVariant::TournametPeterson;
 use crate::cxl::CXLSharedState;
+use crate::core::host::MAX_HOSTS;
+use crate::mutex::n_host::TournamentPetersonLock;
+use crate::mutex::opts::{CXLMutexVariant::Bakery,CXLMutexVariant::TournametPeterson};
 use crate::cxl_v2::CXLSizedObject;
 
 // ------------------------------------------------------

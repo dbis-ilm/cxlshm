@@ -1,4 +1,4 @@
-use crate::core::mutex::CXLMutexImpl;
+use crate::mutex::CXLMutexImpl;
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::CXLSharedState;
 use crate::cxl_write_sync;
@@ -332,7 +332,7 @@ unsafe impl Allocator for CXLBitMapAlloc {
 #[cfg(test)]
 mod tests {
     use std::{alloc::Layout, collections::HashSet};
-    use crate::core::allocator::CXL_ALLOC_MIN_SIZE;
+    use crate::allocator::CXL_ALLOC_MIN_SIZE;
     use super::*;
     use log::*;
 

@@ -382,7 +382,8 @@ impl CXLSharedState for CXLRingBuffer {
 mod test {
     use super::*;
     use crate::core::Cacheline;
-    use crate::core::{allocator::os::OSAlloc, utils::set_global_offset};
+    use crate::core::set_global_offset;
+    use crate::allocator::os::OSAlloc;
     use crate::cxl_write_sync;
     use crate::utils::open_test_cxl_dev;
     use std::thread;

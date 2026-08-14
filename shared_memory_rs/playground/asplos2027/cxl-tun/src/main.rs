@@ -1,8 +1,8 @@
 use clap::Parser;
 use log::{debug, error, info};
-use shm_cxl::core::com::ipc::{CXLIpc, CXLIpcOptions};
+use shm_cxl::com::ipc::{CXLIpc, CXLIpcOptions};
 use shm_cxl::core::host::{get_machine_id, set_machine_id};
-use shm_cxl::core::utils::set_global_offset;
+use shm_cxl::core::set_global_offset;
 use shm_cxl::core::{CXLRBParams, Cacheline};
 use shm_cxl::cxl_v2::CXLSizedObject;
 use std::ffi::CString;
@@ -128,9 +128,7 @@ fn main() {
 
         let tx = std::thread::spawn(move || {
             set_machine_id(machine_id);
-            let mut ipc =
-                shm_cxl::core::com::ipc::CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, ipc_opts)
-                    .unwrap();
+            let mut ipc = CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, ipc_opts).unwrap();
             let mut buf = [0u8; IFF_BUF];
 
             info!("[{instance_id}] Host to CXL ready.");
@@ -178,9 +176,7 @@ fn main() {
 
         let rx = std::thread::spawn(move || {
             set_machine_id(machine_id);
-            let mut ipc =
-                shm_cxl::core::com::ipc::CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, ipc_opts)
-                    .unwrap();
+            let mut ipc = CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, ipc_opts).unwrap();
 
             info!("[{instance_id}] CXL to Host ready.");
 

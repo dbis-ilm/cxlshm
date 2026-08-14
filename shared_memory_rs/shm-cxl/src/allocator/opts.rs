@@ -1,8 +1,6 @@
 use crate::core::Cacheline;
-use crate::core::allocator::CXL_ALLOC_MIN_SIZE;
-use crate::core::allocator::CXLBitMapAlloc;
-use crate::core::allocator::opts::CXLAllocVariant::BitMap;
-use crate::core::allocator::opts::CXLAllocVariant::None;
+use crate::allocator::{CXL_ALLOC_MIN_SIZE,CXLBitMapAlloc};
+use crate::allocator::opts::{CXLAllocVariant::BitMap,CXLAllocVariant::None};
 use crate::cxl::CXLSharedState;
 use crate::cxl::cxl_new_sized_obj;
 use crate::cxl::cxl_typed_get_size_cl;

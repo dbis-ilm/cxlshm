@@ -35,8 +35,8 @@ unsafe impl Allocator for OSAlloc {
 
 #[cfg(test)]
 mod tests {
-    use crate::core::allocator::memory_management::{Flags, MemoryManager};
-    use crate::core::allocator::os::OSAlloc;
+    use crate::allocator::memory_management::{Flags, MemoryManager};
+    use crate::allocator::os::OSAlloc;
     use allocator_api2::alloc::{Allocator, Layout};
     use log::{debug, info};
 

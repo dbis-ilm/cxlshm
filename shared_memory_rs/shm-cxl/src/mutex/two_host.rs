@@ -1,5 +1,5 @@
 use crate::core::host::PeerID;
-use crate::core::mutex::common::CXLMutex;
+use crate::mutex::common::CXLMutex;
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
 use crate::cxl_write_sync;
 use llfree::TreesLock;

@@ -1,8 +1,8 @@
 use cidr2027::utils::Cli;
 use clap::Parser;
 use shm_cxl::core::Cacheline;
-use shm_cxl::core::com::barrier::barrier_wait_all;
-use shm_cxl::core::com::ipc::CXLIpc;
+use shm_cxl::com::barrier::barrier_wait_all;
+use shm_cxl::com::ipc::CXLIpc;
 use shm_cxl::core::host::set_machine_id;
 use shm_cxl::core::host::{PeerMachineID, get_machine_id};
 use shm_cxl::cxl::PersistantDataStructs;

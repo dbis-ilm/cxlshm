@@ -1,11 +1,4 @@
-use std::thread;
-use std::time::Duration;
-
 use clap::Parser;
-use shm_cxl::core::com::barrier::barrier_wait_all;
-use shm_cxl::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_flush};
-use shm_cxl::cxl::CXLSharedState;
-use shm_cxl::cxl_v2::{RuntimeContext, SharedMemSegmentOptions, create_shared_memory_segment};
 use shm_cxl::utils::open_test_cxl_dev;
 
 #[derive(Clone, Debug, Parser)]

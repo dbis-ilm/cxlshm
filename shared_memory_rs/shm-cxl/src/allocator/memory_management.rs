@@ -2,7 +2,7 @@ use crate::cxl::PersistantDataStructs;
 use crate::cxl_write_sync;
 use crate::core::Cacheline;
 use crate::core::host::PeerID;
-use crate::core::allocator::os::OSAlloc;
+use crate::allocator::os::OSAlloc;
 use allocator_api2::alloc::Allocator;
 use anyhow::Result;
 use anyhow::anyhow;

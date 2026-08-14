@@ -1,4 +1,4 @@
-use crate::core::mutex::CXLMutexImpl;
+use crate::mutex::CXLMutexImpl;
 use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync, load_and_store_fence, range_invalidate, range_invalidate_sync,
 };
@@ -548,8 +548,8 @@ where
 mod tests {
     use super::*;
     use crate::{
-        core::allocator::CXL_ALLOC_MIN_SIZE,
-        core::allocator::bitmap::CXLBitMapAlloc,
+        allocator::CXL_ALLOC_MIN_SIZE,
+        allocator::bitmap::CXLBitMapAlloc,
         core::host::{MAX_HOSTS, set_machine_id},
         utils::open_test_cxl_dev,
     };

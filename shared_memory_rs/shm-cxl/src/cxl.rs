@@ -1,10 +1,10 @@
-use crate::core::allocator::CXL_ALLOC_MIN_SIZE;
-use crate::core::allocator::bitmap::CXLBitMapAlloc;
-use crate::core::com::barrier::{CXLBarrier, barrier_wait_all, set_global_barrier};
-use crate::core::com::pipe::NamedPipeOptions;
-use crate::core::com::{ipc::CXLIpc, pipe::NamedPipes};
+use crate::allocator::CXL_ALLOC_MIN_SIZE;
+use crate::allocator::bitmap::CXLBitMapAlloc;
+use crate::com::barrier::{CXLBarrier, barrier_wait_all, set_global_barrier};
+use crate::com::pipe::NamedPipeOptions;
+use crate::com::{ipc::CXLIpc, pipe::NamedPipes};
+use crate::core::core::set_global_offset;
 use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID, get_machine_id};
-use crate::core::utils::set_global_offset;
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
 use crate::cxl_v2::SharedMemSegmentOptions;
 use crate::cxl_write_sync;
@@ -482,8 +482,8 @@ pub fn cxl_init(expected_hosts: u16) -> PersistantDataStructs {
 
 #[cfg(test)]
 mod test {
+    use crate::allocator::os::OSAlloc;
     use crate::core::Cacheline;
-    use crate::core::allocator::os::OSAlloc;
     use crate::core::host::set_machine_id;
     use crate::cxl::PersistantDataStructs;
     use allocator_api2::alloc::Allocator;

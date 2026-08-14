@@ -1,13 +1,10 @@
-use crate::core::Cacheline;
-use crate::core::allocator::MemOptions;
-use crate::core::allocator::opts::MemManager;
-use crate::core::com::ComOptions;
-use crate::core::com::opts::ComManager;
-use crate::core::host::LEADER_ID;
-use crate::core::host::PeerID;
-use crate::core::utils::ShmOffset;
-use crate::cxl::CXLSharedState;
-use crate::cxl::CXLSharedStateHeader;
+use crate::allocator::MemOptions;
+use crate::allocator::opts::MemManager;
+use crate::com::ComOptions;
+use crate::com::opts::ComManager;
+use crate::core::{Cacheline,ShmOffset};
+use crate::core::host::{LEADER_ID,PeerID};
+use crate::cxl::{CXLSharedState,CXLSharedStateHeader};
 use crate::utils::init_n_host_ids;
 use log::debug;
 
@@ -115,7 +112,7 @@ impl SharedMemSegmentOptions {
     }
 
     ///
-    pub fn checksum()->u64{
+    pub fn checksum() -> u64 {
         0x42
     }
 }
@@ -147,9 +144,7 @@ pub fn create_shared_memory_segment(
     size: usize,
     options: SharedMemSegmentOptions,
 ) -> CXLSharedMemSegment {
-    debug!(
-        "create_shared_memory_segment(base_cl={base_cl:p}, size={size}, options={options:?})"
-    );
+    debug!("create_shared_memory_segment(base_cl={base_cl:p}, size={size}, options={options:?})");
     //. Check if structs already present
     //      Check if they match what we expect
     // If not
@@ -261,7 +256,7 @@ impl CXLSharedState for CXLSharedMemSegment {
 #[cfg(test)]
 mod test {
     use crate::core::Cacheline;
-    use crate::core::allocator::os::OSAlloc;
+    use crate::allocator::os::OSAlloc;
     use crate::cxl_v2::{SharedMemSegmentOptions, create_shared_memory_segment};
     use allocator_api2::alloc::Allocator;
 

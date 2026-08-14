@@ -1,6 +1,6 @@
-use crate::core::allocator::common::CXL_ALLOC_MIN_SIZE;
+use crate::allocator::common::CXL_ALLOC_MIN_SIZE;
 use crate::core::host::{MAX_HOSTS, PeerID};
-use crate::core::mutex::CXLMutexImpl;
+use crate::mutex::CXLMutexImpl;
 use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::CXLSharedState;
 use crate::utils::align_down_mut;
@@ -324,8 +324,8 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::allocator::os::OSAlloc;
-    use crate::core::allocator::memory_management::{ExternalMemProvider, Flags, MemoryManager};
+    use crate::allocator::os::OSAlloc;
+    use crate::allocator::memory_management::{ExternalMemProvider, Flags, MemoryManager};
     use crate::utils::{DEFAULT_DEVDAX_MEM_SIZE, DEFAULT_DEVDAX_PATH, open_cxl_daxdev};
     use allocator_api2::alloc::{Allocator, Layout};
     use llfree::{Alloc, TREE_FRAMES, frame::Frame};

@@ -473,9 +473,10 @@ impl CXLSharedState for CXLIpc {
 #[cfg(test)]
 mod test {
     use crate::core::Cacheline;
-    use crate::core::com::ipc::{CXLIpc, CXLIpcOptions};
+    use crate::com::ipc::{CXLIpc, CXLIpcOptions};
     use crate::core::host::{PeerID, PeerMachineID, set_machine_id};
-    use crate::core::{allocator::os::OSAlloc, utils::set_global_offset};
+    use crate::allocator::os::OSAlloc;
+    use crate::core::set_global_offset;
     use crate::utils::open_test_cxl_dev;
     use std::sync::Arc;
     use std::thread;

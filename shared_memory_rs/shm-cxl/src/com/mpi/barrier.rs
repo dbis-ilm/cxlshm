@@ -189,7 +189,8 @@ impl CXLSharedState for CXLBarrier {
 mod test {
     use log::info;
     use super::*;
-    use crate::core::{allocator::os::OSAlloc, host::{PeerMachineID, set_machine_cnt, set_machine_id}, utils::set_global_offset};
+    use crate::allocator::os::OSAlloc;
+    use crate::core::{host::{PeerMachineID, set_machine_cnt, set_machine_id}, set_global_offset};
     use std::sync::Arc;
 
     #[test]
