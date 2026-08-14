@@ -310,19 +310,21 @@ where
             match bucket_offset == 0 {
                 true => {}
                 false => {
-                    let b = CXLHashMapBucket::from_cl_sync(
-                        Cacheline::ptr_from_offset(bucket_offset),
-                        self.alloc.clone(),
-                    )
-                    .unwrap();
-                    print!("[{bucket_offset}] elems: {} ", b.elem_counter);
-                    let elem_ptr = b.get_data_start() as *const u64;
-                    for i in (0..(b.elem_counter*2)).step_by(2) {
-                        let key = unsafe { *elem_ptr.add(i as usize) };
-                        let value = unsafe { *elem_ptr.add((i + 1) as usize) };
-                        print!(" ({:?}, {:?})", key, value);
+                    let meta = unsafe{*Cacheline::ptr_from_offset(bucket_offset)};
+                    if meta.d[0] != 0xb00b132  || meta.d[BUCKET_COUNTER_IDX] > 16 {
+                        print!("[{bucket_offset}] invalid state ");
+                    }else{
+                        let elem_counter = meta.d[BUCKET_COUNTER_IDX];
+                        let bucket_data = Cacheline::ptr_from_offset(bucket_offset+1);
+                        print!("[{bucket_offset}] elems: {} ", elem_counter);
+                        let elem_ptr = bucket_data as *const u64;
+                        for i in (0..(elem_counter*2)).step_by(2) {
+                            let key = unsafe { *elem_ptr.add(i as usize) };
+                            let value = unsafe { *elem_ptr.add((i + 1) as usize) };
+                            print!(" ({:?}, {:?})", key, value);
+                        }
+                        println!("");
                     }
-                    println!("");
                 }
             };
         }
