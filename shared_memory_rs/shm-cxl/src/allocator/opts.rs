@@ -83,7 +83,7 @@ impl MemManager {
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, options: MemOptions) -> Option<Self> {
-        let alloc = CXLBitMapAlloc::from_cl(base_cl);
+        let alloc = CXLBitMapAlloc::from_cl(base_cl).unwrap();
 
         Some(MemManager {
             base_cl,

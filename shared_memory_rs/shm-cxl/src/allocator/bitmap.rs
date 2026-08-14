@@ -1,21 +1,25 @@
-use crate::mutex::CXLMutexImpl;
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
-use crate::cxl::CXLSharedState;
+use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
+use crate::mutex::CXLMutexImpl;
 use allocator_api2::alloc::Allocator;
-use llfree::TreesLock;
 use log::trace;
-
 use std::{
     ops::{BitAnd, BitOr},
     ptr::NonNull,
 };
+
+const BLOCK_SIZE_IDX: usize = 7;
+const MEM_SIZE_IDX: usize = 6;
+const ALLOC_COUNTER_IDX: usize = 5;
 
 /// A CXL global Block allocator
 /// Bitmap of free blocks.
 /// Small improvment: keep track of local free blocks and use that to serve the next request.
 #[derive(Debug)]
 pub struct CXLBitMapAlloc {
+    pub base_cl: *mut Cacheline,
+
     // Local constants
     // ---------------
     // Params
@@ -43,14 +47,15 @@ pub struct CXLBitMapAlloc {
 impl CXLBitMapAlloc {
     ///
     pub fn try_new(
-        addr: *mut Cacheline,
+        base_cl: *mut Cacheline,
         block_size: usize,
         memory_size: usize,
         hosts: usize,
     ) -> Result<Self, allocator_api2::alloc::AllocError> {
         // Meta
-        cxl_write_sync!( (addr=>[(0, block_size), (1, memory_size), (2, hosts)]) );
-        let mut next_cl = unsafe { addr.add(1) };
+        cxl_typed_new_sync::<Self>(base_cl);
+        cxl_write_sync!( (base_cl=>[(ALLOC_COUNTER_IDX, 0), (MEM_SIZE_IDX, memory_size), (BLOCK_SIZE_IDX, block_size)]) );
+        let mut next_cl = unsafe { base_cl.add(1) };
         // Locks
         let lock = CXLMutexImpl::init(next_cl, hosts);
         next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
@@ -73,6 +78,7 @@ impl CXLBitMapAlloc {
 
         // Free Mem
         Ok(CXLBitMapAlloc {
+            base_cl,
             block_size,
             memory_size,
             bit_map_cls,
@@ -83,24 +89,30 @@ impl CXLBitMapAlloc {
         })
     }
 
-    pub fn from_cl(base: *mut Cacheline) -> Self {
-        let meta = cxl_read_cacheline_sync(base);
-        let mut next_cl = unsafe { base.add(1) };
-        let block_size = meta.d[0] as usize;
-        let memory_size = meta.d[1] as usize;
-        let bit_map_cls = memory_size.div_ceil(block_size).div_ceil((64 * 8) - 1);
-        let lock = CXLMutexImpl::from_cl_sync(next_cl).unwrap();
-        next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
-        let free_memory_start = unsafe { next_cl.add(bit_map_cls) };
-        CXLBitMapAlloc {
-            block_size,
-            memory_size,
-            bit_map_cls,
-            last_bit_map_cl_idx: 0,
-            lock,
-            bit_map_start: next_cl,
-            free_memory_start,
-        }
+    pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
+        cxl_typed_from_cl_sync(base_cl, |meta|{
+            let block_size = meta.d[BLOCK_SIZE_IDX] as usize;
+            let memory_size = meta.d[MEM_SIZE_IDX] as usize;
+
+            let mut next_cl = unsafe { base_cl.add(1) };
+            let lock = CXLMutexImpl::from_cl_sync(next_cl).unwrap();
+
+            let bit_map_cls = memory_size.div_ceil(block_size).div_ceil((64 * 8) - 1);
+            next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
+
+            let free_memory_start = unsafe { next_cl.add(bit_map_cls) };
+
+            CXLBitMapAlloc {
+                base_cl,
+                block_size,
+                memory_size,
+                bit_map_cls,
+                last_bit_map_cl_idx: 0,
+                lock,
+                bit_map_start: next_cl,
+                free_memory_start,
+            }
+        })
     }
 
     fn create_alloc_mask(start_bit_idx: usize, bit_count: usize) -> u64 {
@@ -143,6 +155,13 @@ impl CXLBitMapAlloc {
         trace!(
             "reserve_blocks: glob_start_bit_idx:{global_start_bit_idx} cl_idx:{cl_idx}[u64_idx:{u64_idx}][bit_offset:{u64_bit_offset}] -> {res:p} {requested_blocks}"
         );
+
+        let meta = cxl_read_cacheline_sync(self.base_cl);
+        cxl_write_sync!((
+            self.base_cl,
+            ALLOC_COUNTER_IDX,
+            meta.d[ALLOC_COUNTER_IDX] + 1
+        ));
 
         res
     }
@@ -331,10 +350,10 @@ unsafe impl Allocator for CXLBitMapAlloc {
 
 #[cfg(test)]
 mod tests {
-    use std::{alloc::Layout, collections::HashSet};
-    use crate::allocator::CXL_ALLOC_MIN_SIZE;
     use super::*;
+    use crate::allocator::CXL_ALLOC_MIN_SIZE;
     use log::*;
+    use std::{alloc::Layout, collections::HashSet};
 
     #[test]
     fn masks() {

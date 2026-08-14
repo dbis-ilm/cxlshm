@@ -434,7 +434,7 @@ impl PersistantDataStructs {
 
         // alloc state
         let cl_alloc = next_cl;
-        let alloc = CXLBitMapAlloc::from_cl(cl_alloc);
+        let alloc = CXLBitMapAlloc::from_cl(cl_alloc).unwrap();
 
         PersistantDataStructs {
             base: base_cl,
