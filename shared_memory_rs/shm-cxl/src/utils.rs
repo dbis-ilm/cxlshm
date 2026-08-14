@@ -146,7 +146,7 @@ pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
                 .to_string(),
         ),
     );
-    let mut mapoffset = parse_size(&env::var("CXL_MAPOFFSET").unwrap_or("0x0".to_string()));
+    let mapoffset = parse_size(&env::var("CXL_MAPOFFSET").unwrap_or("0x0".to_string()));
 
     // mmap
     let region = match mmap_cxl_dev(fd, mapsize, mapoffset) {
