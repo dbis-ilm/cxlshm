@@ -1,7 +1,7 @@
 use crate::core::allocator::CXL_ALLOC_MIN_SIZE;
 use crate::core::allocator::bitmap::CXLBitMapAlloc;
-use crate::core::com::ipc::CXLIpcOptions;
 use crate::core::com::barrier::{CXLBarrier, barrier_wait_all, set_global_barrier};
+use crate::core::com::pipe::NamedPipeOptions;
 use crate::core::com::{ipc::CXLIpc, pipe::NamedPipes};
 use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID, get_machine_id};
 use crate::core::utils::set_global_offset;
@@ -13,11 +13,9 @@ use std::mem::transmute;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-
 // ------------------------------------------------------
 // CXL Shared Memory Data Structures
 // ------------------------------------------------------
-
 
 /// A trait that enables CXL functionality for shared data structures
 /// Implementing it allows using cxl_typed_* functions to have
@@ -35,11 +33,9 @@ pub trait CXLSharedState {
     fn get_cxl_type_id() -> u64;
 }
 
-
 // ------------------------------------------------------
 // CXL Shared Memory Data Structures
 // ------------------------------------------------------
-
 
 const TYPE_ID_IDX: usize = 0;
 const REF_COUNTER_IDX: usize = 1;
@@ -99,7 +95,7 @@ pub fn cxl_typed_drop_guard<S: CXLSharedState>(base_cl: *mut Cacheline) -> bool 
 }
 
 /// How many cachelines this object requires at runtime
-pub fn cxl_typed_get_size_cl<S: CXLSharedState>(base_cl: *mut Cacheline)->u64{
+pub fn cxl_typed_get_size_cl<S: CXLSharedState>(base_cl: *mut Cacheline) -> u64 {
     cxl_read_cacheline_sync(base_cl).d[OBJ_SIZE_IDX]
 }
 
@@ -335,22 +331,33 @@ impl PersistantDataStructs {
         // Barrier state structure
         let cl_barrier = next_cl;
         let barrier = CXLBarrier::init(cl_barrier, options.com.barrier_opts);
-        next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
+        next_cl = unsafe { next_cl.add(barrier.required_cxl_shared_state_cachelines()) };
         set_global_barrier(barrier);
-        debug!("PersistantDataStructs::init()   Barrier: {cl_barrier:p} <-> {next_cl:p}");
+        debug!(
+            "PersistantDataStructs::init()   Barrier: [{}] <-> [{}]",
+            Cacheline::ptr_to_offset(cl_barrier),
+            Cacheline::ptr_to_offset(next_cl)
+        );
 
         // IPC state structure
         let cl_ipc = next_cl;
         let ipc = CXLIpc::init(cl_ipc, options.com.ipc_opts);
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
-        debug!("PersistantDataStructs::init()   IPC: {cl_ipc:p} <-> {next_cl:p}");
+        debug!(
+            "PersistantDataStructs::init()   IPC: [{}] <-> [{}]",
+            Cacheline::ptr_to_offset(cl_ipc),
+            Cacheline::ptr_to_offset(next_cl)
+        );
 
         // Named pipes stuff
         let cl_named_pipes_base = next_cl;
-        let named_pipes = NamedPipes::init(cl_named_pipes_base);
+        let np_config = NamedPipeOptions::default();
+        let named_pipes = NamedPipes::init(cl_named_pipes_base, np_config);
         next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
         debug!(
-            "PersistantDataStructs::init()   NamedPipes: {cl_named_pipes_base:p} <-> {next_cl:p}"
+            "PersistantDataStructs::init()   NamedPipes: [{}] <-> [{}]",
+            Cacheline::ptr_to_offset(cl_named_pipes_base),
+            Cacheline::ptr_to_offset(next_cl)
         );
 
         // Last is the Allocator
@@ -405,7 +412,7 @@ impl PersistantDataStructs {
         // Barrier state structure
         let cl_barrier = next_cl;
         let barrier = CXLBarrier::from_cl(cl_barrier, options.com.barrier_opts).unwrap();
-        next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
+        next_cl = unsafe { next_cl.add(barrier.required_cxl_shared_state_cachelines()) };
         //#[cfg(not(test))]
         set_global_barrier(barrier);
         debug!("PersistantDataStructs::from_cl_sync()   Barrier: {cl_barrier:p} <-> {next_cl:p}");
@@ -418,7 +425,8 @@ impl PersistantDataStructs {
 
         // Named pipes stuff
         let cl_named_pipes_base = next_cl;
-        let named_pipes = NamedPipes::from_cl_sync(cl_named_pipes_base).unwrap();
+        let np_config = NamedPipeOptions::default();
+        let named_pipes = NamedPipes::from_cl_sync(cl_named_pipes_base, np_config).unwrap();
         next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
         debug!(
             "PersistantDataStructs::from_cl_sync()   NamedPipes: {cl_named_pipes_base:p} <-> {next_cl:p}"

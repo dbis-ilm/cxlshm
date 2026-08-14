@@ -172,14 +172,13 @@ impl CXLBarrier {
 
 impl CXLSharedState for CXLBarrier {
     fn required_cxl_shared_state_cachelines_static() -> usize {
-        // Header + 1 per Host
-        1 + MAX_HOSTS
+        unimplemented!()
     }
     fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        CXLBarrier::required_cxl_shared_state_cachelines_static()
+        unimplemented!()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        CXLBarrier::required_cxl_shared_state_cachelines_static()
+        self.options.required_cachelines()
     }
     fn get_cxl_type_id() -> u64 {
         0x34567321

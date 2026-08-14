@@ -1,6 +1,7 @@
 pub mod two_host;
 pub mod n_host;
 pub mod common;
+pub mod opts;
 
 ///
 pub type CXLMutexImpl = n_host::TournamentPetersonLock;

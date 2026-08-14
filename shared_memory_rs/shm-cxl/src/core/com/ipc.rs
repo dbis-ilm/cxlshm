@@ -11,14 +11,12 @@
 //!   index 5:  3 -> 2
 //!
 
-use crate::core::com::barrier::CXLBarrierOptions;
 use crate::core::host::{self, MAX_HOSTS, PeerID, PeerMachineID};
 use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::core::{CXLRBParams, Cacheline, RBSlice};
 use crate::cxl::cxl_typed_new_sync;
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync};
 use crate::cxl_v2::CXLSizedObject;
-use crate::cxl_write_sync;
 use allocator_api2::alloc::Allocator;
 use anyhow::{Result, anyhow};
 use log::{debug, info, trace};
@@ -82,7 +80,7 @@ pub struct CXLIpc {
     writers: Vec<Option<CXLRingBuffer>>,
     readers: Vec<Option<CXLRingBuffer>>,
 
-    options: CXLIpcOptions,
+    pub options: CXLIpcOptions,
 }
 
 impl CXLIpc {
@@ -465,10 +463,7 @@ impl CXLSharedState for CXLIpc {
         unimplemented!()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        // Header + (N * (N-1)) * Ringbuffer for full mesh of N hosts.
-        // We have unidirectional buffers requiring two per connection.
-        let rings_needed = (self.n_hosts * (self.n_hosts.saturating_sub(1))) as usize;
-        1 + (rings_needed * 0) // TODO
+        self.options.required_cachelines()
     }
     fn get_cxl_type_id() -> u64 {
         1234

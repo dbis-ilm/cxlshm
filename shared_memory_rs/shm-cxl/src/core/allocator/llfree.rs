@@ -86,7 +86,7 @@ impl<'a> CXLAlloc<'a> {
 
         // Lock
         let cl_tpl = next_cl;
-        let lock_cachelines = CXLMutexImpl::calc_size(MAX_HOSTS);
+        let lock_cachelines = 32;//;CXLMutexImpl::calc_size(MAX_HOSTS);
         next_cl = unsafe { next_cl.add(lock_cachelines) };
 
         // Cast all required pointers for metadata management

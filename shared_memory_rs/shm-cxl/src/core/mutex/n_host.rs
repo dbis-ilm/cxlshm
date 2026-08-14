@@ -219,12 +219,6 @@ impl CXLSharedState for TournamentPetersonLock {
 }
 
 impl TournamentPetersonLock {
-    /// Returns amount of cachelines required to create this struct for `hosts`
-    pub fn calc_size(hosts: usize) -> usize {
-        1 + ((hosts + (hosts / 2))
-            * PetersonLightLock::required_cxl_shared_state_cachelines_static())
-    }
-
     pub fn print_state(&self) {
         for i in 0..self.hosts {
             let p = PetersonLightLock::from_ptr(unsafe { self.state.add(i * 3) }, 0);
