@@ -4,7 +4,7 @@ pub mod common;
 pub mod opts;
 
 ///
-pub type CXLMutexImpl = n_host::TournamentPetersonLock;
+pub type CXLMutexImpl = n_host::BakeryLock;
 
 pub use common::CXLMutexGuarded;
 pub use common::CXLMutexGuard;

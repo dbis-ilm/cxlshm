@@ -1,6 +1,6 @@
 use crate::core::mutex::CXLMutexImpl;
 use crate::core::{
-    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync, range_invalidate,
+    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync, load_and_store_fence, range_invalidate, range_invalidate_sync,
 };
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
@@ -301,6 +301,31 @@ where
                 .invalidate(),
             };
         }
+        load_and_store_fence();
+    }
+
+    pub fn print(&self) {
+        for i in 0..self.buckets {
+            let bucket_offset = self.get_bucket_offset_sync(i as usize);
+            match bucket_offset == 0 {
+                true => {}
+                false => {
+                    let b = CXLHashMapBucket::from_cl_sync(
+                        Cacheline::ptr_from_offset(bucket_offset),
+                        self.alloc.clone(),
+                    )
+                    .unwrap();
+                    print!("[{bucket_offset}] elems: {} ", b.elem_counter);
+                    let elem_ptr = b.get_data_start() as *const u64;
+                    for i in (0..(b.elem_counter*2)).step_by(2) {
+                        let key = unsafe { *elem_ptr.add(i as usize) };
+                        let value = unsafe { *elem_ptr.add((i + 1) as usize) };
+                        print!(" ({:?}, {:?})", key, value);
+                    }
+                    println!("");
+                }
+            };
+        }
     }
 
     /*pub fn full_flush(&self) {
@@ -426,7 +451,7 @@ where
     pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>) -> Option<Self> {
         cxl_typed_from_cl_sync::<Self>(base_cl, |meta| CXLHashMapBucket {
             alloc_base: base_cl,
-            alloc_size_bytes: meta.d[1],
+            alloc_size_bytes: meta.d[BUCKET_CAPACITY_IDX],
             elem_counter: meta.d[BUCKET_COUNTER_IDX],
             alloc,
         })
@@ -434,16 +459,21 @@ where
 
     ///Inserts the given Elment into CXL shared memory
     pub fn insert_sync(&self, key: u64, value: u64) {
+        // This can hold 4 pairs of key+value per Cacheline.
         let free_space_cl = unsafe { self.get_data_start().add((self.elem_counter / 4) as usize) };
+        // Read the one that contains the next empty slot
         let mut cl = cxl_read_cacheline_sync(free_space_cl);
+        // Calc the index of the next empty slot
         let kv_pair = (self.elem_counter % 4) as usize * 2;
+        // Update the target values
         cl.d[kv_pair] = key;
         cl.d[kv_pair + 1] = value;
+        // Write back
         cxl_write_cl_sync(free_space_cl, &cl);
 
         trace!(
             "bucket::insert(k:{key} v:{value}) -> elem_counter:{} free_space_cl:{free_space_cl:p}:{cl:?}",
-            self.elem_counter
+            self.elem_counter + 1,
         );
 
         // Update shared state
@@ -466,8 +496,9 @@ where
         // Iterate keys
         let mut kv_pairs_visited = 0;
         for cl_counter in 0..self.elem_counter.div_ceil(4) {
-            let cl: Cacheline = unsafe { *(data_ptr.add(cl_counter as usize)) };
-            //cxl_read_cacheline(unsafe { data_ptr.add(cl_counter as usize) });
+            // Even if you call invalidate_sync before this doesnt work...
+            //let cl: Cacheline = unsafe { *(data_ptr.add(cl_counter as usize)) };
+            let cl = cxl_read_cacheline_sync(unsafe { data_ptr.add(cl_counter as usize) });
             trace!("bucket::get_values(key:{key}) -> {cl:?}");
             for kv_pair_idx in (0..8).step_by(2) {
                 if cl.d[kv_pair_idx] == key {

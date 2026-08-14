@@ -96,7 +96,7 @@ fn run_tournament(
 }
 
 fn run_bakery(cxl_mem: *mut Cacheline, mem: *mut Cacheline, myid: u16, n: usize, nhosts: usize) {
-    let l = BakeryLock::init(cxl_mem);
+    let l = BakeryLock::init(cxl_mem, nhosts);
     let stepcnt: usize;
     if myid == 0 {
         stepcnt = n - (nhosts - 1) * (n / nhosts);

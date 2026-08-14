@@ -340,28 +340,50 @@ unsafe impl Sync for TournamentPetersonLock {}
 /// Alternative implementation
 /// ---------------------------------
 
+#[derive(Debug)]
 pub struct BakeryLock {
     myid: u16,
     entering: [*mut Cacheline; MAX_HOSTS],
     number: [*mut Cacheline; MAX_HOSTS],
+    pub hosts: usize,
 }
 
 impl BakeryLock {
-    pub fn init(base_ptr: *mut Cacheline) -> BakeryLock {
+    pub fn init(base_cl: *mut Cacheline, hosts: usize) -> BakeryLock {
+        cxl_typed_new_sync::<Self>(base_cl);
+        let lock_start_cl = unsafe { base_cl.add(1) };
         let mut r = BakeryLock {
             myid: get_machine_id() - 1,
-            entering: [base_ptr; MAX_HOSTS],
-            number: [base_ptr; MAX_HOSTS],
+            entering: [0 as *mut Cacheline; MAX_HOSTS],
+            number: [0 as *mut Cacheline; MAX_HOSTS],
+            hosts: MAX_HOSTS,
         };
         for i in 0..MAX_HOSTS {
-            r.entering[i] = unsafe { base_ptr.add(i) };
-            r.number[i] = unsafe { base_ptr.add(i + MAX_HOSTS) };
+            r.entering[i] = unsafe { lock_start_cl.add(i) };
+            r.number[i] = unsafe { lock_start_cl.add(i + MAX_HOSTS) };
             cxl_write_cl_sync(r.number[i], &Cacheline::from_b0(0));
             cxl_write_cl_sync(r.entering[i], &Cacheline::from_b0(0));
         }
-        //cxl_write_cl(r.entering[r.myid as usize], &Cacheline::from_b0(0));
         r
     }
+
+    pub fn from_cl_sync(base_cl: *mut Cacheline) -> Option<BakeryLock> {
+        cxl_typed_from_cl_sync(base_cl, |_meta| {
+            let lock_start_cl = unsafe { base_cl.add(1) };
+            let mut r = BakeryLock {
+                myid: get_machine_id() - 1,
+                entering: [0 as *mut Cacheline; MAX_HOSTS],
+                number: [0 as *mut Cacheline; MAX_HOSTS],
+                hosts: MAX_HOSTS,
+            };
+            for i in 0..MAX_HOSTS {
+                r.entering[i] = unsafe { lock_start_cl.add(i) };
+                r.number[i] = unsafe { lock_start_cl.add(i + MAX_HOSTS) };
+            }
+            r
+        })
+    }
+
     /// Blocking call to get the lock.
     pub fn lock(&self) {
         cxl_write_cl_sync(self.entering[self.myid as usize], &Cacheline::from_b0(1));
@@ -399,6 +421,31 @@ impl BakeryLock {
     /// Unlock the lock.
     pub fn unlock(&self) {
         cxl_write_cl_sync(self.number[self.myid as usize], &Cacheline::from_b0(0));
+    }
+}
+
+impl TreesLock for BakeryLock {
+    fn lock(&self) {
+        self.lock();
+    }
+    fn unlock(&self) {
+        self.unlock();
+    }
+}
+
+impl CXLSharedState for BakeryLock {
+    fn required_cxl_shared_state_cachelines_static() -> usize {
+        unimplemented!()
+    }
+    fn required_cxl_shared_state_cachelines_n(n: usize) -> usize {
+        // Header + (1 Turn + 1 Flag) per Host
+        1 + (2 * MAX_HOSTS)
+    }
+    fn required_cxl_shared_state_cachelines(&self) -> usize {
+        1 + (2 * MAX_HOSTS)
+    }
+    fn get_cxl_type_id() -> u64 {
+        0x666
     }
 }
 
