@@ -1,7 +1,9 @@
 pub mod cxl_mpi;
+pub mod cxl_ipc;
 mod cxl_shared;
 
 pub use cxl_mpi::run_synthetic_kmeans_cxl;
+pub use cxl_ipc::run_synthetic_kmeans_cxl_ipc;
 
 #[derive(Debug, Clone)]
 pub struct KMeansConfig {

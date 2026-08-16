@@ -8,6 +8,9 @@ members = [
     "playground/dimes2026",
     "playground/cidr2027",
     "playground/graphs",
+    "playground/kmeans",
+    "playground/stencil",
+    "playground/matmul",
     #"playground/datafusion/query-driven-index",
     #"playground/datafusion/distributed_hash_join",
 ]

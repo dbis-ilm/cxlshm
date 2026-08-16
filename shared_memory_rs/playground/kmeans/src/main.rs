@@ -1,7 +1,7 @@
-use clap::Parser;
-use kmeans::{KMeansConfig, kmeans, run_synthetic_kmeans_cxl, synthetic_blobs};
+use clap::{Parser, ValueEnum};
+use kmeans::{KMeansConfig, kmeans, run_synthetic_kmeans_cxl, run_synthetic_kmeans_cxl_ipc, synthetic_blobs};
 use shm_cxl::core::host::get_machine_id;
-use std::time;
+use std::{default, time};
 
 // single host
 //  cargo build -p kmeans
@@ -12,8 +12,17 @@ use std::time;
 // export CXL_MAPOFFSET=0x600000000
 // export CXL_MAPSIZE=32G
 // ./target/debug/kmeans --points 256 --dim 2 --k 3 --seed 7 --cxl-hosts 2
+// ./target/debug/kmeans --points 256 --dim 2 --k 3 --seed 7 --cxl-hosts 3 --cxl-mode shared
+// ./target/debug/kmeans --points 256 --dim 2 --k 3 --seed 7 --cxl-hosts 3 --cxl-mode ipc
+
 // ./target/debug/kmeans --points 256 --dim 2 --k 3 --seed 7 --cxl-hosts 3
 
+#[derive(Debug, Clone, Copy, ValueEnum, Default)]
+enum CxlMode {
+    #[default]
+    Shared,
+    Ipc,
+}
 
 #[derive(Debug, Parser)]
 struct Cli {
@@ -43,6 +52,9 @@ struct Cli {
 
     #[arg(long, default_value_t = 0)]
     cxl_hosts: u16,
+
+   #[arg(long, value_enum, default_value_t = CxlMode::Shared)]
+    cxl_mode: CxlMode,
 }
 
 fn main() {
@@ -58,14 +70,26 @@ fn main() {
 
     if args.cxl_hosts >= 2 {
         let start = time::SystemTime::now();
-        let result = run_synthetic_kmeans_cxl(
-            args.points,
-            args.dim,
-            blobs,
-            args.spread,
-            &config,
-            args.cxl_hosts,
-        );
+        let result = match args.cxl_mode {
+            CxlMode::Shared => run_synthetic_kmeans_cxl(
+                args.points,
+                args.dim,
+                blobs,
+                args.spread,
+                &config,
+                args.cxl_hosts,
+            ),
+
+            CxlMode::Ipc => run_synthetic_kmeans_cxl_ipc(
+                args.points,
+                args.dim,
+                blobs,
+                args.spread,
+                &config,
+                args.cxl_hosts,
+            ),
+        };
+
         if get_machine_id() == 1 {
             println!("Args: {args:?}");
             println!(
