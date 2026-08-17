@@ -6,6 +6,7 @@ use crate::cxl_v2::CXLSizedObject;
 use allocator_api2::alloc::Allocator;
 use log::{trace,debug};
 use std::sync::{Arc,OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::alloc::Layout;
 
 static GLOBAL_BARRIER: OnceLock<CXLBarrier> = OnceLock::new();
@@ -70,6 +71,8 @@ pub struct CXLBarrier {
 
     cached_idx: u16, // The cacheline index used by this host
 
+    generation: AtomicU64,
+
     options: CXLBarrierOptions,
 }
 
@@ -105,6 +108,7 @@ impl CXLBarrier {
         let p = CXLBarrier {
             base_cl,
             cached_idx: id,
+            generation: AtomicU64::new(0),
             options,
         };
         // CL[0]
@@ -127,6 +131,7 @@ impl CXLBarrier {
             CXLBarrier {
                 base_cl,
                 cached_idx: id,
+                generation: AtomicU64::new(0),
                 options,
             }
         })
@@ -139,6 +144,7 @@ impl CXLBarrier {
 
     /// Blocks until `nhosts` have entered this barrier.
     pub fn wait_for(&self, nhosts: u16) {
+        let g = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
         if self.cached_idx == 0 {
             // I'm the coordinator
             if nhosts == 1{
@@ -146,26 +152,25 @@ impl CXLBarrier {
                 return;
             }
             debug!("[{:#}] CXLBarrier::waitfor(nhosts={nhosts}) -> Coordinator idx:{}", self.cached_idx, Cacheline::ptr_to_offset(self.base_cl));
-            cxl_write_sync!((self.start_cl(), 0, 1)); // Tell others to sync
             loop {
                 // wait on all others
                 let mut cnt = 0;
                 for idx in 1..MAX_HOSTS {
-                    cnt += cxl_read_cacheline_sync(unsafe { self.start_cl().add(idx) }).d[0]
+                    if cxl_read_cacheline_sync(unsafe { self.start_cl().add(idx) }).d[0] == g {
+                        cnt += 1;
+                    }
                 }
                 if cnt == (nhosts - 1) as u64 {
                     break;
                 }
             }
-            cxl_write_sync!((self.start_cl(), 0, 0)); // release all waiting
+            cxl_write_sync!((self.start_cl(), 0, g)); // release all waiting
         } else {
             debug!("[{:#}] CXLBarrier::waitfor(nhosts={nhosts}) -> idx:{}", self.cached_idx, Cacheline::ptr_to_offset(self.base_cl));
             // I'm another node
-            while cxl_read_cacheline_sync(self.start_cl()).d[0] != 1 {} //wait on coordinator
             let my_barrier_cl = unsafe { self.start_cl().add(self.cached_idx.into()) };
-            cxl_write_sync!((my_barrier_cl, 0, 1)); // I'm here
-            while cxl_read_cacheline_sync(self.start_cl()).d[0] == 1 {} //wait on coordinator open
-            cxl_write_sync!((my_barrier_cl, 0, 0)); // reset to waiting
+            cxl_write_sync!((my_barrier_cl, 0, g)); // I'm here
+            while cxl_read_cacheline_sync(self.start_cl()).d[0] < g {} //wait on coordinator
         }
     }
 }
