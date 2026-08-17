@@ -1,6 +1,6 @@
 use shm_cxl::allocator_api2::alloc::Allocator;
-use shm_cxl::core::mutex::CXLMutexImpl;
-use shm_cxl::core::mutex::common::TreesLock;
+use shm_cxl::mutex::CXLMutexImpl;
+use shm_cxl::mutex::common::TreesLock;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::{
     cxl_read_cacheline_sync, flush_sync, invalidate_sync, range_flush_sync, range_invalidate_sync,

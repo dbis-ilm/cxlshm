@@ -313,10 +313,10 @@ impl<T, A: Allocator> CXLSharedState for CXLVector<T, A> {
 
 #[cfg(test)]
 mod test {
-    use log::trace;
-
     use super::CXLVector;
-    use crate::core::{allocator::os::OSAlloc, utils::set_global_offset};
+    use crate::allocator::os::OSAlloc;
+    use crate::core::set_global_offset;
+    use log::trace;
     use std::sync::Arc;
 
     #[test]

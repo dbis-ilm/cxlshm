@@ -1,25 +1,16 @@
 use cidr2027::utils::Cli;
 use clap::Parser;
 use shm_cxl::core::Cacheline;
-use shm_cxl::core::com::ipc::CXLIpc;
+use shm_cxl::com::barrier::barrier_wait_all;
+use shm_cxl::com::ipc::CXLIpc;
 use shm_cxl::core::host::set_machine_id;
 use shm_cxl::core::host::{PeerMachineID, get_machine_id};
 use shm_cxl::cxl::PersistantDataStructs;
-use shm_cxl::mpi::barrier_wait_all;
 use shm_cxl::utils::init_n_host_ids;
 use shm_cxl::utils::open_test_cxl_dev;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use std::{thread, time};
-
-// TODO Ringbuffer <HostID, Payload>
-// Benchmark der msg/s zeigt?
-
-fn dist_vec() {
-    // CXLock<CXLVec>> -> Jeder Host haut 1000 Werte da rein
-    //
-    // Am Ende checken ob korrekt
-}
 
 #[derive(Default)]
 struct Runtimedata {
@@ -37,12 +28,7 @@ struct RuntimedataConsumer {
 }
 
 // Jeder Host schickt jedem anderen Host X Werte
-fn dist_buffers_producer(
-    tid: usize,
-    args: &Cli,
-    ipc: &mut CXLIpc,
-    rt: Arc<RwLock<Runtimedata>>,
-) {
+fn dist_buffers_producer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedata>>) {
     println!("Producer {tid} using ipc at {:p}", ipc.get_base_cl());
 
     let start = time::SystemTime::now();
@@ -56,7 +42,6 @@ fn dist_buffers_producer(
             let target_peer = h as PeerMachineID;
             let msg = Cacheline::from_b0(i as u64);
             loop {
-
                 let res = ipc.try_send_to(target_peer, &msg);
 
                 if res.is_ok() {
@@ -125,10 +110,12 @@ fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
 
-    let (dev, size) = open_test_cxl_dev();
     if args.num_hosts < 2 {
         panic!("Must use at least 2 hosts");
     }
+
+    let (dev, size) = open_test_cxl_dev();
+
     init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
 
     let mut persist: PersistantDataStructs;
@@ -143,7 +130,10 @@ fn main() {
 
     barrier_wait_all();
 
-    println!("Running... target={} msgs per host init={:?}", args.msgs, persist.header.init_timestamp);
+    println!(
+        "Running... target={} msgs per host init={:?}",
+        args.msgs, persist.header.init_timestamp
+    );
 
     let rt_prod = Arc::new(RwLock::new(Runtimedata::default()));
     let d = RuntimedataConsumer {
@@ -153,6 +143,8 @@ fn main() {
         lock: Mutex::new(0),
     };
     let rt_consumer = Arc::new(RwLock::new(d));
+
+    let base_cl = persist.ipc.get_base_cl() as u64;
 
     // Observer thread
     let timer = timer::Timer::new();
@@ -197,7 +189,9 @@ fn main() {
         let rt_consumer_clone = rt_consumer.clone();
         threads.push(thread::spawn(move || {
             set_machine_id(this_machine_id);
-            let mut ipc = CXLIpc::from_cl_sync(base_cl as *mut Cacheline).unwrap();
+            let mut ipc =
+                CXLIpc::from_cl_sync(base_cl as *mut Cacheline, persist.options.com.ipc_opts)
+                    .unwrap();
             dist_buffer_consumer(i, &args2, &mut ipc, rt_consumer_clone);
         }));
     }
@@ -209,7 +203,9 @@ fn main() {
 
         threads.push(thread::spawn(move || {
             set_machine_id(this_machine_id);
-            let mut ipc = CXLIpc::from_cl_sync(base_cl as *mut Cacheline).unwrap();
+            let mut ipc =
+                CXLIpc::from_cl_sync(base_cl as *mut Cacheline, persist.options.com.ipc_opts)
+                    .unwrap();
             dist_buffers_producer(i, &args2, &mut ipc, rt_prod_clone);
         }));
     }

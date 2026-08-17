@@ -7,7 +7,7 @@ use shm_cxl::core::{
     Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync, range_flush_sync, range_invalidate_sync,
 };
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
-use shm_cxl::mpi::barrier::barrier_wait_all;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 
 const DIST_MAGIC: u64 = 0x5354_454e_4349_4c31;
 

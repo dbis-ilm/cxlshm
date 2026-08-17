@@ -22,7 +22,7 @@ use graphs::utils::{
 };
 use shm_cxl::core::host::{PeerMachineID, get_machine_id};
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
-use shm_cxl::mpi::barrier::barrier_wait_all;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use std::process::exit;
 use std::time::{self, Duration};
 

@@ -2,9 +2,9 @@ use crate::primitives::{ShmU64Array, UNVISITED, alloc_cachelines, alloc_u64_regi
 use crate::utils::{Csr, edge_weight};
 use shm_cxl::allocator_api2::alloc::Allocator;
 use shm_cxl::core::Cacheline;
-use shm_cxl::core::com::ipc::CXLIpc;
+use shm_cxl::com::ipc::CXLIpc;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
-use shm_cxl::mpi::barrier::barrier_wait_all;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 
 const BATCH: usize = 3;
 

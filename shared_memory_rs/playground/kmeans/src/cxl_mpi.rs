@@ -6,7 +6,7 @@ use crate::{
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id};
 use shm_cxl::cxl::cxl_init;
-use shm_cxl::mpi::barrier::barrier_wait_all;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 
 pub fn run_synthetic_kmeans_cxl(
     n_points: usize,

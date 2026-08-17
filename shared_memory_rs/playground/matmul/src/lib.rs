@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::core::{cxl_read_cacheline_sync, cxl_write_cl_sync};
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
-use shm_cxl::mpi::barrier::barrier_wait_all;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 
 const MATMUL_MAGIC: u64 = 0x4d41_544d_554c_3031; // "MATMUL01"
 

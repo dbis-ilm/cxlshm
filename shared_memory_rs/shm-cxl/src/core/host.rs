@@ -59,6 +59,7 @@ pub fn set_machine_id(my_id: u16) {
 }
 
 pub const MAX_HOSTS: usize = 4;
+pub const LEADER_ID: usize = 1;
 
 pub type PeerMachineID = u16;
 

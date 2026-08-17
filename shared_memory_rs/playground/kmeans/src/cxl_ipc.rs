@@ -4,7 +4,7 @@ use crate::{
     partition_range, synthetic_blobs, update_centers_distributed, validate_input,
 };
 use shm_cxl::core::{Cacheline};
-use shm_cxl::core::com::ipc::CXLIpc;
+use shm_cxl::com::ipc::CXLIpc;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::cxl::cxl_init;
 

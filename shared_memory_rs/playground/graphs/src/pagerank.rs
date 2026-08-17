@@ -3,7 +3,7 @@ use crate::utils::Csr;
 use shm_cxl::allocator_api2::alloc::Allocator;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id};
-use shm_cxl::mpi::barrier::barrier_wait_all;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 
 fn round_up8(x: usize) -> usize {
     x.div_ceil(8) * 8

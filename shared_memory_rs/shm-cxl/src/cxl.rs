@@ -1,12 +1,13 @@
-use crate::core::allocator::CXL_ALLOC_MIN_SIZE;
-use crate::core::allocator::bitmap::CXLBitMapAlloc;
-use crate::core::com::ipc::CXLIpcOptions;
-use crate::core::com::{ipc::CXLIpc, pipe::NamedPipes};
-use crate::core::host::{MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID, get_machine_id};
-use crate::core::utils::set_global_offset;
+use crate::allocator::CXL_ALLOC_MIN_SIZE;
+use crate::allocator::bitmap::CXLBitMapAlloc;
+use crate::com::barrier::{CXLBarrier, barrier_wait_all, set_global_barrier};
+use crate::com::pipe::NamedPipeOptions;
+use crate::com::{ipc::CXLIpc, pipe::NamedPipes};
+use crate::core::core::set_global_offset;
+use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID, get_machine_id};
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
+use crate::cxl_v2::SharedMemSegmentOptions;
 use crate::cxl_write_sync;
-use crate::mpi::barrier::{CXLBarrier, set_global_barrier, barrier_wait_all};
 use log::debug;
 use std::mem::transmute;
 use std::sync::Arc;
@@ -32,10 +33,15 @@ pub trait CXLSharedState {
     fn get_cxl_type_id() -> u64;
 }
 
+// ------------------------------------------------------
+// CXL Shared Memory Data Structures
+// ------------------------------------------------------
+
 const TYPE_ID_IDX: usize = 0;
 const REF_COUNTER_IDX: usize = 1;
+const OBJ_SIZE_IDX: usize = 2;
 
-pub const CUSTOM_FIELD_IDX_START: usize = 2;
+pub const CUSTOM_FIELD_IDX_START: usize = 3;
 pub const CUSTOM_FIELD_IDX_END: usize = 7;
 
 /// Creates the allocation metadata for a newly created data structure.
@@ -44,6 +50,14 @@ pub fn cxl_typed_new_sync<S: CXLSharedState>(base_cl: *mut Cacheline) {
     cxl_write_sync!((base_cl => [
         (TYPE_ID_IDX, S::get_cxl_type_id()),
         (REF_COUNTER_IDX, 1)
+    ]));
+}
+
+pub fn cxl_new_sized_obj<S: CXLSharedState>(base_cl: *mut Cacheline, obj_size: u64) {
+    cxl_write_sync!((base_cl => [
+        (TYPE_ID_IDX, S::get_cxl_type_id()),
+        (REF_COUNTER_IDX, 1),
+        (OBJ_SIZE_IDX, obj_size)
     ]));
 }
 
@@ -78,6 +92,11 @@ pub fn cxl_typed_drop_guard<S: CXLSharedState>(base_cl: *mut Cacheline) -> bool 
         cxl_write_sync!((base_cl, REF_COUNTER_IDX, updated_ref_counter));
         if updated_ref_counter > 1 { false } else { true }
     }
+}
+
+/// How many cachelines this object requires at runtime
+pub fn cxl_typed_get_size_cl<S: CXLSharedState>(base_cl: *mut Cacheline) -> u64 {
+    cxl_read_cacheline_sync(base_cl).d[OBJ_SIZE_IDX]
 }
 
 /// Allows interaction with the shared state stored in CXL shared memory
@@ -179,13 +198,13 @@ impl CXLSharedStateHeader {
         cxl_write_sync!(
             (base_cl => [
                 (0, CXLSharedStateHeader::MAGIC),
-                (1, 1), // ID of the machine that runs the init. 1 for now as only host 1 calls this.
+                (1, LEADER_ID), // ID of the machine that runs the init.
                 (2, 0), // Magic2
                 (3, shared_memory_size),
                 (4, num_hosts),
                 (5, t.as_secs()), // tv_sec
                 (6, t.subsec_nanos()), // tv_nsec
-                (7, 7) // unused
+                (7, 7) // TODO use this as a version information?
             ])
         );
 
@@ -254,6 +273,9 @@ pub struct PersistantDataStructs {
     // Owns all remaining memory
     cl_alloc: *mut Cacheline,
     pub alloc: Arc<CXLBitMapAlloc>,
+
+    // To ease the use of options for now until we switch to v2
+    pub options: SharedMemSegmentOptions,
 }
 impl PersistantDataStructs {
     pub fn print_state(&self) {
@@ -297,36 +319,51 @@ impl PersistantDataStructs {
 
         set_global_offset(base_cl as u64);
 
+        let options = SharedMemSegmentOptions::default().with_hosts(MAX_HOSTS);
+
         // First Element is the header
         let header_cl = base_cl;
-        let header = CXLSharedStateHeader::init(header_cl, cxl_shm_size, MAX_HOSTS as u16);
+        let header = CXLSharedStateHeader::init(header_cl, cxl_shm_size, options.num_hosts as u16);
         let mut next_cl = unsafe {
             header_cl.add(CXLSharedStateHeader::required_cxl_shared_state_cachelines_static())
         };
 
         // Barrier state structure
         let cl_barrier = next_cl;
-        let barrier = CXLBarrier::init(cl_barrier);
-        next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
+        let barrier = CXLBarrier::init(cl_barrier, options.com.barrier_opts);
+        next_cl = unsafe { next_cl.add(barrier.required_cxl_shared_state_cachelines()) };
         set_global_barrier(barrier);
-        debug!("PersistantDataStructs::init()   Barrier: {cl_barrier:p} <-> {next_cl:p}");
+        debug!(
+            "PersistantDataStructs::init()   Barrier: [{}] <-> [{}]",
+            Cacheline::ptr_to_offset(cl_barrier),
+            Cacheline::ptr_to_offset(next_cl)
+        );
 
         // IPC state structure
         let cl_ipc = next_cl;
-        let ipc = CXLIpc::init(cl_ipc, header.num_hosts as usize, CXLIpcOptions::default());
+        let ipc = CXLIpc::init(cl_ipc, options.com.ipc_opts);
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
-        debug!("PersistantDataStructs::init()   IPC: {cl_ipc:p} <-> {next_cl:p}");
+        debug!(
+            "PersistantDataStructs::init()   IPC: [{}] <-> [{}]",
+            Cacheline::ptr_to_offset(cl_ipc),
+            Cacheline::ptr_to_offset(next_cl)
+        );
 
         // Named pipes stuff
         let cl_named_pipes_base = next_cl;
-        let named_pipes = NamedPipes::init(cl_named_pipes_base);
+        let np_config = NamedPipeOptions::default();
+        let named_pipes = NamedPipes::init(cl_named_pipes_base, np_config);
         next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
-        debug!("PersistantDataStructs::init()   NamedPipes: {cl_named_pipes_base:p} <-> {next_cl:p}");
+        debug!(
+            "PersistantDataStructs::init()   NamedPipes: [{}] <-> [{}]",
+            Cacheline::ptr_to_offset(cl_named_pipes_base),
+            Cacheline::ptr_to_offset(next_cl)
+        );
 
         // Last is the Allocator
         //next_cl = unsafe{next_cl.add(next_cl.align_offset(CXL_ALLOC_MIN_SIZE))};
 
-        let remaining_space = (cxl_shm_size - (next_cl as usize - base_cl as usize)) * 8;
+        let remaining_space = cxl_shm_size - (next_cl as usize - base_cl as usize);
         //println!("ALLOC_MIN_SIZE {CXL_ALLOC_MIN_SIZE}");
         //println!("before remaining_space {remaining_space}");
         //remaining_space -= remaining_space % CXL_ALLOC_MIN_SIZE;
@@ -355,6 +392,7 @@ impl PersistantDataStructs {
             cl_named_pipes_base,
             alloc: Arc::new(alloc),
             cl_alloc,
+            options,
         }
     }
 
@@ -362,6 +400,8 @@ impl PersistantDataStructs {
     /// Blocks until header is marked as correctly init.
     pub fn from_cl_sync(base_cl: *mut Cacheline) -> PersistantDataStructs {
         debug!("PersistantDataStructs::from_cl_sync(base_cl={base_cl:p})");
+
+        let options = SharedMemSegmentOptions::default().with_hosts(MAX_HOSTS);
 
         //#[cfg(not(test))]
         set_global_offset(base_cl as u64);
@@ -371,27 +411,30 @@ impl PersistantDataStructs {
 
         // Barrier state structure
         let cl_barrier = next_cl;
-        let barrier = CXLBarrier::from_cl(cl_barrier).unwrap();
-        next_cl = unsafe { next_cl.add(CXLBarrier::required_cxl_shared_state_cachelines_static()) };
+        let barrier = CXLBarrier::from_cl(cl_barrier, options.com.barrier_opts).unwrap();
+        next_cl = unsafe { next_cl.add(barrier.required_cxl_shared_state_cachelines()) };
         //#[cfg(not(test))]
         set_global_barrier(barrier);
         debug!("PersistantDataStructs::from_cl_sync()   Barrier: {cl_barrier:p} <-> {next_cl:p}");
 
         // IPC state
         let cl_ipc = next_cl;
-        let ipc = CXLIpc::from_cl_sync(cl_ipc).unwrap();
+        let ipc = CXLIpc::from_cl_sync(cl_ipc, options.com.ipc_opts).unwrap();
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
         debug!("PersistantDataStructs::from_cl_sync()   IPC: {cl_ipc:p} <-> {next_cl:p}");
 
         // Named pipes stuff
         let cl_named_pipes_base = next_cl;
-        let named_pipes = NamedPipes::from_cl_sync(cl_named_pipes_base).unwrap();
+        let np_config = NamedPipeOptions::default();
+        let named_pipes = NamedPipes::from_cl_sync(cl_named_pipes_base, np_config).unwrap();
         next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
-        debug!("PersistantDataStructs::from_cl_sync()   NamedPipes: {cl_named_pipes_base:p} <-> {next_cl:p}");
+        debug!(
+            "PersistantDataStructs::from_cl_sync()   NamedPipes: {cl_named_pipes_base:p} <-> {next_cl:p}"
+        );
 
         // alloc state
         let cl_alloc = next_cl;
-        let alloc = CXLBitMapAlloc::from_cl(cl_alloc);
+        let alloc = CXLBitMapAlloc::from_cl(cl_alloc).unwrap();
 
         PersistantDataStructs {
             base: base_cl,
@@ -403,6 +446,7 @@ impl PersistantDataStructs {
             cl_named_pipes_base,
             alloc: Arc::new(alloc),
             cl_alloc,
+            options,
         }
     }
 }
@@ -438,8 +482,8 @@ pub fn cxl_init(expected_hosts: u16) -> PersistantDataStructs {
 
 #[cfg(test)]
 mod test {
+    use crate::allocator::os::OSAlloc;
     use crate::core::Cacheline;
-    use crate::core::allocator::os::OSAlloc;
     use crate::core::host::set_machine_id;
     use crate::cxl::PersistantDataStructs;
     use allocator_api2::alloc::Allocator;

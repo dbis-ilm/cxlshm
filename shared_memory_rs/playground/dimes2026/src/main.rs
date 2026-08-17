@@ -2,15 +2,15 @@ use clap::Parser;
 use dimes2026::utils::{
     Cli, JoinKey, RowID, TableRow, get_build_table_simple, get_probe_table_simple,
 };
+use shm_cxl::allocator::CXLBitMapAlloc;
 use shm_cxl::allocator_api2::alloc::Allocator;
+use shm_cxl::com::barrier::barrier_wait_all;
+use shm_cxl::core::{Cacheline, store_fence};
 use shm_cxl::core::hash_map::CXLHashMap;
-use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{
     PeerMachineID, get_machine_cnt, get_machine_id, set_machine_cnt, set_machine_id,
 };
-use shm_cxl::mpi::barrier::barrier_wait_all;
 use shm_cxl::cxl::PersistantDataStructs;
-use shm_cxl::core::allocator::CXLBitMapAlloc;
 use shm_cxl::utils::{FnvBuildHasher, FnvHashMap, init_n_host_ids, open_test_cxl_dev};
 use std::alloc::Layout;
 use std::fs::File;
@@ -77,7 +77,7 @@ where
     println!("[cxl_build_time] local build: {build_time:?}");
     barrier_wait_all();
     hm.prep_for_probe();
-    println!("[cxl_build_time] 2xbarrier+prep: {:?}", start.elapsed());
+    println!("[cxl_build_time] probe prep: {:?}", start.elapsed());
 
     println!("Starting probe phase... elems:{}", probe_table.len());
     let mut result = vec![];
@@ -99,6 +99,11 @@ where
     println!("[cxl_probe_time] local probe: {probe_time:?}");
     barrier_wait_all();
     println!("[cxl_probe_time] barrier: {:?}", probe_start.elapsed());
+
+    println!(
+        "{myid} produced {} elems [ {build_slice_start} -> {build_slice_end} ]",
+        result.len()
+    );
 
     result
 }
@@ -209,19 +214,26 @@ fn main() {
                     .ipc
                     .try_pop_from(1 as PeerMachineID, Some(Duration::from_millis(100)))
                     .unwrap();
-                hm = CXLHashMap::from_cl_sync(Cacheline::ptr_from_offset(cl_hm.d[0]), persist.alloc.clone()).unwrap();
+                hm = CXLHashMap::from_cl_sync(
+                    Cacheline::ptr_from_offset(cl_hm.d[0]),
+                    persist.alloc.clone(),
+                )
+                .unwrap();
             }
             println!("-- init done --");
 
             barrier_wait_all();
 
             let local_res = run_cxl(&build_table, &probe_table, &mut hm);
-            println!("<<- Collecting results ->>");
+
             if myid != 1 {
+                println!("-- Sending results ->>");
+                // Allocate some memory
                 let mem = persist
                     .alloc
                     .allocate(Layout::from_size_align(local_res.len() * 16, 64).unwrap())
                     .unwrap();
+                // Write our results to that memory
                 for i in 0..local_res.len() {
                     let elem = local_res[i];
                     let addr = unsafe { (mem.as_ptr() as *mut u64).add(i * 2) };
@@ -231,11 +243,12 @@ fn main() {
                         #[cfg(target_arch = "x86_64")]
                         std::arch::asm!(
                             "clflushopt [{addr}]",
-                            addr = in(reg) addr,
-                            options(nostack, preserves_flags)
+                            addr = in(reg) addr
                         );
                     }
                 }
+                store_fence();
+                // Send message to main host to tell them about our result
                 // Set ptr, capa, size
                 let offset = (mem.as_ptr() as *mut Cacheline as u64 - dev as u64) / 64;
                 let payload = Cacheline {
@@ -255,14 +268,12 @@ fn main() {
                     .try_send_to(1 as PeerMachineID, &payload)
                     .unwrap();
             } else {
-                println!("1 produced {} elems", local_res.len());
+                println!("<<- Collecting results ->>");
+
                 // assemble result from CXL Vecs
                 let mut external_res: Vec<Vec<(RowID, RowID)>> = Vec::new();
                 for i in 2..=args.num_hosts {
-                    let msg = persist
-                        .ipc
-                        .try_pop_from(i as PeerMachineID, Some(Duration::from_millis(100)))
-                        .unwrap();
+                    let msg = persist.ipc.try_pop_from(i as PeerMachineID, None).unwrap();
                     let cl_from_offset: *mut Cacheline = unsafe { dev.add(msg.1.d[0] as usize) };
                     let v: Vec<(RowID, RowID)> = unsafe {
                         Vec::from_raw_parts(
@@ -282,6 +293,7 @@ fn main() {
                     .for_each(|v| overall_res_size += v.len());
 
                 // Validity check
+                println!("-- Running local comparison --");
                 let correct_res = run_baseline(
                     args.ht_buckets,
                     args.ht_bucket_capacity,
@@ -305,11 +317,15 @@ fn main() {
                         hm2.remove(&i.0.0);
                     }
                 }
-                println!("<<- All good if this is the last line to be printed ->>");
-                for i in hm2.iter() {
-                    println!("{i:?}");
+                if hm2.keys().len() == 0 {
+                    exit(0);
+                } else {
+                    println!("! The following results are missing:");
+                    for i in hm2.iter() {
+                        println!("{i:?}");
+                    }
+                    exit(1);
                 }
-                exit(0);
             }
         }
     };
