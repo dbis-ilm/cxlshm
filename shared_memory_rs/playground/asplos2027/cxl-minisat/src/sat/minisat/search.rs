@@ -287,7 +287,7 @@ impl SearchCtx {
         self.db.decay_activity();
 
         if learnt.bump() {
-            info!(
+            trace!(
                 "| {:9} | {:7} {:8} {:8} | {:8} {:8} {:6.0} | {:6.3} % |",
                 self.stats.conflicts,
                 self.heur.dec_vars - bt.assigns.number_of_ground_assigns(),
@@ -395,14 +395,14 @@ impl Searcher {
     }
 
     pub fn search(self, ss: &SearchSettings, budget: &Budget, assumptions: &[Lit]) -> SearchRes {
-        info!("============================[ Search Statistics ]==============================");
-        info!("| Conflicts |          ORIGINAL         |          LEARNT          | Progress |");
-        info!("|           |    Vars  Clauses Literals |    Limit  Clauses Lit/Cl |          |");
-        info!("===============================================================================");
+        trace!("============================[ Search Statistics ]==============================");
+        trace!("| Conflicts |          ORIGINAL         |          LEARNT          | Progress |");
+        trace!("|           |    Vars  Clauses Literals |    Limit  Clauses Lit/Cl |          |");
+        trace!("===============================================================================");
 
         let res = self.search_internal(ss, budget, assumptions);
 
-        info!("===============================================================================");
+        trace!("===============================================================================");
         res
     }
 
