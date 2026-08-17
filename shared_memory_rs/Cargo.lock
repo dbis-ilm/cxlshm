@@ -847,10 +847,22 @@ dependencies = [
  "build-probe-mpi",
  "conv",
  "libffi",
+ "mpi-derive",
  "mpi-sys",
  "once_cell",
  "smallvec",
  "thiserror",
+]
+
+[[package]]
+name = "mpi-derive"
+version = "0.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0bd32c128c168d35e95b31eba705ed597819b8bb536e952eeb8f10644e51973"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]

@@ -3,12 +3,12 @@ use std::fs::File;
 use std::io::Read;
 
 #[cfg(not(target_os = "linux"))]
-pub fn mem_used_peak() -> Option<usize> {
-    None
+pub fn mem_used_peak() -> i32 {
+    -1
 }
 
 #[cfg(target_os = "linux")]
-pub fn mem_used_peak() -> Option<usize> {
+pub fn mem_used_peak() -> i32 {
     let mut buf = String::new();
     let mut stats = File::open(&format!("/proc/{}/status", process::id())).expect("Couldn't open /proc/../status");
     stats.read_to_string(&mut buf).expect("Couldn't read from /proc/../status");
@@ -18,5 +18,5 @@ pub fn mem_used_peak() -> Option<usize> {
     let mem_kb: String = line.chars().filter(|c| c.is_digit(10)).collect();
     let mem_kb: usize = mem_kb.parse().unwrap();
 
-    Some(mem_kb)
+    mem_kb as i32
 }

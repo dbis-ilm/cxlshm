@@ -1,11 +1,21 @@
 use crate::sat::formula::{Lit, Var};
+use mpi::traits::*;
 
 pub mod dimacs;
 pub mod formula;
 pub mod minisat;
 
+#[repr(C)]
+#[derive(Equivalence, Debug, Clone, Copy, PartialEq)]
+pub struct LocalResult {
+    pub sat: i32, // -1 = None, 0 = false, 1 = true
+    pub stats: Stats,
+    pub cpu_time: f64,
+    pub mem_used: i32,
+}
 
-#[derive(Default, Debug)]
+#[repr(C)]
+#[derive(Equivalence, PartialEq, Default, Debug, Clone, Copy)]
 pub struct Stats {
     pub solves: u64,
     pub restarts: u64,
@@ -15,16 +25,13 @@ pub struct Stats {
     pub propagations: u64,
     pub tot_literals: u64,
     pub del_literals: u64,
-    pub result: Option<bool>,
 }
-
 
 pub enum SolveRes<Solver> {
     UnSAT(Stats),
     SAT(Vec<Lit>, Stats),
     Interrupted(f64, Solver),
 }
-
 
 pub trait Solver: Sized {
     fn n_vars(&self) -> usize;

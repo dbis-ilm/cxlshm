@@ -17,7 +17,7 @@ clap = "2"
 env_logger = "0.6.2"
 flate2 = "1"
 log = "0.4.8"
-mpi = "0.8.2"
+mpi = {version = "0.8.2", features = ["derive"]}
 time = "0.1"
 vec_map = "0.8"
 

@@ -1,5 +1,4 @@
-use mpi::collective::{CommunicatorCollectives, SystemOperation};
-use mpi::traits::Operation;
+use mpi::collective::{CommunicatorCollectives, SystemOperation, Root};
 #[macro_use]
 extern crate log;
 use crate::formula::Lit;
@@ -46,11 +45,18 @@ fn make_assumptions(rank: i32, num_vars: usize) -> Vec<Lit> {
 }
 
 pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<()> {
-    println!("Solving with: {main_opts:?}\n{solver_opts:?}");
+
+    // --- Fabric Init
 
     let universe = mpi::initialize().unwrap();
     let world = universe.world();
     let rank = universe.world().rank();
+
+    if rank == 0 {
+         info!("Solving with: {main_opts:?}\n{solver_opts:?}");
+    }
+
+    // -- Solve prep
 
     let num_split_vars = world.size().trailing_zeros() as usize;
     let assumptions = if world.size() > 1 {
@@ -60,12 +66,13 @@ pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<(
     };
     info!("[{rank}] uses {assumptions:?}");
 
-    let res = match solver_opts {
+    // -- Solve
+
+    let local_result = match solver_opts {
         SolverOptions::Core(opts) => {
             let solver = minisat::CoreSolver::new(opts);
             solve_with(solver, main_opts, &assumptions)
         }
-
         SolverOptions::Simp(opts) => {
             let mut solver = minisat::SimpSolver::new(opts);
             if !main_opts.pre {
@@ -75,17 +82,18 @@ pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<(
         }
     }?;
 
-    let local_sat: i32 = if res.unwrap() { 1 } else { 0 };
-    let mut global_sat = 0;
-    world.all_reduce_into(&local_sat, &mut global_sat, SystemOperation::max());
+    // -- Gather result
+    let root = world.process_at_rank(0);
     if rank == 0 {
-        info!("");
-        info!("[] MPI NP={}", world.size());
-        info!("");
-        match global_sat {
-            0 => info!("UNSATISFIABLE"),
-            _ => info!("SATISFIABLE"),
+        let mut results = vec![local_result; world.size() as usize];
+
+        root.gather_into_root(&local_result, &mut results);
+
+        for (rank, result) in results.iter().enumerate() {
+            info!("[{rank}] result: {:?}", result);
         }
+    } else {
+        root.gather_into(&local_result);
     }
 
     Ok(())
@@ -95,7 +103,7 @@ pub fn solve_with<S: Solver>(
     mut solver: S,
     options: MainOptions,
     assumptions: &[Lit],
-) -> io::Result<Option<bool>> {
+) -> io::Result<LocalResult> {
     info!("============================[ Problem Statistics ]=============================");
     info!("|                                                                             |");
 
@@ -159,27 +167,28 @@ pub fn solve_with<S: Solver>(
 
     let cpu_time = time::precise_time_s() - initial_time;
     let mem_used = util::mem_used_peak();
-    let mut ret_val = None;
+    let mut ret_val = LocalResult{
+        sat: -1,
+        cpu_time,
+        mem_used,
+        stats: Stats::default(),
+    };
     match result {
-        SolveRes::UnSAT(ref stats) => {
-            print_stats(stats, cpu_time, mem_used);
-            //println!("UNSATISFIABLE");
-            ret_val = Some(false);
-        }
-
         SolveRes::Interrupted(_, ref s) => {
-            print_stats(&s.stats(), cpu_time, mem_used);
-            println!("INDETERMINATE");
+            ret_val.stats = s.stats();
         }
 
+        SolveRes::UnSAT(ref stats) => {
+            ret_val.stats = *stats;
+            ret_val.sat = 0;
+        }
         SolveRes::SAT(ref model, ref stats) => {
-            print_stats(stats, cpu_time, mem_used);
-            //println!("SATISFIABLE");
             assert!(
                 dimacs::validate_model_file(&options.in_path, &backward_subst, &model)?,
                 "SELF-CHECK FAILED"
             );
-            ret_val = Some(true);
+            ret_val.stats = *stats;
+            ret_val.sat = 1;
         }
     }
 

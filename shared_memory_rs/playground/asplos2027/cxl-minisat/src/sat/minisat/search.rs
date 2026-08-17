@@ -597,7 +597,6 @@ impl Searcher {
             propagations: self.bt.propagations(),
             tot_literals: self.ctx.analyze.tot_literals,
             del_literals: self.ctx.analyze.max_literals - self.ctx.analyze.tot_literals,
-            result: None,
         }
     }
 }
