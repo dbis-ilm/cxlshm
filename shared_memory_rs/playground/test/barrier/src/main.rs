@@ -1,10 +1,79 @@
+use std::time::Duration;
+
 use clap::Parser;
-use shm_cxl::utils::open_test_cxl_dev;
+use mpi::{self, traits::{Communicator, CommunicatorCollectives}};
+use shm_cxl::{
+    com::barrier::{CXLBarrier, CXLBarrierOptions},
+    core::host::{LEADER_ID, get_machine_id},
+    utils::{init_n_host_ids, open_test_cxl_dev},
+};
 
 #[derive(Clone, Debug, Parser)]
 pub struct Cli {
-    #[arg(short, long, default_value_t = 0)]
+    #[arg(short, long, default_value_t = 2)]
     pub num_hosts: usize,
+
+    #[arg(long)]
+    pub variant: String,
+
+    #[arg(long, default_value_t = 1000000)]
+    pub target: u32,
+}
+
+fn run_mpi(args: &Cli) -> (u16, Duration, Duration) {
+    let start = std::time::Instant::now();
+    // -- Init
+
+    let universe = mpi::initialize().unwrap();
+    let world = universe.world();
+
+    let init_end = start.elapsed();
+
+    let loop_start = std::time::Instant::now();
+    // -- Loop
+
+    let mut counter = 0;
+    loop {
+        world.barrier();
+
+        counter += 1;
+        if counter > args.target {
+            break;
+        }
+    }
+
+    (world.rank() as u16, init_end, loop_start.elapsed())
+}
+
+fn run_cxl(args: &Cli) -> (u16, Duration, Duration) {
+    let start = std::time::Instant::now();
+    // -- Init
+
+    let (dev, size) = open_test_cxl_dev();
+    let myid = init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
+    let b_otsp = CXLBarrierOptions::from_hosts(args.num_hosts);
+    let b = if myid == LEADER_ID as u16 {
+        CXLBarrier::init(dev, b_otsp)
+    } else {
+        CXLBarrier::from_cl(dev, b_otsp).unwrap()
+    };
+
+    let init_end = start.elapsed();
+
+    let loop_start = std::time::Instant::now();
+    // -- Loop
+
+    let mut counter = 0;
+    loop {
+        b.wait_for_all();
+
+        counter += 1;
+        if counter > args.target {
+            break;
+        }
+    }
+
+    (get_machine_id(), init_end, loop_start.elapsed())
 }
 
 fn main() {
@@ -14,34 +83,11 @@ fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
 
-    if args.num_hosts < 2 {
-        panic!("Must use at least 2 hosts");
-    }
+    let res = match args.variant.as_str() {
+        "mpi" => run_mpi(&args),
+        "cxl" => run_cxl(&args),
+        _ => panic!("required --variant mpi|cxl"),
+    };
 
-    let (dev, size) = open_test_cxl_dev();
-
-    /*let config = SharedMemSegmentOptions::default_ipc_only(args.num_hosts);
-    let cxl_segment = create_shared_memory_segment(dev, size, config);
-
-    let shared_var_cl = unsafe { dev.add(cxl_segment.required_cxl_shared_state_cachelines()) };
-
-    cxl_segment.com.barrier.wait_for_all();
-    for i in 0..100 {
-        cxl_write_cl_flush(shared_var_cl.add(cxl_segment.id()), &Cacheline::from_b0(i));
-
-        barrier_wait_all();
-
-        let cl = cxl_read_cacheline_sync(addr);
-        if cl.d[0] != i {
-            panic!("Someone skipped?");
-        }
-
-        barrier_wait_all();
-    }*/
-
-    // call barrier from two hosts connected via CXL
-    // increment local counter for each
-    // Check if all agree on the same counter value
-    //
-    // Problem: apparently some hosts run through the barrier instead of waiting
+    println!("[{}] {:?} {:?} ", res.0, res.1, res.2);
 }
