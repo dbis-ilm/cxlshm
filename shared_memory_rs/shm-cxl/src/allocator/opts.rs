@@ -4,7 +4,7 @@ use crate::allocator::opts::{CXLAllocVariant::BitMap,CXLAllocVariant::None};
 use crate::cxl::CXLSharedState;
 use crate::cxl::cxl_new_sized_obj;
 use crate::cxl::cxl_typed_get_size_cl;
-use crate::cxl_v2::RuntimeContext;
+use crate::cxl_v2::{CXLSizedObject, RuntimeContext};
 use crate::cxl_v2::SharedMemSegmentOptions;
 
 // ------------------------------------------------------
@@ -13,25 +13,31 @@ use crate::cxl_v2::SharedMemSegmentOptions;
 
 #[derive(Debug, Clone, Copy)]
 pub struct MemOptions {
-    size: usize,
+    size_cl: usize, // Indicates how many cachelines are under control of the MemoryManager
     alloc: CXLAllocVariant,
 }
 impl MemOptions {
     pub fn default() -> Self {
         MemOptions {
-            size: CXL_ALLOC_MIN_SIZE,
+            size_cl: CXL_ALLOC_MIN_SIZE,
             alloc: BitMap,
         }
     }
     pub fn with_no_mem() -> Self {
         MemOptions {
-            size: 0,
+            size_cl: 0,
             alloc: None,
         }
     }
     pub fn with_allocator(mut self, alloc: CXLAllocVariant) -> Self {
         self.alloc = alloc;
         self
+    }
+}
+
+impl CXLSizedObject for MemOptions {
+    fn required_cachelines(&self) -> usize {
+        self.size_cl
     }
 }
 
@@ -62,7 +68,7 @@ impl MemManager {
         context: &RuntimeContext,
     ) -> Self {
         let next_cl = base_cl;
-        let remaining_space = (options.mem.size - (next_cl as usize - base_cl as usize));
+        let remaining_space = (options.mem.size_cl - (next_cl as usize - base_cl as usize));
 
         let cl_alloc = next_cl;
         let alloc = CXLBitMapAlloc::try_new(
