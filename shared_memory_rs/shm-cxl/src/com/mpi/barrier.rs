@@ -63,8 +63,6 @@ impl CXLSizedObject for CXLBarrierOptions {
 // ------------------------------------------------------
 
 
-const REGISTERED_HOSTS_IDX: usize = 7;
-
 #[derive(Debug)]
 pub struct CXLBarrier {
     base_cl: *mut Cacheline,
@@ -73,7 +71,7 @@ pub struct CXLBarrier {
 
     generation: AtomicU64,
 
-    options: CXLBarrierOptions,
+    pub options: CXLBarrierOptions,
 }
 
 // Send + Sync is fine -> state is saved in CXL shared memory
