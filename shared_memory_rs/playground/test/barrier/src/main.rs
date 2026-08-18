@@ -1,5 +1,4 @@
 use std::time::Duration;
-
 use clap::Parser;
 use mpi::{self, traits::{Communicator, CommunicatorCollectives}};
 use shm_cxl::{
