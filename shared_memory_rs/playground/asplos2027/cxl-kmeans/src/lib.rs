@@ -2,8 +2,11 @@ pub mod cxl_mpi;
 pub mod cxl_ipc;
 mod cxl_shared;
 
-pub use cxl_mpi::run_synthetic_kmeans_cxl;
-pub use cxl_ipc::run_synthetic_kmeans_cxl_ipc;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader};
+
+pub use cxl_mpi::{run_kmeans_cxl, run_synthetic_kmeans_cxl};
+pub use cxl_ipc::{run_kmeans_cxl_ipc, run_synthetic_kmeans_cxl_ipc};
 
 #[derive(Debug, Clone)]
 pub struct KMeansConfig {
@@ -372,6 +375,84 @@ pub(crate) fn squared_distance(a: &[f64], b: &[f64]) -> f64 {
         acc += diff * diff;
     }
     acc
+}
+
+/// Loads a dense point matrix from a delimited text file (CSV or whitespace
+/// separated, one point per line), as shipped by the UCI datasets.
+///
+/// `skip_rows` drops leading lines (a CSV header), `skip_cols` drops that many
+/// leading fields per line (HIGGS puts its label first), `take_cols` keeps that
+/// many of the remaining ones (0 = all, which is what covtype wants once its
+/// trailing class column is excluded via `take_cols`), and `max_points`
+/// truncates the input (0 = no limit). Every host reads the same file and
+/// derives the same point set, so the CXL and IPC engines partition an
+/// identical dataset.
+///
+/// Returns the flattened row-major points and the dimensionality read from the
+/// first data line.
+pub fn load_points(
+    path: &str,
+    skip_rows: usize,
+    skip_cols: usize,
+    take_cols: usize,
+    max_points: usize,
+) -> io::Result<(Vec<f64>, usize)> {
+    let reader = BufReader::with_capacity(1 << 20, File::open(path)?);
+    let mut points: Vec<f64> = Vec::new();
+    let mut dim = 0usize;
+    let mut n_points = 0usize;
+
+    for (lineno, line) in reader.lines().enumerate() {
+        let line = line?;
+        let line = line.trim();
+        if lineno < skip_rows || line.is_empty() || line.starts_with('#') || line.starts_with('%') {
+            continue;
+        }
+
+        let before = points.len();
+        for field in line
+            .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+            .filter(|f| !f.is_empty())
+            .skip(skip_cols)
+            .take(if take_cols == 0 { usize::MAX } else { take_cols })
+        {
+            let value: f64 = field.parse().map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("{path}:{}: not a number: {field:?}", lineno + 1),
+                )
+            })?;
+            points.push(value);
+        }
+
+        let got = points.len() - before;
+        if got == 0 {
+            points.truncate(before);
+            continue;
+        }
+        if dim == 0 {
+            dim = got;
+        } else if got != dim {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{path}:{}: got {got} columns, expected {dim}", lineno + 1),
+            ));
+        }
+
+        n_points += 1;
+        if max_points != 0 && n_points >= max_points {
+            break;
+        }
+    }
+
+    if dim == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{path}: no data rows"),
+        ));
+    }
+
+    Ok((points, dim))
 }
 
 #[cfg(test)]

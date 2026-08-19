@@ -533,3 +533,7 @@ $RECYCLE.BIN/
 # doc/generated/*
 
 target/
+
+# benchmark datasets and results (scripts/paper_bench.sh)
+data/
+results/

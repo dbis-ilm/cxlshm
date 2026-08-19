@@ -1,0 +1,724 @@
+#!/usr/bin/env bash
+# ============================================================================
+# paper_bench.sh -- one-shot benchmark driver for the ASPLOS'27 CXL kernels.
+#
+# Downloads two standard datasets per algorithm, builds and (optionally) ships
+# the binaries, runs every algorithm x variant x dataset combination, and writes
+# one tidy CSV of end-to-end runtimes:
+#
+#   results/bench_<stamp>.csv   (and results/bench.csv, a copy of the latest)
+#
+# CSV is one row per (algorithm, variant, dataset, hosts, repeat) so a bar plot
+# is a straight group-by, e.g.
+#
+#   df = pd.read_csv("results/bench.csv")
+#   df = df[df.status == "ok"]
+#   df.groupby(["algorithm", "variant", "dataset"]).wall_s.median().unstack().plot.bar()
+#
+# ---------------------------------------------------------------------------
+# Usage
+#   scripts/paper_bench.sh                  # fetch + build + run everything
+#   scripts/paper_bench.sh fetch            # only stage the datasets
+#   scripts/paper_bench.sh build            # only build the binaries
+#   scripts/paper_bench.sh run              # only run (assumes fetch+build done)
+#   scripts/paper_bench.sh csv              # re-parse existing logs into a CSV
+#   scripts/paper_bench.sh plan             # print what would run, run nothing
+#
+# Knobs (environment)
+#   MODE=auto|local|cluster   auto: cluster if the CXL hosts answer, else local
+#   PROFILE=small|full        small: laptop/CI sized inputs; full: paper sized
+#   ALGOS="bfs sssp ..."      subset of algorithms to run
+#   HOST_COUNTS="2 3"         multi-host configurations to sweep
+#   REPEATS=3                 repetitions per configuration
+#   THREADS=0                 0 = all cores (crate default)
+#   RUN_TIMEOUT=1800          per-run timeout in seconds
+#   MAX_POINTS=0              cap on k-means input rows (0 = whole file)
+#   WITH_MPI=0                also run the MPI baselines (needs mpirun + rsmpi)
+#
+# Cluster mode reuses the host list, SSH setup and CXL window from common.sh.
+# ============================================================================
+set -uo pipefail
+
+STAGE="${1:-all}"
+
+MODE=${MODE:-auto}
+PROFILE=${PROFILE:-small}
+REPEATS=${REPEATS:-3}
+THREADS=${THREADS:-0}
+HOST_COUNTS=${HOST_COUNTS-"2 3"} # empty string = single-host runs only
+RUN_TIMEOUT=${RUN_TIMEOUT:-1800}
+MAX_POINTS=${MAX_POINTS:-0}
+WITH_MPI=${WITH_MPI:-0}
+ALGOS=${ALGOS:-"bfs sssp pagerank triangle sort kmeans matmul stencil minisat"}
+
+_self="${BASH_SOURCE[0]:-$0}"
+SCRIPT_DIR="$(cd "$(dirname "$_self")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+RS_ROOT="$PROJECT_ROOT/shared_memory_rs"
+DATA_DIR="${DATA_DIR:-$PROJECT_ROOT/data}"
+RESULTS_DIR="${RESULTS_DIR:-$PROJECT_ROOT/results}"
+LOG_DIR="$RESULTS_DIR/logs"
+
+# ---------------------------------------------------------------------------
+# datasets
+#
+# Registry line: name|url|archive|find_pattern|canonical_name
+# `archive` is tar.gz | zip | gz | plain. After unpacking, the first file
+# matching `find_pattern` is normalised to data/<name>/<canonical_name>
+# (transparently gunzipped if the match is a .gz).
+#
+# The graph, SAT and k-means kernels consume these files directly. Sort, matmul
+# and stencil have no file input in the current crates -- their standard inputs
+# are *generators* (Sort Benchmark gensort, HPL, HPCG), so they are driven by two
+# standardised problem instances each and recorded with dataset_kind=generated.
+# ---------------------------------------------------------------------------
+SUITESPARSE=https://sparse.tamu.edu/MM
+SATLIB=https://www.cs.ubc.ca/~hoos/SATLIB/Benchmarks/SAT
+UCI=https://archive.ics.uci.edu/static/public
+
+dataset_spec() {
+    case "$1" in
+    # -- graphs (GAP Benchmark Suite style: one high-diameter, one power-law) --
+    road_usa)       echo "road_usa|$SUITESPARSE/DIMACS10/road_usa.tar.gz|tar.gz|road_usa.mtx|road_usa.mtx" ;;
+    com-Orkut)      echo "com-Orkut|$SUITESPARSE/SNAP/com-Orkut.tar.gz|tar.gz|com-Orkut.mtx|com-Orkut.mtx" ;;
+    belgium_osm)    echo "belgium_osm|$SUITESPARSE/DIMACS10/belgium_osm.tar.gz|tar.gz|belgium_osm.mtx|belgium_osm.mtx" ;;
+    as-Skitter)     echo "as-Skitter|$SUITESPARSE/SNAP/as-Skitter.tar.gz|tar.gz|as-Skitter.mtx|as-Skitter.mtx" ;;
+    # -- SAT (SATLIB: one uniform-random, one structured) --
+    satlib-uf250)   echo "satlib-uf250|$SATLIB/RND3SAT/uf250-1065.tar.gz|tar.gz|uf250-01.cnf|uf250-01.cnf" ;;
+    satlib-flat200) echo "satlib-flat200|$SATLIB/GCP/flat200-479.tar.gz|tar.gz|flat200-1.cnf|flat200-1.cnf" ;;
+    satlib-par16)   echo "satlib-par16|$SATLIB/DIMACS/PARITY/parity.tar.gz|tar.gz|par16-1.cnf|par16-1.cnf" ;;
+    # -- k-means (UCI) --
+    uci-covtype)    echo "uci-covtype|$UCI/31/covertype.zip|zip|covtype.data.gz|covtype.data" ;;
+    uci-census1990) echo "uci-census1990|$UCI/116/us+census+data+1990.zip|zip|USCensus1990.data.txt|census1990.data" ;;
+    uci-higgs)      echo "uci-higgs|$UCI/280/higgs.zip|zip|HIGGS.csv.gz|HIGGS.csv" ;;
+    *) return 1 ;;
+    esac
+}
+
+# datasets_for <algo> -> the two dataset keys for the active profile
+datasets_for() {
+    case "$1:$PROFILE" in
+    bfs:small | sssp:small | pagerank:small | triangle:small) echo "belgium_osm as-Skitter" ;;
+    bfs:full | sssp:full | pagerank:full | triangle:full)     echo "road_usa com-Orkut" ;;
+    minisat:small) echo "satlib-uf250 satlib-flat200" ;;
+    minisat:full)  echo "satlib-par16 satlib-flat200" ;;
+    kmeans:small)  echo "uci-covtype uci-census1990" ;;
+    kmeans:full)   echo "uci-covtype uci-higgs" ;;
+    # generated instances, nothing to download
+    sort:small)    echo "keys-2p22 keys-2p24" ;;
+    sort:full)     echo "keys-2p26 keys-2p28" ;;
+    matmul:small)  echo "hpl-n1024 hpl-n2048" ;;
+    matmul:full)   echo "hpl-n4096 hpl-n8192" ;;
+    stencil:small) echo "jacobi-2k-50 jacobi-4k-100" ;;
+    stencil:full)  echo "jacobi-8k-100 jacobi-16k-200" ;;
+    *) echo "" ;;
+    esac
+}
+
+# generated_params <dataset_key> -> the numeric instance behind a generated name
+generated_params() {
+    case "$1" in
+    keys-2p22) echo "4194304" ;;
+    keys-2p24) echo "16777216" ;;
+    keys-2p26) echo "67108864" ;;
+    keys-2p28) echo "268435456" ;;
+    hpl-n1024) echo "1024" ;;
+    hpl-n2048) echo "2048" ;;
+    hpl-n4096) echo "4096" ;;
+    hpl-n8192) echo "8192" ;;
+    jacobi-2k-50)   echo "2048 2048 50" ;;
+    jacobi-4k-100)  echo "4096 4096 100" ;;
+    jacobi-8k-100)  echo "8192 8192 100" ;;
+    jacobi-16k-200) echo "16384 16384 200" ;;
+    esac
+}
+
+# kmeans_args <dataset_key> <path> -> loader + clustering flags for that dataset
+kmeans_args() {
+    local cap=""
+    [ "$MAX_POINTS" != 0 ] && cap="--max-points $MAX_POINTS"
+    case "$1" in
+    uci-covtype)    echo "--input $2 --input-cols 54 -k 7 --max-iters 50 $cap" ;;
+    uci-census1990) echo "--input $2 --skip-rows 1 --skip-cols 1 -k 10 --max-iters 30 $cap" ;;
+    uci-higgs)      echo "--input $2 --skip-cols 1 --input-cols 28 -k 10 --max-iters 20 $cap" ;;
+    esac
+}
+
+dataset_path() { echo "$DATA_ROOT/$1/$(dataset_spec "$1" | cut -d'|' -f5)"; }
+
+# ---------------------------------------------------------------------------
+# binaries
+# ---------------------------------------------------------------------------
+crate_for() {
+    case "$1" in
+    bfs) echo cxl-bfs ;; sssp) echo cxl-sssp ;; pagerank) echo cxl-pagerank ;;
+    triangle) echo cxl-triangle ;; sort) echo cxl-sort ;; kmeans) echo cxl-kmeans ;;
+    matmul) echo cxl-matmul ;; stencil) echo cxl-stencil ;; minisat) echo cxl-minisat ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
+# portability helpers (this script also runs on macOS for local dry runs)
+# ---------------------------------------------------------------------------
+case "$(date +%s%N 2>/dev/null)" in
+'' | *N*) NOW_IMPL=python ;;
+*) NOW_IMPL=date ;;
+esac
+now_ns() {
+    if [ "$NOW_IMPL" = date ]; then date +%s%N
+    else python3 -c 'import time; print(int(time.time()*1e9))'
+    fi
+}
+
+TIMEOUT_CMD=()
+if command -v timeout >/dev/null 2>&1; then TIMEOUT_CMD=(timeout "$RUN_TIMEOUT")
+elif command -v gtimeout >/dev/null 2>&1; then TIMEOUT_CMD=(gtimeout "$RUN_TIMEOUT")
+fi
+
+log() { printf '%s\n' "$*" >&2; }
+hr() { log "-----------------------------------------------------------------"; }
+
+# ---------------------------------------------------------------------------
+# execution mode
+# ---------------------------------------------------------------------------
+CLUSTER=0
+if [ "$MODE" = cluster ] || [ "$MODE" = auto ]; then
+    if [ -f "$SCRIPT_DIR/common.sh" ]; then
+        _saved_results_dir="$RESULTS_DIR"
+        # shellcheck source=/dev/null
+        source "$SCRIPT_DIR/common.sh"
+        set +e # common.sh turns on -e, which fights per-run error handling
+        RESULTS_DIR="$_saved_results_dir"
+        if [ "$MODE" = cluster ]; then
+            CLUSTER=1
+        elif rsh "${HOSTS[0]}" true >/dev/null 2>&1; then
+            CLUSTER=1
+        fi
+    fi
+fi
+[ "$MODE" = local ] && CLUSTER=0
+
+if [ "$CLUSTER" = 1 ]; then
+    # Remote runs `cd $REMOTE_DIR` first (as run.sh does), so binaries and data
+    # are addressed relative to that directory on every host.
+    NHOSTS_AVAIL=${#HOSTS[@]}
+    DATA_ROOT="data"
+    BIN_ROOT="."
+    TARGET_TRIPLE=${TARGET:-x86_64-unknown-linux-musl}
+else
+    NHOSTS_AVAIL=1
+    DATA_ROOT="$DATA_DIR"
+    BIN_ROOT="$RS_ROOT/target/release"
+    TARGET_TRIPLE=""
+fi
+LOG_DIR="$RESULTS_DIR/logs"
+CXL_BASE_OFFSET=${CXL_BASE_OFFSET:-0x600000000}
+CXL_MAPSIZE=${CXL_MAPSIZE:-8G}
+CXL_STEP=${CXL_STEP:-0x200000000}
+CXL_SLOTS=${CXL_SLOTS:-8}
+
+mkdir -p "$DATA_DIR" "$RESULTS_DIR" "$LOG_DIR"
+
+STAMP=$(date +%Y%m%d_%H%M%S)
+CSV="$RESULTS_DIR/bench_${STAMP}.csv"
+
+# ---------------------------------------------------------------------------
+# stage: fetch
+# ---------------------------------------------------------------------------
+fetch_one() { # <dataset_key>, stages into $DATA_DIR (always local to this shell)
+    local key="$1" spec name url archive pattern canonical dir found
+    spec=$(dataset_spec "$key") || { log "unknown dataset $key"; return 1; }
+    name=$(echo "$spec" | cut -d'|' -f1)
+    url=$(echo "$spec" | cut -d'|' -f2)
+    archive=$(echo "$spec" | cut -d'|' -f3)
+    pattern=$(echo "$spec" | cut -d'|' -f4)
+    canonical=$(echo "$spec" | cut -d'|' -f5)
+    dir="$DATA_DIR/$name"
+
+    if [ -s "$dir/$canonical" ]; then
+        log "[data] $name: present ($(du -h "$dir/$canonical" | cut -f1))"
+        return 0
+    fi
+
+    mkdir -p "$dir/raw"
+    log "[data] $name: downloading $url"
+    if ! curl -fsSL --retry 3 --retry-delay 5 -o "$dir/raw/archive" "$url"; then
+        log "[data] $name: DOWNLOAD FAILED"
+        return 1
+    fi
+
+    log "[data] $name: unpacking"
+    case "$archive" in
+    tar.gz) tar xzf "$dir/raw/archive" -C "$dir/raw" ;;
+    # extract only the member we need -- the UCI archives bundle raw variants
+    # several times the size of the payload
+    zip) unzip -oq "$dir/raw/archive" "$pattern" -d "$dir/raw" 2>/dev/null ||
+        unzip -oq "$dir/raw/archive" -d "$dir/raw" ;;
+    gz) mv "$dir/raw/archive" "$dir/raw/payload.gz" && gunzip -f "$dir/raw/payload.gz" ;;
+    plain) mv "$dir/raw/archive" "$dir/raw/$canonical" ;;
+    esac
+
+    found=$(find "$dir/raw" -type f -name "$pattern" | sort | head -1)
+    if [ -z "$found" ]; then
+        log "[data] $name: no file matching '$pattern' in the archive"
+        return 1
+    fi
+    case "$found" in
+    *.gz) gunzip -c "$found" >"$dir/$canonical" ;;
+    *) cp "$found" "$dir/$canonical" ;;
+    esac
+    rm -rf "$dir/raw"
+    log "[data] $name: ready ($(du -h "$dir/$canonical" | cut -f1)) -> $dir/$canonical"
+}
+
+needed_datasets() {
+    local algo ds
+    for algo in $ALGOS; do
+        for ds in $(datasets_for "$algo"); do
+            dataset_spec "$ds" >/dev/null 2>&1 && echo "$ds"
+        done
+    done | sort -u
+}
+
+stage_fetch() {
+    local rc=0 ds
+    hr; log "== fetch (profile=$PROFILE) =="
+    for ds in $(needed_datasets); do
+        fetch_one "$ds" || rc=1
+    done
+    if [ "$CLUSTER" = 1 ]; then
+        log "== staging datasets on ${HOSTS[*]} =="
+        local h pids=()
+        for h in "${HOSTS[@]}"; do
+            (
+                rsh "$h" "mkdir -p \$HOME/$REMOTE_DIR" &&
+                    rcp "$SCRIPT_DIR/$(basename "$_self")" "$h" "$REMOTE_DIR/paper_bench.sh" &&
+                    rsh "$h" "cd \$HOME/$REMOTE_DIR && MODE=local PROFILE=$PROFILE ALGOS='$ALGOS' \
+                        DATA_DIR=\$HOME/$REMOTE_DIR/data RESULTS_DIR=\$HOME/$REMOTE_DIR/results \
+                        bash paper_bench.sh fetch" 2>&1 | sed "s/^/[$h] /"
+            ) &
+            pids+=($!)
+        done
+        for p in "${pids[@]}"; do wait "$p" || rc=1; done
+    fi
+    return $rc
+}
+
+# ---------------------------------------------------------------------------
+# stage: build (+ deploy in cluster mode)
+# ---------------------------------------------------------------------------
+BUILT_OK=""
+BUILD_FAILED=""
+
+stage_build() {
+    hr; log "== build (cluster=$CLUSTER) =="
+    [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
+
+    local algo crate cargo_cmd bin
+    for algo in $ALGOS; do
+        crate=$(crate_for "$algo")
+        [ -z "$crate" ] && continue
+        if [ "$CLUSTER" = 1 ]; then
+            cargo_cmd=(cargo zigbuild -p "$crate" --release --target "$TARGET_TRIPLE")
+        else
+            cargo_cmd=(cargo build -p "$crate" --release)
+        fi
+        log "[build] $crate"
+        if (cd "$RS_ROOT" && RUSTFLAGS="-C target-feature=+crt-static" "${cargo_cmd[@]}" >"$LOG_DIR/build.$crate.log" 2>&1); then
+            BUILT_OK="$BUILT_OK $algo"
+        else
+            BUILD_FAILED="$BUILD_FAILED $algo"
+            log "[build] $crate FAILED (see $LOG_DIR/build.$crate.log)"
+        fi
+    done
+
+    if [ "$CLUSTER" = 1 ]; then
+        log "== deploying binaries to ${HOSTS[*]} =="
+        local h
+        for algo in $BUILT_OK; do
+            crate=$(crate_for "$algo")
+            bin="$RS_ROOT/target/$TARGET_TRIPLE/release/$crate"
+            [ -f "$bin" ] || continue
+            for h in "${HOSTS[@]}"; do
+                rcp "$bin" "$h" "$REMOTE_DIR/$crate" || log "[deploy] $crate -> $h FAILED"
+            done
+        done
+    fi
+    [ -n "$BUILD_FAILED" ] && log "[build] failed:$BUILD_FAILED (those algorithms are recorded as skipped)"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# CSV
+# ---------------------------------------------------------------------------
+csv_init() {
+    printf '%s\n' \
+        'run_id,started_at,algorithm,variant,class,dataset,dataset_kind,dataset_detail,hosts,threads,repeat,wall_s,kernel_s,load_s,status,validation,exit_code,log,cmd' \
+        >"$CSV"
+}
+
+csv_row() {
+    local out="" f
+    for f in "$@"; do
+        f=${f//\"/\"\"}
+        out="$out\"$f\","
+    done
+    printf '%s\n' "${out%,}" >>"$CSV"
+}
+
+# parse_log <file> -> "kernel_s|load_s|validation"
+parse_log() {
+    awk '
+    function dur(t,   v, u) {
+        if (!match(t, /^[0-9]+(\.[0-9]+)?/)) return "";
+        v = substr(t, RSTART, RLENGTH); u = substr(t, RSTART + RLENGTH);
+        if (u ~ /^ns/)              return v / 1e9;
+        if (u ~ /^(us|\xc2\xb5s)/)  return v / 1e6;
+        if (u ~ /^ms/)              return v / 1e3;
+        if (u ~ /^s/)               return v + 0;
+        return "";
+    }
+    function grab(line, marker,   rest, tok) {
+        rest = substr(line, index(line, marker) + length(marker));
+        sub(/^[ \t]+/, "", rest);
+        tok = rest; sub(/[ \t].*$/, "", tok);
+        return dur(tok);
+    }
+    {
+        if (load == "" && index($0, "Loaded ") && index($0, " in "))  load = grab($0, " in ");
+        # "compute:" is the kernel time of the distributed matmul/stencil runs
+        # and beats the surrounding "elapsed:" total, so it wins if present.
+        if (index($0, "compute:"))                     { kern = grab($0, "compute:"); locked = 1 }
+        else if (!locked && index($0, "finished in "))   kern = grab($0, "finished in ");
+        else if (!locked && index($0, " iters in "))     kern = grab($0, " iters in ");
+        else if (!locked && index($0, " keys in "))      kern = grab($0, " keys in ");
+        else if (!locked && index($0, "elapsed:"))       kern = grab($0, "elapsed:");
+        else if (!locked && kern == "" && $0 ~ /^\[[a-z_-]+\] [0-9]/) kern = grab($0, "] ");
+        if ($0 ~ /FAIL/)              valid = "fail";
+        else if (valid == "" && $0 ~ /matches sequential baseline/) valid = "ok";
+        if ($0 ~ /^(SATISFIABLE|UNSATISFIABLE|s SATISFIABLE|s UNSATISFIABLE)/) valid = "ok";
+    }
+    END { printf "%s|%s|%s", (kern == "" ? "" : kern), (load == "" ? "" : load), valid }
+    ' "$1" 2>/dev/null
+}
+
+# ---------------------------------------------------------------------------
+# launching
+# ---------------------------------------------------------------------------
+RUN_ID=0
+OFFSET_IDX=0
+
+# A fresh CXL window per run, so no run sees a previous run's leftover shared
+# state. Cycles through CXL_SLOTS windows to stay inside the device.
+next_offset() {
+    printf "0x%x" $((CXL_BASE_OFFSET + (OFFSET_IDX % CXL_SLOTS) * CXL_STEP))
+    OFFSET_IDX=$((OFFSET_IDX + 1))
+}
+
+# launch_local <log> <cmd...> -> echoes "<wall_ns> <rc>"
+launch_local() {
+    local logf="$1"; shift
+    local t0 t1 rc
+    t0=$(now_ns)
+    # ${a[@]+...} keeps `set -u` happy when no timeout binary was found
+    ${TIMEOUT_CMD[@]+"${TIMEOUT_CMD[@]}"} "$@" >"$logf" 2>&1
+    rc=$?
+    t1=$(now_ns)
+    echo "$((t1 - t0)) $rc"
+}
+
+# launch_cluster <label> <nhosts> <offset> <cmdline> -> echoes "<wall_ns> <rc>"
+# Every host runs the same command line against the same CXL window; the run's
+# wall time is the slowest host, which is what an end-to-end number has to be.
+launch_cluster() {
+    local label="$1" n="$2" offset="$3" cmdline="$4"
+    local sel=("${HOSTS[@]:0:$n}") h pids=() rc=0 wall=0 hw
+
+    for h in "${sel[@]}"; do
+        (
+            rsh "$h" "cd $REMOTE_DIR && export CXL_MAPOFFSET=$offset CXL_MAPSIZE=$CXL_MAPSIZE; \
+                t0=\$(date +%s%N); timeout $RUN_TIMEOUT $cmdline; rc=\$?; t1=\$(date +%s%N); \
+                echo \"BENCH_RC=\$rc\"; echo \"BENCH_WALL_NS=\$((t1-t0))\"" \
+                >"$LOG_DIR/${label}.${h}.log" 2>&1
+        ) &
+        pids+=($!)
+    done
+    for p in "${pids[@]}"; do wait "$p"; done
+
+    for h in "${sel[@]}"; do
+        local f="$LOG_DIR/${label}.${h}.log"
+        local hrc
+        hrc=$(grep -m1 '^BENCH_RC=' "$f" 2>/dev/null | cut -d= -f2)
+        hw=$(grep -m1 '^BENCH_WALL_NS=' "$f" 2>/dev/null | cut -d= -f2)
+        [ -z "$hrc" ] && hrc=255
+        [ -n "$hw" ] && [ "$hw" -gt "$wall" ] 2>/dev/null && wall=$hw
+        [ "$hrc" != 0 ] && rc=$hrc
+    done
+    echo "$wall $rc"
+}
+
+# run_case <algo> <variant> <class> <dataset> <ds_kind> <ds_detail> <hosts> <bin> <args...>
+run_case() {
+    local algo="$1" variant="$2" class="$3" ds="$4" dskind="$5" dsdetail="$6" hosts="$7" bin="$8"
+    shift 8
+    local args="$*"
+
+    # skips -------------------------------------------------------------
+    # `dsdetail` is the dataset path for file-backed datasets, so a missing
+    # download is a plain existence check.
+    local skip=""
+    case " $BUILD_FAILED " in *" $algo "*) skip="skipped_build" ;; esac
+    if [ -z "$skip" ] && [ "$hosts" -ge 2 ] && [ "$CLUSTER" != 1 ]; then skip="skipped_no_cxl"; fi
+    if [ -z "$skip" ] && [ "$hosts" -gt "$NHOSTS_AVAIL" ]; then skip="skipped_hosts"; fi
+    if [ -z "$skip" ] && [ "$dskind" = file ] && [ "$CLUSTER" != 1 ] && [ ! -s "$dsdetail" ]; then
+        skip="skipped_no_data"
+    fi
+
+    local rep
+    for rep in $(seq 0 $((REPEATS - 1))); do
+        RUN_ID=$((RUN_ID + 1))
+        local label="${algo}.${variant}.${ds}.h${hosts}.r${rep}"
+        local started; started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+        local cmd="$bin $args"
+
+        if [ "$PLAN_ONLY" = 1 ]; then
+            log "[plan] $label :: ${skip:+($skip) }$cmd"
+            continue
+        fi
+
+        if [ -n "$skip" ]; then
+            csv_row "$RUN_ID" "$started" "$algo" "$variant" "$class" "$ds" "$dskind" "$dsdetail" \
+                "$hosts" "$THREADS" "$rep" "" "" "" "$skip" "" "" "" "$cmd"
+            continue
+        fi
+
+        log "[run ] $label"
+        local res wall_ns rc logf kernel load valid parsed
+        if [ "$class" = mpi ]; then
+            # MPI is launched once, by the launcher, not once per host.
+            if [ "$CLUSTER" = 1 ]; then
+                local hostlist="" h
+                for h in "${HOSTS[@]:0:$hosts}"; do hostlist="$hostlist,$(fqdn "$h")"; done
+                logf="$LOG_DIR/${label}.${HOSTS[0]}.log"
+                res=$(launch_cluster "$label" 1 "$(next_offset)" \
+                    "mpirun -np $hosts -H ${hostlist#,} $bin $args")
+            else
+                logf="$LOG_DIR/${label}.local.log"
+                # shellcheck disable=SC2086
+                res=$(launch_local "$logf" mpirun -np "$hosts" "$bin" $args)
+            fi
+        elif [ "$CLUSTER" = 1 ]; then
+            # hosts 0/1 run on the first host only; hosts >= 2 run everywhere,
+            # all mapping the same CXL window.
+            local n=$hosts
+            [ "$n" -lt 1 ] && n=1
+            logf="$LOG_DIR/${label}.${HOSTS[0]}.log"
+            res=$(launch_cluster "$label" "$n" "$(next_offset)" "$bin $args")
+        else
+            logf="$LOG_DIR/${label}.local.log"
+            # shellcheck disable=SC2086
+            res=$(launch_local "$logf" "$bin" $args)
+        fi
+        wall_ns=$(echo "$res" | cut -d' ' -f1)
+        rc=$(echo "$res" | cut -d' ' -f2)
+
+        parsed=$(parse_log "$logf")
+        kernel=$(echo "$parsed" | cut -d'|' -f1)
+        load=$(echo "$parsed" | cut -d'|' -f2)
+        valid=$(echo "$parsed" | cut -d'|' -f3)
+
+        local wall_s status
+        wall_s=$(awk -v n="$wall_ns" 'BEGIN { printf "%.6f", n / 1e9 }')
+        if [ "$rc" = 0 ]; then status=ok
+        elif [ "$rc" = 124 ]; then status=timeout
+        else status=error; fi
+        [ "$valid" = fail ] && status=mismatch
+
+        csv_row "$RUN_ID" "$started" "$algo" "$variant" "$class" "$ds" "$dskind" "$dsdetail" \
+            "$hosts" "$THREADS" "$rep" "$wall_s" "$kernel" "$load" "$status" "$valid" "$rc" \
+            "${logf#"$RESULTS_DIR"/}" "$cmd"
+        log "       -> ${status} wall=${wall_s}s kernel=${kernel:-n/a}s"
+    done
+}
+
+thread_flag() { [ "$THREADS" != 0 ] && echo "--threads $THREADS"; }
+
+# ---------------------------------------------------------------------------
+# per-algorithm benchmark plans
+#
+# Variant naming (kept identical across kernels so plots line up):
+#   seq              single-threaded baseline, one machine
+#   threads          host-local parallel baseline, one machine
+#   cxl_shared       shared data structure in CXL memory, N hosts
+#   cxl_partitioned  host-local topology, CXL only for the exchange, N hosts
+#   pregel           message passing over the CXL IPC rings, N hosts
+#   cxl_ipc          k-means' IPC engine (its equivalent of pregel)
+#   mpi / net        off-CXL baselines (rsmpi, TCP)
+# ---------------------------------------------------------------------------
+bench_graph() { # <algo> <extra args...>
+    local algo="$1"; shift
+    local extra="$*"
+    local bin="$BIN_ROOT/$(crate_for "$algo")"
+    local ds path n
+    for ds in $(datasets_for "$algo"); do
+        path=$(dataset_path "$ds")
+        local base="--mtx $path $extra $(thread_flag)"
+        run_case "$algo" seq single "$ds" file "$path" 0 "$bin" --num-hosts 0 $base
+        run_case "$algo" threads single "$ds" file "$path" 1 "$bin" --num-hosts 1 $base
+        for n in $HOST_COUNTS; do
+            run_case "$algo" cxl_shared cxl "$ds" file "$path" "$n" "$bin" --num-hosts "$n" $base
+            run_case "$algo" pregel cxl "$ds" file "$path" "$n" "$bin" --num-hosts "$n" --pregel $base
+            if [ "$algo" = bfs ]; then
+                run_case "$algo" cxl_partitioned cxl "$ds" file "$path" "$n" "$bin" \
+                    --num-hosts "$n" --partitioned $base
+            fi
+        done
+    done
+}
+
+bench_sort() {
+    local bin="$BIN_ROOT/$(crate_for sort)"
+    local ds keys n algo
+    for ds in $(datasets_for sort); do
+        keys=$(generated_params "$ds")
+        local base="--nodes $keys $(thread_flag)"
+        run_case sort seq single "$ds" generated "keys=$keys" 0 "$bin" --num-hosts 0 $base
+        run_case sort threads single "$ds" generated "keys=$keys" 1 "$bin" --num-hosts 1 $base
+        for n in $HOST_COUNTS; do
+            run_case sort cxl_shared cxl "$ds" generated "keys=$keys" "$n" "$bin" \
+                --num-hosts "$n" --algo sort $base
+            run_case sort pregel cxl "$ds" generated "keys=$keys" "$n" "$bin" \
+                --num-hosts "$n" --pregel --algo sort $base
+            run_case sort cxl_bitonic cxl "$ds" generated "keys=$keys" "$n" "$bin" \
+                --num-hosts "$n" --algo bitonic $base
+            run_case sort pregel_bitonic cxl "$ds" generated "keys=$keys" "$n" "$bin" \
+                --num-hosts "$n" --pregel --algo bitonic $base
+        done
+    done
+}
+
+bench_kmeans() {
+    local bin="$BIN_ROOT/$(crate_for kmeans)"
+    local ds path args n
+    for ds in $(datasets_for kmeans); do
+        path=$(dataset_path "$ds")
+        args=$(kmeans_args "$ds" "$path")
+        run_case kmeans single single "$ds" file "$path" 1 "$bin" $args
+        for n in $HOST_COUNTS; do
+            run_case kmeans cxl_shared cxl "$ds" file "$path" "$n" "$bin" \
+                $args --cxl-hosts "$n" --cxl-mode shared
+            run_case kmeans cxl_ipc cxl "$ds" file "$path" "$n" "$bin" \
+                $args --cxl-hosts "$n" --cxl-mode ipc
+        done
+    done
+}
+
+bench_matmul() {
+    local bin="$BIN_ROOT/$(crate_for matmul)"
+    local ds nn n tflag
+    tflag=$([ "$THREADS" != 0 ] && echo "$THREADS")
+    for ds in $(datasets_for matmul); do
+        nn=$(generated_params "$ds")
+        local dims="$nn $nn $nn"
+        run_case matmul seq single "$ds" generated "n=$nn" 0 "$bin" serial $dims
+        run_case matmul threads single "$ds" generated "n=$nn" 1 "$bin" threads $dims $tflag
+        for n in $HOST_COUNTS; do
+            run_case matmul cxl_shared cxl "$ds" generated "n=$nn" "$n" "$bin" dist $dims "$n"
+        done
+    done
+}
+
+bench_stencil() {
+    local bin="$BIN_ROOT/$(crate_for stencil)"
+    local ds dims n tflag
+    tflag=$([ "$THREADS" != 0 ] && echo "$THREADS")
+    for ds in $(datasets_for stencil); do
+        dims=$(generated_params "$ds")
+        run_case stencil seq single "$ds" generated "grid=$dims" 0 "$bin" serial $dims
+        run_case stencil threads single "$ds" generated "grid=$dims" 1 "$bin" threads $dims $tflag
+        for n in $HOST_COUNTS; do
+            run_case stencil cxl_shared cxl "$ds" generated "grid=$dims" "$n" "$bin" dist $dims "$n"
+        done
+    done
+}
+
+bench_minisat() {
+    # cxl-minisat is MPI-only today (cube-and-conquer over rank-indexed
+    # assumptions), so its variants are rank counts under mpirun.
+    local bin="$BIN_ROOT/$(crate_for minisat)"
+    local ds path n
+    if ! command -v mpirun >/dev/null 2>&1 && [ "$CLUSTER" != 1 ]; then
+        log "[skip] minisat: no mpirun on this machine"
+        BUILD_FAILED="$BUILD_FAILED minisat"
+    fi
+    for ds in $(datasets_for minisat); do
+        path=$(dataset_path "$ds")
+        run_case minisat mpi_1 mpi "$ds" file "$path" 1 "$bin" "$path"
+        for n in $HOST_COUNTS; do
+            run_case minisat "mpi_$n" mpi "$ds" file "$path" "$n" "$bin" "$path"
+        done
+    done
+}
+
+# ---------------------------------------------------------------------------
+# stage: run
+# ---------------------------------------------------------------------------
+stage_run() {
+    hr
+    log "== run =="
+    log "   mode=$([ "$CLUSTER" = 1 ] && echo cluster || echo local) profile=$PROFILE repeats=$REPEATS"
+    log "   hosts=$([ "$CLUSTER" = 1 ] && echo "${HOSTS[*]}" || echo localhost) host_counts=$HOST_COUNTS"
+    log "   csv=$CSV"
+    csv_init
+
+    local algo
+    for algo in $ALGOS; do
+        hr; log "== $algo =="
+        case "$algo" in
+        bfs) bench_graph bfs --source 0 ;;
+        sssp) bench_graph sssp --source 0 ;;
+        pagerank) bench_graph pagerank --iters "${PR_ITERS:-20}" ;;
+        triangle) bench_graph triangle ;;
+        sort) bench_sort ;;
+        kmeans) bench_kmeans ;;
+        matmul) bench_matmul ;;
+        stencil) bench_stencil ;;
+        minisat) [ "$WITH_MPI" = 1 ] && bench_minisat || log "[skip] minisat (set WITH_MPI=1)" ;;
+        *) log "unknown algorithm: $algo" ;;
+        esac
+    done
+
+    [ "$PLAN_ONLY" = 1 ] && return 0
+    cp "$CSV" "$RESULTS_DIR/bench.csv"
+    hr
+    log "== done: $CSV (copied to $RESULTS_DIR/bench.csv) =="
+    summary
+}
+
+summary() {
+    awk -F'","' 'NR > 1 {
+        gsub(/^"|"$/, "", $0);
+        key = $3 "/" $4 "/" $6 "/h" $9;
+        if ($15 == "ok") { sum[key] += $12; cnt[key]++ } else { bad[key] = bad[key] " " $15 }
+    }
+    END {
+        printf "%-34s %8s %8s %s\n", "algorithm/variant/dataset/hosts", "runs", "mean_s", "status";
+        for (k in cnt) printf "%-34s %8d %8.3f %s\n", k, cnt[k], sum[k] / cnt[k], "ok";
+        for (k in bad) if (!(k in cnt)) printf "%-34s %8d %8s %s\n", k, 0, "-", bad[k];
+    }' "$CSV" | sort >&2
+}
+
+# ---------------------------------------------------------------------------
+PLAN_ONLY=0
+case "$STAGE" in
+fetch) stage_fetch ;;
+build) stage_build ;;
+run) stage_run ;;
+csv) CSV="$RESULTS_DIR/bench.csv"; summary ;;
+plan) PLAN_ONLY=1; stage_run ;;
+all) stage_fetch; stage_build; stage_run ;;
+*)
+    log "usage: paper_bench.sh [all|fetch|build|run|plan|csv]"
+    exit 1
+    ;;
+esac

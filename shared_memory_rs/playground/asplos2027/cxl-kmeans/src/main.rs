@@ -1,7 +1,11 @@
 use clap::{Parser, ValueEnum};
-use cxl_kmeans::{KMeansConfig, kmeans, run_synthetic_kmeans_cxl, run_synthetic_kmeans_cxl_ipc, synthetic_blobs};
+use cxl_kmeans::{
+    KMeansConfig, kmeans, load_points, run_kmeans_cxl, run_kmeans_cxl_ipc, run_synthetic_kmeans_cxl,
+    run_synthetic_kmeans_cxl_ipc, synthetic_blobs,
+};
 use shm_cxl::core::host::get_machine_id;
-use std::{default, time};
+use std::process::exit;
+use std::time;
 
 // single host
 //  cargo build -p kmeans
@@ -55,6 +59,28 @@ struct Cli {
 
    #[arg(long, value_enum, default_value_t = CxlMode::Shared)]
     cxl_mode: CxlMode,
+
+    /// Delimited text file (CSV / whitespace) with one point per line. When set,
+    /// `--points`/`--dim`/`--blobs`/`--spread` are ignored and every host reads
+    /// this same file, so all engines cluster an identical dataset.
+    #[arg(long)]
+    input: Option<String>,
+
+    /// Leading lines to drop (a CSV header).
+    #[arg(long, default_value_t = 0)]
+    skip_rows: usize,
+
+    /// Leading columns to drop per line (e.g. HIGGS' label column).
+    #[arg(long, default_value_t = 0)]
+    skip_cols: usize,
+
+    /// Columns to keep after `--skip-cols` (0 = all remaining).
+    #[arg(long, default_value_t = 0)]
+    input_cols: usize,
+
+    /// Truncate the input file to this many points (0 = all).
+    #[arg(long, default_value_t = 0)]
+    max_points: usize,
 }
 
 fn main() {
@@ -68,33 +94,72 @@ fn main() {
         tol: args.tol,
     };
 
+    // A file input is read up front on every host so the shared and IPC engines
+    // partition byte-identical data; the synthetic paths keep generating inside
+    // the engines as before.
+    let loaded = args.input.as_deref().map(|path| {
+        let start = time::SystemTime::now();
+        match load_points(
+            path,
+            args.skip_rows,
+            args.skip_cols,
+            args.input_cols,
+            args.max_points,
+        ) {
+            Ok((points, dim)) => {
+                let n = points.len() / dim;
+                println!("Loaded {path} in {:?} ({n} points, dim {dim})", start.elapsed().unwrap());
+                (points, dim)
+            }
+            Err(e) => {
+                eprintln!("Failed to load {path}: {e}");
+                exit(1);
+            }
+        }
+    });
+
     if args.cxl_hosts >= 2 {
         let start = time::SystemTime::now();
-        let result = match args.cxl_mode {
-            CxlMode::Shared => run_synthetic_kmeans_cxl(
-                args.points,
+        let (result, dim) = match (&loaded, args.cxl_mode) {
+            (Some((points, dim)), CxlMode::Shared) => {
+                (run_kmeans_cxl(points, *dim, &config, args.cxl_hosts), *dim)
+            }
+            (Some((points, dim)), CxlMode::Ipc) => {
+                (run_kmeans_cxl_ipc(points, *dim, &config, args.cxl_hosts), *dim)
+            }
+            (None, CxlMode::Shared) => (
+                run_synthetic_kmeans_cxl(
+                    args.points,
+                    args.dim,
+                    blobs,
+                    args.spread,
+                    &config,
+                    args.cxl_hosts,
+                ),
                 args.dim,
-                blobs,
-                args.spread,
-                &config,
-                args.cxl_hosts,
             ),
-
-            CxlMode::Ipc => run_synthetic_kmeans_cxl_ipc(
-                args.points,
+            (None, CxlMode::Ipc) => (
+                run_synthetic_kmeans_cxl_ipc(
+                    args.points,
+                    args.dim,
+                    blobs,
+                    args.spread,
+                    &config,
+                    args.cxl_hosts,
+                ),
                 args.dim,
-                blobs,
-                args.spread,
-                &config,
-                args.cxl_hosts,
             ),
         };
 
         if get_machine_id() == 1 {
+            let (n_points, source) = match &loaded {
+                Some((points, dim)) => (points.len() / dim, args.input.clone().unwrap()),
+                None => (args.points, "<synthetic>".to_string()),
+            };
             println!("Args: {args:?}");
             println!(
-                "Dataset: points={} dim={} source=<synthetic> mode=<cxl> hosts={}",
-                args.points, args.dim, args.cxl_hosts
+                "Dataset: points={n_points} dim={dim} source={source} mode=<cxl> hosts={}",
+                args.cxl_hosts
             );
             println!("[kmeans-cxl] {:?}", start.elapsed().unwrap());
             println!(
@@ -102,7 +167,7 @@ fn main() {
                 result.converged, result.iterations, result.inertia
             );
 
-            for (cluster, center) in result.centers.chunks_exact(args.dim).enumerate() {
+            for (cluster, center) in result.centers.chunks_exact(dim).enumerate() {
                 println!(
                     "cluster {cluster}: count={} center={center:?}",
                     result.counts[cluster]
@@ -110,21 +175,28 @@ fn main() {
             }
         }
     } else {
-        let points = synthetic_blobs(args.points, args.dim, blobs, args.spread, args.seed);
+        let (points, dim, source) = match loaded {
+            Some((points, dim)) => (points, dim, args.input.clone().unwrap()),
+            None => (
+                synthetic_blobs(args.points, args.dim, blobs, args.spread, args.seed),
+                args.dim,
+                "<synthetic>".to_string(),
+            ),
+        };
         println!("Args: {args:?}");
         println!(
-            "Dataset: points={} dim={} source=<synthetic> mode=<single>",
-            args.points, args.dim
+            "Dataset: points={} dim={dim} source={source} mode=<single>",
+            points.len() / dim
         );
         let start = time::SystemTime::now();
-        let result = kmeans(&points, args.dim, &config);
+        let result = kmeans(&points, dim, &config);
         println!("[kmeans] {:?}", start.elapsed().unwrap());
         println!(
             "[kmeans] converged={} iterations={} inertia={:.6}",
             result.converged, result.iterations, result.inertia
         );
 
-        for (cluster, center) in result.centers.chunks_exact(args.dim).enumerate() {
+        for (cluster, center) in result.centers.chunks_exact(dim).enumerate() {
             println!(
                 "cluster {cluster}: count={} center={center:?}",
                 result.counts[cluster]
