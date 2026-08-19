@@ -2,9 +2,9 @@ use crate::allocator::MemOptions;
 use crate::allocator::opts::MemManager;
 use crate::com::ComOptions;
 use crate::com::opts::ComManager;
-use crate::core::{Cacheline,ShmOffset};
-use crate::core::host::{LEADER_ID,PeerID};
-use crate::cxl::{CXLSharedState,CXLSharedStateHeader};
+use crate::core::host::{LEADER_ID, PeerID};
+use crate::core::{Cacheline, ShmOffset};
+use crate::cxl::{CXLSharedState, CXLSharedStateHeader};
 use crate::utils::init_n_host_ids;
 use log::debug;
 
@@ -23,9 +23,14 @@ pub trait CXLSizedObject: std::fmt::Debug + Copy + Clone {
 
     // Type ID
     // During recovery or from_cl this should be checked
+    //fn type_id() -> u64;
 
     // During recover of from_cl this should be validated as well
     //fn checksum()->
+
+    //fn create() calls new or from_cl depending on id
+    //fn new(base_cl, options) -> T
+    //fn from_cl(base_cl) -> Option<T>
 }
 
 // ------------------------------------------------------
@@ -114,6 +119,12 @@ impl SharedMemSegmentOptions {
     ///
     pub fn checksum() -> u64 {
         0x42
+    }
+}
+
+impl CXLSizedObject for SharedMemSegmentOptions {
+    fn required_cachelines(&self) -> usize {
+        self.com.required_cachelines() + self.mem.required_cachelines()
     }
 }
 
@@ -231,6 +242,11 @@ impl CXLSharedMemSegment {
     pub fn local_clone() {
         // Call from_cl on all active elements?
     }
+
+    /// Returns base_cl + size
+    pub fn next_free_cl(&self) -> *mut Cacheline {
+        unsafe { self.base_cl.add(self.config.required_cachelines()) }
+    }
 }
 
 impl CXLSharedState for CXLSharedMemSegment {
@@ -255,8 +271,8 @@ impl CXLSharedState for CXLSharedMemSegment {
 
 #[cfg(test)]
 mod test {
-    use crate::core::Cacheline;
     use crate::allocator::os::OSAlloc;
+    use crate::core::Cacheline;
     use crate::cxl_v2::{SharedMemSegmentOptions, create_shared_memory_segment};
     use allocator_api2::alloc::Allocator;
 

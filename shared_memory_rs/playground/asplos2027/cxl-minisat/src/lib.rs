@@ -1,4 +1,5 @@
-use mpi::collective::{CommunicatorCollectives, SystemOperation, Root};
+use crate::util::{init_logger, log};
+use mpi::collective::Root;
 #[macro_use]
 extern crate log;
 use crate::formula::Lit;
@@ -46,11 +47,17 @@ fn make_assumptions(rank: i32, num_vars: usize) -> Vec<Lit> {
 
 pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<()> {
 
+    let start = std::time::Instant::now();
+
     // --- Fabric Init
 
     let universe = mpi::initialize().unwrap();
+
     let world = universe.world();
     let rank = universe.world().rank();
+
+    init_logger(rank,start);
+    log(format!("Init done"));
 
     if rank == 0 {
          info!("Solving with: {main_opts:?}\n{solver_opts:?}");
@@ -64,6 +71,8 @@ pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<(
     } else {
         vec![]
     };
+    log(format!("solve prep done"));
+
     info!("[{rank}] uses {assumptions:?}");
 
     // -- Solve
@@ -81,6 +90,7 @@ pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<(
             solve_with(solver, main_opts, &assumptions)
         }
     }?;
+    log(format!("local result done"));
 
     // -- Gather result
     let root = world.process_at_rank(0);
@@ -90,11 +100,12 @@ pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<(
         root.gather_into_root(&local_result, &mut results);
 
         for (rank, result) in results.iter().enumerate() {
-            info!("[{rank}] result: {:?}", result);
+            info!("[{rank}] result: {:?}", result.sat);
         }
     } else {
         root.gather_into(&local_result);
     }
+    log(format!("finished"));
 
     Ok(())
 }
@@ -104,27 +115,29 @@ pub fn solve_with<S: Solver>(
     options: MainOptions,
     assumptions: &[Lit],
 ) -> io::Result<LocalResult> {
-    info!("============================[ Problem Statistics ]=============================");
-    info!("|                                                                             |");
+    //info!("============================[ Problem Statistics ]=============================");
+    //info!("|                                                                             |");
 
     let initial_time = time::precise_time_s();
+    log(format!("solve_with start"));
     let backward_subst = dimacs::parse_file(&options.in_path, &mut solver, options.strict)?;
+    log(format!("dimacs::parse_file done"));
     let parse_end_time = time::precise_time_s();
 
-    info!(
-        "|  Number of variables:  {:12}                                         |",
-        solver.n_vars()
-    );
-    info!(
-        "|  Number of clauses:    {:12}                                         |",
-        solver.n_clauses()
-    );
+    //info!(
+    //    "|  Number of variables:  {:12}                                         |",
+    //    solver.n_vars()
+    //);
+    //info!(
+    //    "|  Number of clauses:    {:12}                                         |",
+    //    solver.n_clauses()
+    //);
 
     let parse_time = parse_end_time - initial_time;
-    info!(
-        "|  Parse time:           {:12.2} s                                       |",
-        parse_time
-    );
+    //info!(
+    //    "|  Parse time:           {:12.2} s                                       |",
+    //    parse_time
+    //);
 
     let mut budget = Budget::new();
     budget.off();
@@ -134,12 +147,11 @@ pub fn solve_with<S: Solver>(
     let elim_res = true; //solver.preprocess(&budget);
 
     let simplify_time = time::precise_time_s() - parse_end_time;
-    info!(
-        "|  Simplification time:  {:12.2} s                                       |",
-        simplify_time
-    );
-
-    info!("|                                                                             |");
+    //info!(
+    //    "|  Simplification time:  {:12.2} s                                       |",
+    //    simplify_time
+    //);
+    //info!("|                                                                             |");
 
     let result = if !elim_res {
         info!("===============================================================================");
@@ -164,6 +176,7 @@ pub fn solve_with<S: Solver>(
 
         result
     };
+    log(format!("solve_limited done"));
 
     let cpu_time = time::precise_time_s() - initial_time;
     let mem_used = util::mem_used_peak();
