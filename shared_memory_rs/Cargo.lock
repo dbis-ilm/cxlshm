@@ -391,6 +391,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef8ae57c4978a2acd8b869ce6b9ca1dfe817bff704c220209fdef2c0b75a01b9"
 
 [[package]]
+name = "cxl-bfs"
+version = "0.1.0"
+dependencies = [
+ "clap 4.6.1",
+ "mpi",
+ "shm_cxl",
+]
+
+[[package]]
+name = "cxl-kmeans"
+version = "0.1.0"
+dependencies = [
+ "clap 4.6.1",
+ "shm_cxl",
+]
+
+[[package]]
+name = "cxl-matmul"
+version = "0.1.0"
+dependencies = [
+ "shm_cxl",
+]
+
+[[package]]
 name = "cxl-minisat"
 version = "0.0.1"
 dependencies = [
@@ -402,6 +426,45 @@ dependencies = [
  "tempfile",
  "time",
  "vec_map",
+]
+
+[[package]]
+name = "cxl-pagerank"
+version = "0.1.0"
+dependencies = [
+ "clap 4.6.1",
+ "shm_cxl",
+]
+
+[[package]]
+name = "cxl-sort"
+version = "0.1.0"
+dependencies = [
+ "clap 4.6.1",
+ "shm_cxl",
+]
+
+[[package]]
+name = "cxl-sssp"
+version = "0.1.0"
+dependencies = [
+ "clap 4.6.1",
+ "shm_cxl",
+]
+
+[[package]]
+name = "cxl-stencil"
+version = "0.1.0"
+dependencies = [
+ "shm_cxl",
+]
+
+[[package]]
+name = "cxl-triangle"
+version = "0.1.0"
+dependencies = [
+ "clap 4.6.1",
+ "shm_cxl",
 ]
 
 [[package]]
@@ -585,14 +648,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
-name = "graphs"
-version = "0.1.0"
-dependencies = [
- "clap 4.6.1",
- "shm_cxl",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -742,14 +797,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kmeans"
-version = "0.1.0"
-dependencies = [
- "clap 4.6.1",
- "shm_cxl",
-]
-
-[[package]]
 name = "leb128fmt"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -817,13 +864,6 @@ name = "log"
 version = "0.4.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "953f07c43838f8e6f9758cab68bf5bed85465e7587ebe0b823f1bcd81978ad3a"
-
-[[package]]
-name = "matmul"
-version = "0.1.0"
-dependencies = [
- "shm_cxl",
-]
 
 [[package]]
 name = "memchr"
@@ -1255,13 +1295,6 @@ name = "smallvec"
 version = "1.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
-
-[[package]]
-name = "stencil"
-version = "0.1.0"
-dependencies = [
- "shm_cxl",
-]
 
 [[package]]
 name = "strsim"
