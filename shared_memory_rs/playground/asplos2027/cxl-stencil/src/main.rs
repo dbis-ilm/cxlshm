@@ -1,9 +1,10 @@
 use std::env;
 use std::time::Instant;
 
-use shm_cxl::core::host::get_machine_id;
 use cxl_stencil::dist_exchange::run_dist_exchange_timed;
 use cxl_stencil::{checksum, idx, run_dist_timed, run_serial_timed, run_threads_timed};
+use shm_cxl::core::host::get_machine_id;
+use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
 
 // single host
 // ./target/release/cxl-stencil serial 1024 1024 100
@@ -27,6 +28,7 @@ fn print_grid(grid: &[f64], rows: usize, cols: usize) {
 }
 
 fn main() {
+    reset_bench_metrics();
     let args: Vec<String> = env::args().collect();
     let should_print = args.iter().any(|arg| arg == "--print");
     let positional: Vec<&str> = args
@@ -140,4 +142,5 @@ fn main() {
             }
         }
     }
+    print_bench_metrics();
 }

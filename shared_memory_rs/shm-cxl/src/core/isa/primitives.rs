@@ -99,11 +99,12 @@ pub fn range_invalidate(ptr: *const Cacheline, len: usize) {
 #[macro_export]
 macro_rules! cxl_write_flush {
     // base case that issues the MFENCE after all MOV + CLWB groups
-    ( $( $item:tt ),* ) => {
+    ( $( $item:tt ),* ) => {{
+        let _cxl_store_timer = $crate::utils::timestamps::CxlMetricTimer::store();
         unsafe {
             $( cxl_write_flush!(@item $item); )*
         }
-    };
+    }};
 
     // cacheline group: ptr => [(index, value), ...]
     (@item ($ptr:expr => [ $( ($i:expr, $val:expr) ),* ])) => {

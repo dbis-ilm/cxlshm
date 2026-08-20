@@ -1,10 +1,13 @@
 use crate::frontier::SharedFrontier;
-use crate::primitives::{HostSharedLock, ShmU64Array, UNVISITED, alloc_u64_region, filter_unvisited};
+use crate::primitives::{
+    HostSharedLock, ShmU64Array, UNVISITED, alloc_u64_region, filter_unvisited,
+};
 use crate::utils::Csr;
 use shm_cxl::allocator_api2::alloc::Allocator;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id, set_machine_cnt, set_machine_id};
-use shm_cxl::com::mpi::barrier::barrier_wait_all;
+use shm_cxl::utils::timestamps::CxlMetricTimer;
 use std::sync::Arc;
 
 const CHUNK: usize = 512;
@@ -111,15 +114,26 @@ impl SharedBfs {
 
         while let Some((start, end)) = self.frontier.claim_chunk(CHUNK) {
             candidates.clear();
-            for idx in start..end {
-                let node = cur.load_local(idx) as usize;
-                let rs = self.row_ptr.load_local(node) as usize;
-                let re = self.row_ptr.load_local(node + 1) as usize;
-                filter_unvisited(dist_ptr, unsafe { col_ptr.add(rs) }, re - rs, &mut candidates);
+            {
+                let _load_timer = CxlMetricTimer::load();
+                for idx in start..end {
+                    let node = cur.load_local(idx) as usize;
+                    let rs = self.row_ptr.load_local(node) as usize;
+                    let re = self.row_ptr.load_local(node + 1) as usize;
+                    filter_unvisited(
+                        dist_ptr,
+                        unsafe { col_ptr.add(rs) },
+                        re - rs,
+                        &mut candidates,
+                    );
+                }
             }
             // Commit under the shared lock: each write is an invalidate->modify->flush
             // RMW, so no host ever writes back a stale cacheline over another host's data.
-            self.frontier.commit_next(&candidates, level, &self.dist);
+            {
+                let _store_timer = CxlMetricTimer::store();
+                self.frontier.commit_next(&candidates, level, &self.dist);
+            }
         }
     }
 
@@ -160,6 +174,7 @@ impl SharedBfs {
     }
 
     pub fn collect_distances(&self) -> Vec<u64> {
+        let _load_timer = CxlMetricTimer::load();
         self.dist.invalidate_range(self.n);
         (0..self.n).map(|i| self.dist.load_local(i)).collect()
     }

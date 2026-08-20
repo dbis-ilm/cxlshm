@@ -392,7 +392,7 @@ stage_build() {
 # ---------------------------------------------------------------------------
 csv_init() {
     printf '%s\n' \
-        'run_id,started_at,algorithm,variant,class,dataset,dataset_kind,dataset_detail,hosts,threads,repeat,wall_s,kernel_s,load_s,status,validation,exit_code,log,cmd' \
+        'run_id,started_at,algorithm,variant,class,dataset,dataset_kind,dataset_detail,hosts,threads,repeat,wall_s,kernel_s,load_s,cxl_load_s,cxl_store_s,wait_spins,status,validation,exit_code,log,cmd' \
         >"$CSV"
 }
 
@@ -405,12 +405,12 @@ csv_row() {
     printf '%s\n' "${out%,}" >>"$CSV"
 }
 
-# parse_log <file...> -> "kernel_s|load_s|validation"
+# parse_log <file...> -> "kernel_s|load_s|cxl_load_s|cxl_store_s|wait_spins|validation"
 #
 # Takes every host log of a run, not just the first: CXL machine IDs are handed
 # out in discovery order, so the rank that prints the validation verdict is not
-# necessarily HOSTS[0]. kernel_s/load_s are the max across hosts, matching the
-# slowest-host semantics of wall_s.
+# necessarily HOSTS[0]. Timing values are the max across hosts, matching the
+# slowest-host semantics of wall_s. Spin counts are summed across processes.
 parse_log() {
     awk '
     FNR == 1 { locked = 0 }   # `locked` is per-file
@@ -440,6 +440,21 @@ parse_log() {
             exact = keepmax(exact, kv[2] / 1e9);
             next;
         }
+        if ($0 ~ /^BENCH_CXL_LOAD_NS=/) {
+            split($0, kv, "=");
+            cxl_load = keepmax(cxl_load, kv[2] / 1e9);
+            next;
+        }
+        if ($0 ~ /^BENCH_CXL_STORE_NS=/) {
+            split($0, kv, "=");
+            cxl_store = keepmax(cxl_store, kv[2] / 1e9);
+            next;
+        }
+        if ($0 ~ /^BENCH_WAIT_SPINS=/) {
+            split($0, kv, "=");
+            wait_spins += kv[2];
+            next;
+        }
         if (index($0, "Loaded ") && index($0, " in "))  load = keepmax(load, grab($0, " in "));
         # "compute:" is the kernel time of the distributed matmul/stencil runs
         # and beats the surrounding "elapsed:" total, so it wins if present.
@@ -458,7 +473,8 @@ parse_log() {
     }
     END {
         k = (exact != "") ? exact : kern;
-        printf "%s|%s|%s", (k == "" ? "" : k), (load == "" ? "" : load), valid
+        printf "%s|%s|%.9f|%.9f|%.0f|%s", (k == "" ? "" : k), \
+            (load == "" ? "" : load), cxl_load + 0, cxl_store + 0, wait_spins + 0, valid
     }
     ' "$@" 2>/dev/null
 }
@@ -550,12 +566,12 @@ run_case() {
 
         if [ -n "$skip" ]; then
             csv_row "$RUN_ID" "$started" "$algo" "$variant" "$class" "$ds" "$dskind" "$dsdetail" \
-                "$hosts" "$THREADS" "$rep" "" "" "" "$skip" "" "" "" "$cmd"
+                "$hosts" "$THREADS" "$rep" "" "" "" "0" "0" "0" "$skip" "" "" "" "$cmd"
             continue
         fi
 
         log "[run ] $label"
-        local res wall_ns rc logf kernel load valid parsed
+        local res wall_ns rc logf kernel load cxl_load cxl_store wait_spins valid parsed
         if [ "$class" = mpi ]; then
             # MPI is launched once, by the launcher, not once per host. `hosts`
             # is the machine count; MPI_RANKS is the rank count, which differs
@@ -600,7 +616,10 @@ run_case() {
         parsed=$(parse_log "$LOG_DIR/${label}."*.log)
         kernel=$(echo "$parsed" | cut -d'|' -f1)
         load=$(echo "$parsed" | cut -d'|' -f2)
-        valid=$(echo "$parsed" | cut -d'|' -f3)
+        cxl_load=$(echo "$parsed" | cut -d'|' -f3)
+        cxl_store=$(echo "$parsed" | cut -d'|' -f4)
+        wait_spins=$(echo "$parsed" | cut -d'|' -f5)
+        valid=$(echo "$parsed" | cut -d'|' -f6)
 
         local wall_s status
         wall_s=$(awk -v n="$wall_ns" 'BEGIN { printf "%.6f", n / 1e9 }')
@@ -610,7 +629,8 @@ run_case() {
         [ "$valid" = fail ] && status=mismatch
 
         csv_row "$RUN_ID" "$started" "$algo" "$variant" "$class" "$ds" "$dskind" "$dsdetail" \
-            "$hosts" "$THREADS" "$rep" "$wall_s" "$kernel" "$load" "$status" "$valid" "$rc" \
+            "$hosts" "$THREADS" "$rep" "$wall_s" "$kernel" "$load" "$cxl_load" "$cxl_store" \
+            "$wait_spins" "$status" "$valid" "$rc" \
             "${logf#"$RESULTS_DIR"/}" "$cmd"
         log "       -> ${status} wall=${wall_s}s kernel=${kernel:-n/a}s"
     done
@@ -810,7 +830,7 @@ summary() {
     awk -F'","' 'NR > 1 {
         gsub(/^"|"$/, "", $0);
         key = $3 "/" $4 "/" $6 "/h" $9;
-        if ($15 == "ok") { sum[key] += $12; cnt[key]++ } else { bad[key] = bad[key] " " $15 }
+        if ($18 == "ok") { sum[key] += $12; cnt[key]++ } else { bad[key] = bad[key] " " $18 }
     }
     END {
         printf "%-34s %8s %8s %s\n", "algorithm/variant/dataset/hosts", "runs", "mean_s", "status";

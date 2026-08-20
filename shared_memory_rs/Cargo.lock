@@ -424,6 +424,7 @@ dependencies = [
  "flate2",
  "log",
  "mpi",
+ "shm_cxl",
  "tempfile",
  "time",
  "vec_map",

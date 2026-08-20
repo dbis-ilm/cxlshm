@@ -2,6 +2,7 @@ use shm_cxl::allocator_api2::alloc::Allocator;
 use shm_cxl::core::{
     Cacheline, flush_sync, invalidate_sync, range_flush_sync, range_invalidate_sync,
 };
+use shm_cxl::utils::timestamps::CxlMetricTimer;
 use std::alloc::Layout;
 
 const CONTROL_WORDS: usize = 2;
@@ -46,16 +47,19 @@ impl ShmU64Array {
     }
 
     pub fn get(&self, i: usize) -> u64 {
+        let _timer = CxlMetricTimer::load();
         invalidate_sync(Self::cl_of(self.base, i));
         self.load_local(i)
     }
 
     pub fn set(&self, i: usize, v: u64) {
+        let _timer = CxlMetricTimer::store();
         self.store_local(i, v);
         flush_sync(Self::cl_of(self.base, i));
     }
 
     pub fn fill_flush(&self, len: usize, v: u64) {
+        let _timer = CxlMetricTimer::store();
         for i in 0..len {
             self.store_local(i, v);
         }
@@ -63,6 +67,7 @@ impl ShmU64Array {
     }
 
     pub fn store_slice_flush_at(&self, start: usize, data: &[u64]) {
+        let _timer = CxlMetricTimer::store();
         for (i, v) in data.iter().enumerate() {
             self.store_local(start + i, *v);
         }
@@ -70,6 +75,7 @@ impl ShmU64Array {
     }
 
     pub fn load_slice_sync_at(&self, start: usize, out: &mut [u64]) {
+        let _timer = CxlMetricTimer::load();
         self.invalidate_subrange(start, out.len());
         for (i, slot) in out.iter_mut().enumerate() {
             *slot = self.load_local(start + i);
@@ -151,6 +157,7 @@ impl ShmF64Array {
     }
 
     pub fn store_slice_flush_at(&self, start: usize, data: &[f64]) {
+        let _timer = CxlMetricTimer::store();
         for (i, v) in data.iter().enumerate() {
             self.store_local(start + i, *v);
         }
@@ -158,6 +165,7 @@ impl ShmF64Array {
     }
 
     pub fn load_slice_sync_at(&self, start: usize, out: &mut [f64]) {
+        let _timer = CxlMetricTimer::load();
         self.inner.invalidate_subrange(start, out.len());
         for (i, slot) in out.iter_mut().enumerate() {
             *slot = self.load_local(start + i);
@@ -286,6 +294,7 @@ impl SharedKMeansState {
         global_sums: &mut [f64],
         global_counts: &mut [u64],
     ) -> (u64, f64) {
+        let _load_timer = CxlMetricTimer::load();
         assert_eq!(global_sums.len(), self.centers_len);
         assert_eq!(global_counts.len(), self.k);
 

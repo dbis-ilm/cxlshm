@@ -9,12 +9,13 @@ use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::cxl::cxl_init;
+use shm_cxl::utils::timestamps::SpinCounter;
 
 use crate::idx;
 pub struct RowPartition {
-    pub row_begin: usize,      // global inclusive
-    pub row_end: usize,        // global exclusive
-    pub local_rows: usize,    // row_end - row_begin
+    pub row_begin: usize,  // global inclusive
+    pub row_end: usize,    // global exclusive
+    pub local_rows: usize, // row_end - row_begin
     pub up_peer: Option<PeerMachineID>,
     pub down_peer: Option<PeerMachineID>,
 }
@@ -32,11 +33,7 @@ impl RowPartition {
         let row_end = 1 + (part + 1) * interior_rows / workers;
         let local_rows = row_end.saturating_sub(row_begin);
 
-        let up_peer = if row_begin > 1 {
-            Some(myid - 1)
-        } else {
-            None
-        };
+        let up_peer = if row_begin > 1 { Some(myid - 1) } else { None };
 
         let down_peer = if row_end < rows.saturating_sub(1) {
             Some(myid + 1)
@@ -44,11 +41,11 @@ impl RowPartition {
             None
         };
 
-        RowPartition { 
-            row_begin, 
-            row_end, 
-            local_rows, 
-            up_peer, 
+        RowPartition {
+            row_begin,
+            row_end,
+            local_rows,
+            up_peer,
             down_peer,
         }
     }
@@ -78,17 +75,17 @@ struct LocalGrid {
 
 impl LocalGrid {
     pub fn new(local_rows: usize, cols: usize) -> Self {
-        LocalGrid { 
+        LocalGrid {
             buf: vec![0.0; (local_rows + 2) * cols],
-            local_rows, 
+            local_rows,
             cols,
         }
     }
 
-    pub fn idx(&self, local_rows: usize, col:usize) -> usize {
+    pub fn idx(&self, local_rows: usize, col: usize) -> usize {
         local_rows * self.cols + col
     }
-    
+
     pub fn row(&self, local_row: usize) -> &[f64] {
         let start = self.idx(local_row, 0);
         let end = start + self.cols;
@@ -99,7 +96,6 @@ impl LocalGrid {
         let start = self.idx(local_row, 0);
         let end = start + self.cols;
         &mut self.buf[start..end]
-        
     }
     // Get the top halo.
     pub fn top_halo_mut(&mut self) -> &mut [f64] {
@@ -153,6 +149,7 @@ fn row_chunk_count(cols: usize) -> usize {
 // Call ipc.try_send_to(peer, &cl).
 // If the ring is full, spin and retry.
 fn send_row(ipc: &mut CXLIpc, peer: PeerMachineID, row: &[f64]) {
+    let mut wait_spins = SpinCounter::new();
     // row.len() == cols
     let nchunks = row_chunk_count(row.len());
 
@@ -170,7 +167,7 @@ fn send_row(ipc: &mut CXLIpc, peer: PeerMachineID, row: &[f64]) {
             if ipc.try_send_to(peer, &cl).is_ok() {
                 break;
             }
-            std::hint::spin_loop();
+            wait_spins.wait();
         }
     }
 }
@@ -206,11 +203,7 @@ fn recv_row(ipc: &mut CXLIpc, peer: PeerMachineID, row: &mut [f64]) {
 //
 // If down_peer exists, send last_owned_row() to the lower neighbor.
 // If up_peer exists, receive top_halo_mut() from the upper neighbor.
-fn exchange_halos(
-    ipc: &mut CXLIpc,
-    part: &RowPartition,
-    old: &mut LocalGrid,
-) {
+fn exchange_halos(ipc: &mut CXLIpc, part: &RowPartition, old: &mut LocalGrid) {
     // Phase A:
     // send first owned row upward
     // receive bottom halo from below
@@ -218,7 +211,7 @@ fn exchange_halos(
         send_row(ipc, peer, old.first_owned_row());
     }
 
-    if let Some(peer) =  part.down_peer {
+    if let Some(peer) = part.down_peer {
         recv_row(ipc, peer, old.bottom_halo_mut());
     }
     // Phase B:
@@ -261,13 +254,7 @@ fn update_local_block(old: &LocalGrid, new: &mut LocalGrid) {
         dst.copy_from_slice(mid);
 
         for j in 1..old.cols().saturating_sub(1) {
-            dst[j] = 0.2 * (
-                mid[j]
-                    + top[j]
-                    + bottom[j]
-                    + mid[j - 1]
-                    + mid[j + 1]
-            );
+            dst[j] = 0.2 * (mid[j] + top[j] + bottom[j] + mid[j - 1] + mid[j + 1]);
         }
     }
 }

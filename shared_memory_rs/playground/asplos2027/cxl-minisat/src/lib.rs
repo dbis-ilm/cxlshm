@@ -7,6 +7,7 @@ use time;
 use crate::sat::minisat::budget::Budget;
 use crate::sat::*;
 use mpi::topology::Communicator;
+use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
 use std::cmp::max;
 use std::{fs, io, path};
 
@@ -30,6 +31,7 @@ pub struct MainOptions {
 }
 
 pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<()> {
+    reset_bench_metrics();
     let start = std::time::Instant::now();
 
     // --- Fabric Init
@@ -82,6 +84,7 @@ pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<(
         root.gather_into(&local_result);
     }
 
+    print_bench_metrics();
     Ok(())
 }
 

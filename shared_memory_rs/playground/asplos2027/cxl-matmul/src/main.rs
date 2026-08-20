@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use cxl_matmul::{checksum, run_dist, run_serial_timed, run_threads_timed};
 use shm_cxl::core::host::get_machine_id;
+use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
 
 // single host
 // cargo build -p matmul
@@ -14,6 +15,7 @@ use shm_cxl::core::host::get_machine_id;
 // ./target/debug/matmul dist 256 256 256 2 or  ./target/debug/matmul dist 256 256 256 3
 
 fn main() {
+    reset_bench_metrics();
     let args: Vec<String> = env::args().collect();
     let should_print = args.iter().any(|a| a == "--print");
     let positional: Vec<&str> = args
@@ -30,9 +32,18 @@ fn main() {
         _ => ("threads", 0),
     };
 
-    let m = positional.get(base).and_then(|s| s.parse().ok()).unwrap_or(64);
-    let k = positional.get(base + 1).and_then(|s| s.parse().ok()).unwrap_or(64);
-    let n = positional.get(base + 2).and_then(|s| s.parse().ok()).unwrap_or(64);
+    let m = positional
+        .get(base)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(64);
+    let k = positional
+        .get(base + 1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(64);
+    let n = positional
+        .get(base + 2)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(64);
 
     match mode {
         "serial" => {
@@ -42,7 +53,9 @@ fn main() {
             println!("elapsed: {:.3?}", t.elapsed());
             println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             println!("checksum: {:.6}", checksum(&c));
-            if should_print { print_matrix(&c, m, n); }
+            if should_print {
+                print_matrix(&c, m, n);
+            }
         }
         "dist" => {
             let expected_hosts = positional
@@ -61,7 +74,9 @@ fn main() {
 
             if let Some(c) = result.result {
                 println!("checksum: {:.6}", checksum(&c));
-                if should_print { print_matrix(&c, m, n); }
+                if should_print {
+                    print_matrix(&c, m, n);
+                }
             }
         }
         _ => {
@@ -76,9 +91,12 @@ fn main() {
             println!("elapsed: {:.3?}", t.elapsed());
             println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             println!("checksum: {:.6}", checksum(&c));
-            if should_print { print_matrix(&c, m, n); }
+            if should_print {
+                print_matrix(&c, m, n);
+            }
         }
     }
+    print_bench_metrics();
 }
 
 fn print_matrix(c: &[f64], rows: usize, cols: usize) {

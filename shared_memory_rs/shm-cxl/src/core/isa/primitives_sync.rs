@@ -1,12 +1,13 @@
 //! Primitives to read and write CXL shared memory.
 //! Using them guarantess cache bypassing behavouir.
-///
-
-use crate::core::{Cacheline, load_and_store_fence};
 use crate::core::isa::primitives::{flush, invalidate, store_fence};
+///
+use crate::core::{Cacheline, load_and_store_fence};
+use crate::utils::timestamps::CxlMetricTimer;
 
 #[inline]
 pub fn cxl_read_cacheline_sync(addr: *const Cacheline) -> Cacheline {
+    let _timer = CxlMetricTimer::load();
     unsafe {
         // We must explicitly purge from the cache and await that purge
         // before we read the value from remote memory.
@@ -48,12 +49,13 @@ pub fn cxl_read_cacheline_sync(addr: *const Cacheline) -> Cacheline {
 #[macro_export]
 macro_rules! cxl_write_sync {
     // base case that issues the MFENCE after all MOV + CLWB groups
-    ( $( $item:tt ),* ) => {
+    ( $( $item:tt ),* ) => {{
+        let _cxl_store_timer = $crate::utils::timestamps::CxlMetricTimer::store();
         unsafe {
             $( cxl_write_sync!(@item $item); )*
             $crate::core::isa::load_and_store_fence();
         }
-    };
+    }};
 
     // cacheline group: ptr => [(index, value), ...]
     (@item ($ptr:expr => [ $( ($i:expr, $val:expr) ),* ])) => {
@@ -109,10 +111,12 @@ pub fn cl_set_zero_sync(addr: *mut Cacheline) {
 // sync
 #[inline]
 pub fn flush_sync(ptr: *const Cacheline) {
+    let _timer = CxlMetricTimer::store();
     flush(ptr);
     store_fence();
 }
 pub fn range_flush_sync(ptr: *const Cacheline, len: usize) {
+    let _timer = CxlMetricTimer::store();
     for i in 0..len {
         flush(unsafe { ptr.add(i) });
     }
@@ -121,10 +125,12 @@ pub fn range_flush_sync(ptr: *const Cacheline, len: usize) {
 
 #[inline]
 pub fn invalidate_sync(ptr: *const Cacheline) {
+    let _timer = CxlMetricTimer::load();
     invalidate(ptr);
     load_and_store_fence();
 }
 pub fn range_invalidate_sync(ptr: *const Cacheline, len: usize) {
+    let _timer = CxlMetricTimer::load();
     for i in 0..len {
         invalidate(unsafe { ptr.add(i) });
     }

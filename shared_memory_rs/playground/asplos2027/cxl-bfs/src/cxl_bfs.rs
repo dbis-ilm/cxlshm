@@ -4,6 +4,7 @@ use shm_cxl::allocator_api2::alloc::Allocator;
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id};
+use shm_cxl::utils::timestamps::CxlMetricTimer;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 fn round_up8(x: usize) -> usize {
@@ -353,11 +354,12 @@ impl<'a> CxlBfs<'a> {
                 .sum();
             let nt = (edges / EDGES_PER_THREAD + 1).min(threads.max(1));
 
-            let t0 = profile.then(std::time::Instant::now);
+            let t0 = std::time::Instant::now();
             let (mut next, out) = self.expand(&frontier, level, nt);
-            let level_expand = t0.map(|t0| t0.elapsed()).unwrap_or_default();
+            let level_expand = t0.elapsed();
             t_expand += level_expand;
-            let t0 = profile.then(std::time::Instant::now);
+            let t0 = std::time::Instant::now();
+            let store_timer = CxlMetricTimer::store();
 
             let stamp = StampPtr(self.send_stamp.as_mut_ptr());
             let dedup_write = |mut list: Vec<u64>, r: usize| -> (usize, usize) {
@@ -411,14 +413,16 @@ impl<'a> CxlBfs<'a> {
             self.counts
                 .store_local(counts_base + me * 8 + LOCAL_NEXT_SLOT, next.len() as u64);
             self.counts.flush_slice(counts_base + me * 8, 8);
-            let level_send = t0.map(|t0| t0.elapsed()).unwrap_or_default();
+            drop(store_timer);
+            let level_send = t0.elapsed();
             t_send += level_send;
 
             let t0 = profile.then(std::time::Instant::now);
             barrier_wait_all();
             let level_barrier = t0.map(|t0| t0.elapsed()).unwrap_or_default();
             t_barrier += level_barrier;
-            let t0 = profile.then(std::time::Instant::now);
+            let t0 = std::time::Instant::now();
+            let load_timer = CxlMetricTimer::load();
 
             self.counts.invalidate_slice(counts_base, self.nhosts * 8);
             let mut segs: Vec<(usize, usize)> = Vec::new();
@@ -491,7 +495,8 @@ impl<'a> CxlBfs<'a> {
                 }
             }
             recv_sum += recv_total;
-            let level_recv = t0.map(|t0| t0.elapsed()).unwrap_or_default();
+            drop(load_timer);
+            let level_recv = t0.elapsed();
             t_recv += level_recv;
             if profile_levels {
                 println!(
@@ -538,30 +543,34 @@ impl<'a> CxlBfs<'a> {
             );
         }
 
-        if self.owner_chunk == 0 {
-            let lo = self.cuts[me];
-            let hi = self.cuts[me + 1];
-            for v in lo..hi {
-                self.result
-                    .store_local(v, self.dist[v].load(Ordering::Relaxed));
-            }
-            self.result.flush_slice(lo, hi - lo);
-        } else {
-            let chunks = self.n.div_ceil(self.owner_chunk);
-            for chunk in (me..chunks).step_by(self.nhosts) {
-                let lo = chunk * self.owner_chunk;
-                let hi = (lo + self.owner_chunk).min(self.n);
+        {
+            let _store_timer = CxlMetricTimer::store();
+            if self.owner_chunk == 0 {
+                let lo = self.cuts[me];
+                let hi = self.cuts[me + 1];
                 for v in lo..hi {
                     self.result
                         .store_local(v, self.dist[v].load(Ordering::Relaxed));
                 }
                 self.result.flush_slice(lo, hi - lo);
+            } else {
+                let chunks = self.n.div_ceil(self.owner_chunk);
+                for chunk in (me..chunks).step_by(self.nhosts) {
+                    let lo = chunk * self.owner_chunk;
+                    let hi = (lo + self.owner_chunk).min(self.n);
+                    for v in lo..hi {
+                        self.result
+                            .store_local(v, self.dist[v].load(Ordering::Relaxed));
+                    }
+                    self.result.flush_slice(lo, hi - lo);
+                }
             }
         }
         barrier_wait_all();
     }
 
     pub fn collect_distances(&self) -> Vec<u64> {
+        let _load_timer = CxlMetricTimer::load();
         self.result.invalidate_range(self.n);
         (0..self.n).map(|i| self.result.load_local(i)).collect()
     }

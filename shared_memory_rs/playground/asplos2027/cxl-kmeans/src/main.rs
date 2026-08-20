@@ -1,9 +1,10 @@
 use clap::{Parser, ValueEnum};
 use cxl_kmeans::{
-    KMeansConfig, kmeans, load_points, run_kmeans_cxl, run_kmeans_cxl_ipc, run_synthetic_kmeans_cxl,
-    run_synthetic_kmeans_cxl_ipc, synthetic_blobs,
+    KMeansConfig, kmeans, load_points, run_kmeans_cxl, run_kmeans_cxl_ipc,
+    run_synthetic_kmeans_cxl, run_synthetic_kmeans_cxl_ipc, synthetic_blobs,
 };
 use shm_cxl::core::host::get_machine_id;
+use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
 use std::process::exit;
 use std::time;
 
@@ -57,7 +58,7 @@ struct Cli {
     #[arg(long, default_value_t = 0)]
     cxl_hosts: u16,
 
-   #[arg(long, value_enum, default_value_t = CxlMode::Shared)]
+    #[arg(long, value_enum, default_value_t = CxlMode::Shared)]
     cxl_mode: CxlMode,
 
     /// Delimited text file (CSV / whitespace) with one point per line. When set,
@@ -84,6 +85,7 @@ struct Cli {
 }
 
 fn main() {
+    reset_bench_metrics();
     let args = Cli::parse();
     let blobs = if args.blobs == 0 { args.k } else { args.blobs };
 
@@ -108,7 +110,10 @@ fn main() {
         ) {
             Ok((points, dim)) => {
                 let n = points.len() / dim;
-                println!("Loaded {path} in {:?} ({n} points, dim {dim})", start.elapsed().unwrap());
+                println!(
+                    "Loaded {path} in {:?} ({n} points, dim {dim})",
+                    start.elapsed().unwrap()
+                );
                 (points, dim)
             }
             Err(e) => {
@@ -124,9 +129,10 @@ fn main() {
             (Some((points, dim)), CxlMode::Shared) => {
                 (run_kmeans_cxl(points, *dim, &config, args.cxl_hosts), *dim)
             }
-            (Some((points, dim)), CxlMode::Ipc) => {
-                (run_kmeans_cxl_ipc(points, *dim, &config, args.cxl_hosts), *dim)
-            }
+            (Some((points, dim)), CxlMode::Ipc) => (
+                run_kmeans_cxl_ipc(points, *dim, &config, args.cxl_hosts),
+                *dim,
+            ),
             (None, CxlMode::Shared) => (
                 run_synthetic_kmeans_cxl(
                     args.points,
@@ -206,4 +212,5 @@ fn main() {
             );
         }
     }
+    print_bench_metrics();
 }

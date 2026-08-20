@@ -1,10 +1,11 @@
-use crate::core::host::MAX_HOSTS;
-use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, opts::MutexOptions};
 use crate::core::core::CACHELINE_SIZE;
+use crate::core::host::MAX_HOSTS;
 use crate::core::{CXLRBParams, CXLRingBuffer, Cacheline, RingError, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_sync;
+use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, opts::MutexOptions};
+use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
 use anyhow::Result;
 use log::{debug, trace};
@@ -131,12 +132,13 @@ impl Pipe {
 
     /// Loops until a message can be popped.
     pub fn await_pop(&mut self) -> Cacheline {
+        let mut spins = SpinCounter::new();
         loop {
             let res = self.rx.try_pop();
             if res.is_ok() {
                 return res.unwrap();
             }
-            core::hint::spin_loop();
+            spins.wait();
         }
     }
 
@@ -362,8 +364,8 @@ unsafe impl Sync for NamedPipes {}
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::core::Cacheline;
     use crate::allocator::os::OSAlloc;
+    use crate::core::Cacheline;
     use crate::core::host::set_machine_id;
     use crate::core::set_global_offset;
     use crate::utils::open_test_cxl_dev;

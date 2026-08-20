@@ -4,12 +4,13 @@ use std::alloc::Layout;
 use std::time::{Duration, Instant};
 
 use shm_cxl::allocator_api2::alloc::Allocator;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::core::{
     Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync, range_flush_sync, range_invalidate_sync,
 };
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
-use shm_cxl::com::mpi::barrier::barrier_wait_all;
+use shm_cxl::utils::timestamps::{CxlMetricTimer, SpinCounter};
 
 const DIST_MAGIC: u64 = 0x5354_454e_4349_4c31;
 
@@ -258,6 +259,7 @@ impl DistGrid {
     }
 
     fn zero_fill_flush(&self) {
+        let _store_timer = CxlMetricTimer::store();
         unsafe {
             std::ptr::write_bytes(self.base_cl as *mut u8, 0, self.total_cls * 64);
         }
@@ -283,6 +285,7 @@ impl DistGrid {
     }
 
     fn snapshot_dense(&self) -> Vec<f64> {
+        let _load_timer = CxlMetricTimer::load();
         self.invalidate_rows(0, self.rows);
 
         let mut dense = vec![0.0; self.rows * self.cols];
@@ -355,6 +358,7 @@ fn partition_rows(rows: usize, machine_id: u16, nhosts: u16) -> (usize, usize) {
 }
 
 fn update_block_dist(old: &DistGrid, new: &DistGrid, row_begin: usize, row_end: usize) {
+    let _load_timer = CxlMetricTimer::load();
     for i in row_begin..row_end {
         for j in 1..old.cols.saturating_sub(1) {
             let value = 0.2
@@ -386,13 +390,14 @@ fn init_or_attach_dist_state(
         cxl_write_cl_sync(desc_ptr, &desc);
 
         let msg = Cacheline::from_b0(Cacheline::ptr_to_offset(desc_ptr));
+        let mut wait_spins = SpinCounter::new();
         for peer in 2..=expected_hosts {
             while persist
                 .ipc
                 .try_send_to(peer as PeerMachineID, &msg)
                 .is_err()
             {
-                std::hint::spin_loop();
+                wait_spins.wait();
             }
         }
 

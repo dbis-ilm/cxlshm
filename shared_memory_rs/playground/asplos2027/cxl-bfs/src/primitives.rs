@@ -1,12 +1,13 @@
 use shm_cxl::allocator_api2::alloc::Allocator;
-use shm_cxl::mutex::CXLMutexImpl;
-use shm_cxl::mutex::common::TreesLock;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::{
     cxl_read_cacheline_sync, flush_sync, invalidate_sync, range_flush_sync, range_invalidate_sync,
 };
 use shm_cxl::cxl::CXLSharedState;
 use shm_cxl::cxl_write_sync;
+use shm_cxl::mutex::CXLMutexImpl;
+use shm_cxl::mutex::common::TreesLock;
+use shm_cxl::utils::timestamps::CxlMetricTimer;
 use std::alloc::Layout;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
@@ -70,16 +71,19 @@ impl ShmU64Array {
 
     /// Coherent single-element read via the library's cacheline read.
     pub fn get(&self, i: usize) -> u64 {
+        let _timer = CxlMetricTimer::load();
         cxl_read_cacheline_sync(self.cl_of(i)).d[i % 8]
     }
 
     /// Coherent single-element write via the library's cacheline write macro.
     pub fn set(&self, i: usize, v: u64) {
+        let _timer = CxlMetricTimer::store();
         cxl_write_sync!((self.cl_of(i), i % 8, v));
     }
 
     // Read-modify-write a single slot (invalidate -> modify -> flush).
     pub fn set_rmw(&self, i: usize, v: u64) {
+        let _timer = CxlMetricTimer::store();
         let cl = self.cl_of(i);
         invalidate_sync(cl);
         self.store_local(i, v);
@@ -91,6 +95,7 @@ impl ShmU64Array {
     }
 
     pub fn fill_flush(&self, len: usize, v: u64) {
+        let _timer = CxlMetricTimer::store();
         for i in 0..len {
             self.store_local(i, v);
         }
@@ -98,6 +103,7 @@ impl ShmU64Array {
     }
 
     pub fn store_slice_flush(&self, data: &[u64]) {
+        let _timer = CxlMetricTimer::store();
         for (i, v) in data.iter().enumerate() {
             self.store_local(i, *v);
         }

@@ -17,6 +17,7 @@ use crate::core::{CXLRBParams, Cacheline, RBSlice};
 use crate::cxl::cxl_typed_new_sync;
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync};
 use crate::cxl_v2::CXLSizedObject;
+use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
 use anyhow::{Result, anyhow};
 use log::{debug, info, trace};
@@ -317,6 +318,7 @@ impl CXLIpc {
 
         let rb = self.peer_to_reader(target_peer);
         let start = Instant::now();
+        let mut spins = SpinCounter::new();
         loop {
             match rb.try_pop() {
                 Ok(cl) => {
@@ -329,7 +331,7 @@ impl CXLIpc {
                             return Err(anyhow!("try_pop_from: timeout"));
                         }
                     }
-                    std::hint::spin_loop();
+                    spins.wait();
                 }
                 Err(e) => return Err(anyhow!("ipc await_from: {:?}", e)),
             }
@@ -365,6 +367,7 @@ impl CXLIpc {
     pub fn await_any_msg(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Cacheline)> {
         trace!("CXLIpc::await_any_msg(timeout={timeout:?})");
         let start = Instant::now();
+        let mut spins = SpinCounter::new();
         loop {
             if let Some(r) = self.try_pop_any()? {
                 return Ok(r);
@@ -375,7 +378,7 @@ impl CXLIpc {
                     return Err(anyhow!("ipc await: timeout"));
                 }
             }
-            std::hint::spin_loop();
+            spins.wait();
         }
     }
 
@@ -438,6 +441,7 @@ impl CXLIpc {
     pub fn await_any_slice(&mut self, timeout: Option<Duration>) -> Result<(PeerID, RBSlice)> {
         trace!("CXLIpc::try_pop_any_slice(timeout={timeout:?})");
         let start = Instant::now();
+        let mut spins = SpinCounter::new();
         loop {
             if let Some(r) = self.try_pop_any_slice()? {
                 return Ok(r);
@@ -448,7 +452,7 @@ impl CXLIpc {
                     return Err(anyhow!("ipc await: timeout"));
                 }
             }
-            std::hint::spin_loop();
+            spins.wait();
         }
     }
 }
@@ -472,10 +476,10 @@ impl CXLSharedState for CXLIpc {
 
 #[cfg(test)]
 mod test {
-    use crate::core::Cacheline;
-    use crate::com::ipc::{CXLIpc, CXLIpcOptions};
-    use crate::core::host::{PeerID, PeerMachineID, set_machine_id};
     use crate::allocator::os::OSAlloc;
+    use crate::com::ipc::{CXLIpc, CXLIpcOptions};
+    use crate::core::Cacheline;
+    use crate::core::host::{PeerID, PeerMachineID, set_machine_id};
     use crate::core::set_global_offset;
     use crate::utils::open_test_cxl_dev;
     use std::sync::Arc;

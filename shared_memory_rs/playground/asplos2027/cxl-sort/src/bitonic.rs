@@ -4,6 +4,7 @@ use shm_cxl::allocator_api2::alloc::Allocator;
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id};
+use shm_cxl::utils::timestamps::CxlMetricTimer;
 
 fn round_up8(x: usize) -> usize {
     x.div_ceil(8) * 8
@@ -36,8 +37,14 @@ unsafe impl Sync for SharedBitonic {}
 impl SharedBitonic {
     pub fn create<A: Allocator>(alloc: &A, n: usize, seed: u64) -> (Self, Cacheline) {
         let nhosts = get_machine_cnt() as usize;
-        assert!(nhosts.is_power_of_two(), "bitonic needs a power-of-2 host count (got {nhosts})");
-        assert!(n % nhosts == 0, "bitonic needs the host count to divide --nodes");
+        assert!(
+            nhosts.is_power_of_two(),
+            "bitonic needs a power-of-2 host count (got {nhosts})"
+        );
+        assert!(
+            n % nhosts == 0,
+            "bitonic needs the host count to divide --nodes"
+        );
 
         let blk = n / nhosts;
         let blkp = round_up8(blk.max(1));
@@ -90,10 +97,13 @@ impl SharedBitonic {
 
         // Sort this host's block and publish it.
         let mut local = par_sort(gen_keys_range(self.seed, me * blk, blk), threads);
-        for (i, v) in local.iter().enumerate() {
-            self.data.store_local(me * self.blkp + i, *v);
+        {
+            let _store_timer = CxlMetricTimer::store();
+            for (i, v) in local.iter().enumerate() {
+                self.data.store_local(me * self.blkp + i, *v);
+            }
+            self.data.flush_slice(me * self.blkp, blk);
         }
-        self.data.flush_slice(me * self.blkp, blk);
         barrier_wait_all();
 
         let mut k = 2;
@@ -102,19 +112,30 @@ impl SharedBitonic {
             while j > 0 {
                 let partner = me ^ j;
                 let ascending = (me & k) == 0;
-                let keep_min = if ascending { me < partner } else { me > partner };
+                let keep_min = if ascending {
+                    me < partner
+                } else {
+                    me > partner
+                };
 
                 barrier_wait_all(); // every block reflects the previous round
-                self.data.invalidate_slice(partner * self.blkp, blk);
-                let other: Vec<u64> =
-                    (0..blk).map(|i| self.data.load_local(partner * self.blkp + i)).collect();
+                let other: Vec<u64> = {
+                    let _load_timer = CxlMetricTimer::load();
+                    self.data.invalidate_slice(partner * self.blkp, blk);
+                    (0..blk)
+                        .map(|i| self.data.load_local(partner * self.blkp + i))
+                        .collect()
+                };
                 barrier_wait_all(); // all reads done before any write
 
                 local = merge_keep(&local, &other, keep_min);
-                for (i, v) in local.iter().enumerate() {
-                    self.data.store_local(me * self.blkp + i, *v);
+                {
+                    let _store_timer = CxlMetricTimer::store();
+                    for (i, v) in local.iter().enumerate() {
+                        self.data.store_local(me * self.blkp + i, *v);
+                    }
+                    self.data.flush_slice(me * self.blkp, blk);
                 }
-                self.data.flush_slice(me * self.blkp, blk);
                 j >>= 1;
             }
             k <<= 1;
@@ -123,6 +144,7 @@ impl SharedBitonic {
     }
 
     pub fn collect(&self) -> Vec<u64> {
+        let _load_timer = CxlMetricTimer::load();
         self.data.invalidate_range(self.nhosts * self.blkp);
         let mut full: Vec<u64> = Vec::with_capacity(self.n);
         for h in 0..self.nhosts {

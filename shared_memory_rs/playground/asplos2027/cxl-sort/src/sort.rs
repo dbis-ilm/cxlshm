@@ -4,6 +4,7 @@ use shm_cxl::allocator_api2::alloc::Allocator;
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id};
+use shm_cxl::utils::timestamps::CxlMetricTimer;
 
 fn round_up8(x: usize) -> usize {
     x.div_ceil(8) * 8
@@ -41,7 +42,10 @@ unsafe impl Sync for SharedSort {}
 impl SharedSort {
     pub fn create<A: Allocator>(alloc: &A, n: usize, seed: u64) -> (Self, Cacheline) {
         let nhosts = get_machine_cnt() as usize;
-        assert!(nhosts <= 8, "sample sort: sample/counts rows hold at most 8 hosts");
+        assert!(
+            nhosts <= 8,
+            "sample sort: sample/counts rows hold at most 8 hosts"
+        );
 
         let input = ShmU64Array::from_cl(alloc_u64_region(alloc, n.max(1)));
         // Output is written at 8-aligned displacements, which can leave up to 7
@@ -107,10 +111,13 @@ impl SharedSort {
 
         // 1. Generate + sort this host's block and publish it into shared `input`.
         let local = par_sort(gen_keys_range(self.seed, lo, hi - lo), threads);
-        for (i, v) in local.iter().enumerate() {
-            self.input.store_local(lo + i, *v);
+        {
+            let _store_timer = CxlMetricTimer::store();
+            for (i, v) in local.iter().enumerate() {
+                self.input.store_local(lo + i, *v);
+            }
+            self.input.flush_slice(lo, hi - lo);
         }
-        self.input.flush_slice(lo, hi - lo);
 
         // 2. Regular sampling: p evenly spaced samples from the sorted block.
         for k in 0..p {
@@ -124,24 +131,30 @@ impl SharedSort {
         barrier_wait_all();
 
         // 3. All hosts read every sample and derive the same p-1 splitters.
-        self.samples.invalidate_range(p * 8);
         let mut all: Vec<u64> = Vec::with_capacity(p * p);
-        for h in 0..p {
-            for k in 0..p {
-                all.push(self.samples.load_local(h * 8 + k));
+        {
+            let _load_timer = CxlMetricTimer::load();
+            self.samples.invalidate_range(p * 8);
+            for h in 0..p {
+                for k in 0..p {
+                    all.push(self.samples.load_local(h * 8 + k));
+                }
             }
         }
         all.sort_unstable();
         let splitters: Vec<u64> = (1..p).map(|i| all[i * all.len() / p]).collect();
 
         // 4. Shuffle: scan the whole shared input and keep the keys this host owns.
-        self.input.invalidate_range(self.n);
         let mut mine: Vec<u64> = Vec::new();
-        for i in 0..self.n {
-            let k = self.input.load_local(i);
-            let b = splitters.partition_point(|&x| x < k).min(p - 1);
-            if b == me {
-                mine.push(k);
+        {
+            let _load_timer = CxlMetricTimer::load();
+            self.input.invalidate_range(self.n);
+            for i in 0..self.n {
+                let k = self.input.load_local(i);
+                let b = splitters.partition_point(|&x| x < k).min(p - 1);
+                if b == me {
+                    mine.push(k);
+                }
             }
         }
         let mine = par_sort(mine, threads);
@@ -152,22 +165,30 @@ impl SharedSort {
         self.counts.set(me * 8, mine.len() as u64);
         barrier_wait_all();
         self.counts.invalidate_range(p * 8);
-        let lens: Vec<usize> = (0..p).map(|h| self.counts.load_local(h * 8) as usize).collect();
+        let lens: Vec<usize> = (0..p)
+            .map(|h| self.counts.load_local(h * 8) as usize)
+            .collect();
         let displ = aligned_displ(&lens);
 
-        for (i, v) in mine.iter().enumerate() {
-            self.output.store_local(displ[me] + i, *v);
+        {
+            let _store_timer = CxlMetricTimer::store();
+            for (i, v) in mine.iter().enumerate() {
+                self.output.store_local(displ[me] + i, *v);
+            }
+            self.output.flush_slice(displ[me], mine.len());
         }
-        self.output.flush_slice(displ[me], mine.len());
         barrier_wait_all();
     }
 
     /// Assemble the globally sorted array on host 1 by concatenating the per-host
     /// sorted ranges (skipping the alignment padding between them).
     pub fn collect(&self) -> Vec<u64> {
+        let _load_timer = CxlMetricTimer::load();
         let p = self.nhosts;
         self.counts.invalidate_range(p * 8);
-        let lens: Vec<usize> = (0..p).map(|h| self.counts.load_local(h * 8) as usize).collect();
+        let lens: Vec<usize> = (0..p)
+            .map(|h| self.counts.load_local(h * 8) as usize)
+            .collect();
         let displ = aligned_displ(&lens);
         let total = displ[p - 1] + lens[p - 1];
         self.output.invalidate_range(total.max(1));

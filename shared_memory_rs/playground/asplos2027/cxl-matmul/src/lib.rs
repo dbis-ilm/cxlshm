@@ -1,14 +1,14 @@
-use std::alloc::Layout;
 use shm_cxl::allocator_api2::alloc::Allocator;
-use shm_cxl::core::{Cacheline, range_flush_sync, range_invalidate_sync};
-use std::time::{Duration, Instant};
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
+use shm_cxl::core::{Cacheline, range_flush_sync, range_invalidate_sync};
 use shm_cxl::core::{cxl_read_cacheline_sync, cxl_write_cl_sync};
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
-use shm_cxl::com::mpi::barrier::barrier_wait_all;
+use shm_cxl::utils::timestamps::{CxlMetricTimer, SpinCounter};
+use std::alloc::Layout;
+use std::time::{Duration, Instant};
 
 const MATMUL_MAGIC: u64 = 0x4d41_544d_554c_3031; // "MATMUL01"
-
 
 fn alloc_cacheline<A: Allocator>(alloc: &A, cls: usize) -> *mut Cacheline {
     let mem = alloc
@@ -37,7 +37,14 @@ impl DistMatrix {
         let total_cls = rows.max(1) * row_cls;
         let base_cl = alloc_cacheline(alloc, total_cls);
 
-        DistMatrix { base_cl, rows, cols, row_cls, stride, total_cls }
+        DistMatrix {
+            base_cl,
+            rows,
+            cols,
+            row_cls,
+            stride,
+            total_cls,
+        }
     }
 
     fn attach(offset: u64, rows: usize, cols: usize) -> Self {
@@ -70,17 +77,21 @@ impl DistMatrix {
     }
 
     fn store_local(&self, row: usize, col: usize, value: f64) {
-        unsafe { *self.as_f64_ptr().add(self.idx(row, col)) = value; }
+        unsafe {
+            *self.as_f64_ptr().add(self.idx(row, col)) = value;
+        }
     }
 
     fn zero_fill_flush(&self) {
+        let _store_timer = CxlMetricTimer::store();
         unsafe {
             std::ptr::write_bytes(self.base_cl as *mut u8, 0, self.total_cls * 64);
         }
         self.flush_all();
     }
-    
+
     fn fill_from_dense(&self, dense: &[f64]) {
+        let _store_timer = CxlMetricTimer::store();
         debug_assert_eq!(dense.len(), self.rows * self.cols);
         for i in 0..self.rows {
             for j in 0..self.cols {
@@ -112,6 +123,7 @@ impl DistMatrix {
     }
 
     fn snapshot_dense(&self) -> Vec<f64> {
+        let _load_timer = CxlMetricTimer::load();
         self.invalidate_rows(0, self.rows);
         let mut dense = vec![0.0; self.rows * self.cols];
         for i in 0..self.rows {
@@ -133,7 +145,16 @@ fn partition_rows(total_rows: usize, machine_id: u16, nhosts: u16) -> (usize, us
 
 fn make_descriptor(a: &DistMatrix, b: &DistMatrix, c: &DistMatrix, nhosts: u16) -> Cacheline {
     Cacheline {
-        d: [MATMUL_MAGIC, a.offset(), b.offset(), c.offset(), nhosts as u64, 0, 0, 0],
+        d: [
+            MATMUL_MAGIC,
+            a.offset(),
+            b.offset(),
+            c.offset(),
+            nhosts as u64,
+            0,
+            0,
+            0,
+        ],
     }
 }
 
@@ -173,7 +194,7 @@ fn init_or_attach_dist_state(
         b.flush_all();
         c.zero_fill_flush();
 
-        // Pack the offsets of the three matrices into a descriptor 
+        // Pack the offsets of the three matrices into a descriptor
         // and write it to shared memory.
         let desc_ptr = alloc_cacheline(persist.alloc.as_ref(), 1);
         let desc = make_descriptor(&a, &b, &c, expected_hosts);
@@ -181,15 +202,20 @@ fn init_or_attach_dist_state(
 
         // Broadcast descriptor to all other hosts.
         let msg = Cacheline::from_b0(Cacheline::ptr_to_offset(desc_ptr));
+        let mut wait_spins = SpinCounter::new();
         for peer in 2..=expected_hosts {
-            while persist.ipc.try_send_to(peer as PeerMachineID, &msg).is_err() {
-                std::hint::spin_loop();
+            while persist
+                .ipc
+                .try_send_to(peer as PeerMachineID, &msg)
+                .is_err()
+            {
+                wait_spins.wait();
             }
         }
 
         (a, b, c)
     } else {
-        // Waiting host1 
+        // Waiting host1
         let (_, msg) = persist
             .ipc
             .try_pop_from(1 as PeerMachineID, Some(Duration::from_secs(10)))
@@ -220,18 +246,21 @@ pub fn run_dist(m: usize, k: usize, n: usize, expected_hosts: u16) -> DistRunRes
 
     let compute_start = Instant::now();
 
-    // Must invalidate before reading: invalidate only the specific part of A to be read, 
+    // Must invalidate before reading: invalidate only the specific part of A to be read,
     //whereas all of B must be invalidated.
     a.invalidate_rows(row_begin, row_end);
     b.invalidate_rows(0, k);
 
-    for i in row_begin..row_end {
-        for j in 0..n {
-            let mut sum = 0.0;
-            for p in 0..k {
-                sum += a.load_local(i, p) * b.load_local(p, j);
+    {
+        let _load_timer = CxlMetricTimer::load();
+        for i in row_begin..row_end {
+            for j in 0..n {
+                let mut sum = 0.0;
+                for p in 0..k {
+                    sum += a.load_local(i, p) * b.load_local(p, j);
+                }
+                c.store_local(i, j, sum);
             }
-            c.store_local(i, j, sum);
         }
     }
 
@@ -250,7 +279,12 @@ pub fn run_dist(m: usize, k: usize, n: usize, expected_hosts: u16) -> DistRunRes
     };
     let collect_elapsed = collect_start.elapsed();
 
-    DistRunResult { init_elapsed, compute_elapsed, collect_elapsed, result }
+    DistRunResult {
+        init_elapsed,
+        compute_elapsed,
+        collect_elapsed,
+        result,
+    }
 }
 
 pub fn idx(i: usize, j: usize, cols: usize) -> usize {
@@ -350,12 +384,7 @@ pub fn run_serial_timed(m: usize, k: usize, n: usize) -> (Vec<f64>, Duration) {
 }
 
 /// See [`run_serial_timed`]; the duration covers only the multiply.
-pub fn run_threads_timed(
-    m: usize,
-    k: usize,
-    n: usize,
-    num_threads: usize,
-) -> (Vec<f64>, Duration) {
+pub fn run_threads_timed(m: usize, k: usize, n: usize, num_threads: usize) -> (Vec<f64>, Duration) {
     let a = make_matrix(m, k);
     let b = make_matrix(k, n);
     let t = Instant::now();

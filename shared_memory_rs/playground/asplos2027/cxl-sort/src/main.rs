@@ -10,13 +10,18 @@ use cxl_sort::utils::{Cli, gen_keys_range, resolve_threads, sort_host_parallel, 
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::host::{PeerMachineID, get_machine_id};
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
+use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
 use std::process::exit;
 use std::time::{self, Duration};
 
 fn validate_sorted(label: &str, got: &[u64], expected: &[u64]) {
     let mut mismatches = 0usize;
     if got.len() != expected.len() {
-        println!("[{label}] length got {} expected {}", got.len(), expected.len());
+        println!(
+            "[{label}] length got {} expected {}",
+            got.len(),
+            expected.len()
+        );
         mismatches += 1;
     }
     let n = got.len().min(expected.len());
@@ -27,13 +32,17 @@ fn validate_sorted(label: &str, got: &[u64], expected: &[u64]) {
     }
     let sorted = got.windows(2).all(|w| w[0] <= w[1]);
     if mismatches == 0 && sorted {
-        println!("<<- {label}: matches sequential baseline ({} keys sorted) ->>", got.len());
+        println!(
+            "<<- {label}: matches sequential baseline ({} keys sorted) ->>",
+            got.len()
+        );
     } else {
         println!("<<- {label} FAIL: {mismatches} mismatches, sorted={sorted} ->>");
     }
 }
 
 fn main() {
+    reset_bench_metrics();
     let args = Cli::parse();
     println!("Args: {args:?}");
 
@@ -59,14 +68,27 @@ fn main() {
         // partitioned across ranks (~n/p each).
         let total = n;
         if bitonic && (!p.is_power_of_two() || total % p != 0) {
-            eprintln!("bitonic requires a power-of-2 rank count dividing --nodes (got p={p}, n={n})");
+            eprintln!(
+                "bitonic requires a power-of-2 rank count dividing --nodes (got p={p}, n={n})"
+            );
             exit(1);
         }
-        let block = if bitonic { total / p } else { total.div_ceil(p) };
+        let block = if bitonic {
+            total / p
+        } else {
+            total.div_ceil(p)
+        };
         let lo = (rank * block).min(total);
-        let hi = if bitonic { (rank + 1) * block } else { ((rank + 1) * block).min(total) };
+        let hi = if bitonic {
+            (rank + 1) * block
+        } else {
+            ((rank + 1) * block).min(total)
+        };
         let keys = gen_keys_range(seed, lo, hi - lo);
-        println!("-- {label} init (rank {rank}/{p}, {} keys/rank, {total} total) --", hi - lo);
+        println!(
+            "-- {label} init (rank {rank}/{p}, {} keys/rank, {total} total) --",
+            hi - lo
+        );
         let mut comm = NetComm::connect(&peers, rank);
         let start = time::SystemTime::now();
         let got = if bitonic {
@@ -81,6 +103,7 @@ fn main() {
             let expected = sort_sequential(total, seed);
             validate_sorted(label, &got, &expected);
         }
+        print_bench_metrics();
         exit(0);
     }
 
@@ -91,6 +114,7 @@ fn main() {
         let kernel = start.elapsed().unwrap();
         println!("[sort_baseline] {n} keys in {:?}", kernel);
         println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
+        print_bench_metrics();
         exit(0);
     }
 
@@ -102,6 +126,7 @@ fn main() {
         println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         let expected = sort_sequential(n, seed);
         validate_sorted("sort_host_parallel", &got, &expected);
+        print_bench_metrics();
         exit(0);
     }
 
@@ -111,7 +136,10 @@ fn main() {
 
     let send_offsets = |persist: &mut PersistantDataStructs, offsets| {
         for h in 2..=args.num_hosts {
-            persist.ipc.try_send_to(h as PeerMachineID, &offsets).unwrap();
+            persist
+                .ipc
+                .try_send_to(h as PeerMachineID, &offsets)
+                .unwrap();
         }
     };
     // Host 1 copies the whole input into CXL memory before publishing the
@@ -140,8 +168,8 @@ fn main() {
             let start = time::SystemTime::now();
             s.run(&mut persist.ipc);
             let kernel = start.elapsed().unwrap();
-        println!("[pregel_sort] host {myid} finished in {kernel:?}");
-        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
+            println!("[pregel_sort] host {myid} finished in {kernel:?}");
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             if myid == 1 {
                 let got = s.collect();
                 let expected = sort_sequential(n, seed);
@@ -162,8 +190,8 @@ fn main() {
             let start = time::SystemTime::now();
             s.run(threads);
             let kernel = start.elapsed().unwrap();
-        println!("[cxl_sort] host {myid} finished in {kernel:?}");
-        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
+            println!("[cxl_sort] host {myid} finished in {kernel:?}");
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             barrier_wait_all();
             if myid == 1 {
                 let got = s.collect();
@@ -185,8 +213,8 @@ fn main() {
             let start = time::SystemTime::now();
             s.run(&mut persist.ipc);
             let kernel = start.elapsed().unwrap();
-        println!("[pregel_bitonic] host {myid} finished in {kernel:?}");
-        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
+            println!("[pregel_bitonic] host {myid} finished in {kernel:?}");
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             if myid == 1 {
                 let got = s.collect();
                 let expected = sort_sequential(n, seed);
@@ -207,8 +235,8 @@ fn main() {
             let start = time::SystemTime::now();
             s.run(threads);
             let kernel = start.elapsed().unwrap();
-        println!("[cxl_bitonic] host {myid} finished in {kernel:?}");
-        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
+            println!("[cxl_bitonic] host {myid} finished in {kernel:?}");
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             barrier_wait_all();
             if myid == 1 {
                 let got = s.collect();
@@ -217,5 +245,6 @@ fn main() {
             }
         }
     }
+    print_bench_metrics();
     exit(0);
 }

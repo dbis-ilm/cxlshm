@@ -2,10 +2,13 @@ use clap::Parser;
 use cxl_bfs::bfs::SharedBfs;
 use cxl_bfs::cxl_bfs::CxlBfs;
 use cxl_bfs::pregel::PregelBfs;
-use cxl_bfs::utils::{Cli, Csr, bfs_host_parallel, bfs_sequential, gen_csr, load_mtx, resolve_threads};
+use cxl_bfs::utils::{
+    Cli, Csr, bfs_host_parallel, bfs_sequential, gen_csr, load_mtx, resolve_threads,
+};
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::host::{PeerMachineID, get_machine_id};
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
+use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
 use std::process::exit;
 use std::time::{self, Duration};
 
@@ -45,11 +48,14 @@ fn run_mpi(csr: &Csr, args: &Cli, nodes: usize) {
 
 #[cfg(not(feature = "mpi"))]
 fn run_mpi(_csr: &Csr, _args: &Cli, _nodes: usize) {
-    eprintln!("--mpi requires building cxl-bfs with `--features mpi` (needs an MPI toolchain / rsmpi)");
+    eprintln!(
+        "--mpi requires building cxl-bfs with `--features mpi` (needs an MPI toolchain / rsmpi)"
+    );
     exit(1);
 }
 
 fn main() {
+    reset_bench_metrics();
     let args = Cli::parse();
     println!("Args: {args:?}");
 
@@ -60,7 +66,10 @@ fn main() {
             let start = time::SystemTime::now();
             match load_mtx(path, threads) {
                 Ok(csr) => {
-                    println!("Loaded {path} in {:?} ({threads} threads)", start.elapsed().unwrap());
+                    println!(
+                        "Loaded {path} in {:?} ({threads} threads)",
+                        start.elapsed().unwrap()
+                    );
                     csr
                 }
                 Err(e) => {
@@ -82,6 +91,7 @@ fn main() {
     // ------------------------------------------------------------------ rsmpi (MPI) engine
     if args.mpi {
         run_mpi(&csr, &args, nodes);
+        print_bench_metrics();
         exit(0);
     }
 
@@ -93,6 +103,7 @@ fn main() {
         let kernel = start.elapsed().unwrap();
         println!("[baseline] {:?} reached {reached}/{nodes}", kernel);
         println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
+        print_bench_metrics();
         exit(0);
     }
 
@@ -105,6 +116,7 @@ fn main() {
         println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         let expected = bfs_sequential(&csr, args.source);
         validate("host_parallel", &got, &expected, nodes);
+        print_bench_metrics();
         exit(0);
     }
 
@@ -114,7 +126,10 @@ fn main() {
 
     let send_offsets = |persist: &mut PersistantDataStructs, offsets| {
         for h in 2..=args.num_hosts {
-            persist.ipc.try_send_to(h as PeerMachineID, &offsets).unwrap();
+            persist
+                .ipc
+                .try_send_to(h as PeerMachineID, &offsets)
+                .unwrap();
         }
     };
     // Host 1 copies the whole input into CXL memory before publishing the
@@ -194,5 +209,6 @@ fn main() {
             validate("cxl_bfs", &got, &expected, nodes);
         }
     }
+    print_bench_metrics();
     exit(0);
 }

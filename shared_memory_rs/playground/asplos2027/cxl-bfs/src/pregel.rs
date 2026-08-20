@@ -1,10 +1,12 @@
 use crate::primitives::{ShmU64Array, UNVISITED, alloc_cachelines, alloc_u64_region};
 use crate::utils::Csr;
 use shm_cxl::allocator_api2::alloc::Allocator;
-use shm_cxl::core::Cacheline;
 use shm_cxl::com::ipc::CXLIpc;
-use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
+use shm_cxl::core::Cacheline;
+use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
+use shm_cxl::utils::timestamps::CxlMetricTimer;
+use shm_cxl::utils::timestamps::SpinCounter;
 
 const BATCH: usize = 7;
 
@@ -15,11 +17,11 @@ fn round_up8(x: usize) -> usize {
 pub struct PregelBfs {
     row_ptr: ShmU64Array,
     col_idx: ShmU64Array,
-    sent_matrix: ShmU64Array, 
-    result: ShmU64Array,      
+    sent_matrix: ShmU64Array,
+    result: ShmU64Array,
     n: usize,
     nhosts: usize,
-    myid: u16, 
+    myid: u16,
     source: u64,
     block: usize,
 }
@@ -103,6 +105,7 @@ impl PregelBfs {
     }
 
     pub fn run(&self, ipc: &mut CXLIpc) {
+        let mut wait_spins = SpinCounter::new();
         self.row_ptr.invalidate_range(self.n + 1);
         let m = self.row_ptr.load_local(self.n) as usize;
         self.col_idx.invalidate_range(m.max(1));
@@ -121,16 +124,19 @@ impl PregelBfs {
         loop {
             let mut out: Vec<Vec<u64>> = vec![Vec::new(); self.nhosts];
             let mut local_ids: Vec<u64> = Vec::new();
-            for &u in &active {
-                let rs = self.row_ptr.load_local(u as usize) as usize;
-                let re = self.row_ptr.load_local(u as usize + 1) as usize;
-                for e in rs..re {
-                    let v = self.col_idx.load_local(e);
-                    let h = self.owner(v);
-                    if h == me {
-                        local_ids.push(v);
-                    } else {
-                        out[h].push(v);
+            {
+                let _load_timer = CxlMetricTimer::load();
+                for &u in &active {
+                    let rs = self.row_ptr.load_local(u as usize) as usize;
+                    let re = self.row_ptr.load_local(u as usize + 1) as usize;
+                    for e in rs..re {
+                        let v = self.col_idx.load_local(e);
+                        let h = self.owner(v);
+                        if h == me {
+                            local_ids.push(v);
+                        } else {
+                            out[h].push(v);
+                        }
                     }
                 }
             }
@@ -185,7 +191,7 @@ impl PregelBfs {
                             Self::decode_into(&rc, &mut inbox);
                             recv_count += 1;
                         } else {
-                            std::hint::spin_loop();
+                            wait_spins.wait();
                         }
                     }
                     i = end;
@@ -197,7 +203,7 @@ impl PregelBfs {
                         Self::decode_into(&cl, &mut inbox);
                         recv_count += 1;
                     }
-                    Ok(None) => std::hint::spin_loop(),
+                    Ok(None) => wait_spins.wait(),
                     Err(e) => panic!("pregel: ipc error {e}"),
                 }
             }
@@ -217,13 +223,17 @@ impl PregelBfs {
 
         let lo = me * self.block;
         let hi = ((me + 1) * self.block).min(self.n);
-        for v in lo..hi {
-            self.result.set(v, dist[v]);
+        {
+            let _store_timer = CxlMetricTimer::store();
+            for v in lo..hi {
+                self.result.set(v, dist[v]);
+            }
         }
         barrier_wait_all();
     }
 
     pub fn collect(&self) -> Vec<u64> {
+        let _load_timer = CxlMetricTimer::load();
         self.result.invalidate_range(self.n);
         (0..self.n).map(|i| self.result.load_local(i)).collect()
     }

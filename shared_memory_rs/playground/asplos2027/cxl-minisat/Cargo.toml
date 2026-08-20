@@ -18,6 +18,7 @@ env_logger = "0.6.2"
 flate2 = "1"
 log = "0.4.8"
 mpi = {version = "0.8.2", features = ["derive"]}
+shm_cxl = { path = "../../../shm-cxl" }
 time = "0.1"
 vec_map = "0.8"
 

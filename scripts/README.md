@@ -24,10 +24,16 @@ df.groupby(["algorithm", "variant", "dataset"]).wall_s.median().unstack().plot.b
 ```
 
 Columns: `run_id, started_at, algorithm, variant, class, dataset, dataset_kind,
-dataset_detail, hosts, threads, repeat, wall_s, kernel_s, load_s, status,
-validation, exit_code, log, cmd`. `wall_s` is end-to-end process time (the
-slowest host for a multi-host run), `kernel_s` the algorithm's own reported time,
-`load_s` the dataset ingest — so ingest can be excluded from a plot when needed.
+dataset_detail, hosts, threads, repeat, wall_s, kernel_s, load_s, cxl_load_s,
+cxl_store_s, wait_spins, status, validation, exit_code, log, cmd`. `wall_s` is
+end-to-end process time (the slowest host for a multi-host run), `kernel_s` the
+algorithm's own reported time, and `load_s` the dataset ingest. `cxl_load_s` and
+`cxl_store_s` are accumulated scoped access durations (including concurrent
+worker-thread time), with the maximum process total selected across participating
+hosts; `wait_spins` is summed across their processes. The access durations are
+work totals rather than a partition of wall time, so plot them as grouped bars,
+not stacked under `wall_s`. All three are numeric zero for variants that do not
+touch CXL, which keeps the CSV directly plottable.
 
 ### Datasets
 

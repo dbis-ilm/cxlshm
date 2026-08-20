@@ -5,6 +5,7 @@ use shm_cxl::com::ipc::CXLIpc;
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
+use shm_cxl::utils::timestamps::{CxlMetricTimer, SpinCounter};
 
 /// Keys carried per cacheline: `d[0]` holds the count, `d[1..=count]` the keys.
 const BATCH: usize = 7;
@@ -37,7 +38,10 @@ unsafe impl Sync for PregelSort {}
 impl PregelSort {
     pub fn create<A: Allocator>(alloc: &A, n: usize, seed: u64) -> (Self, Cacheline) {
         let nhosts = get_machine_cnt() as usize;
-        assert!(nhosts <= 8, "pregel sort: per-host rows hold at most 8 hosts");
+        assert!(
+            nhosts <= 8,
+            "pregel sort: per-host rows hold at most 8 hosts"
+        );
 
         let samples = ShmU64Array::from_cl(alloc_cachelines(alloc, nhosts));
         let counts = ShmU64Array::from_cl(alloc_cachelines(alloc, nhosts));
@@ -102,6 +106,7 @@ impl PregelSort {
     }
 
     pub fn run(&self, ipc: &mut CXLIpc) {
+        let mut wait_spins = SpinCounter::new();
         let me = (self.myid - 1) as usize;
         let p = self.nhosts;
         let lo = (me * self.block).min(self.n);
@@ -111,15 +116,22 @@ impl PregelSort {
 
         // Splitter agreement via the shared sample matrix (same as SharedSort).
         for k in 0..p {
-            let s = if local.is_empty() { 0 } else { local[k * local.len() / p] };
+            let s = if local.is_empty() {
+                0
+            } else {
+                local[k * local.len() / p]
+            };
             self.samples.set(me * 8 + k, s);
         }
         barrier_wait_all();
-        self.samples.invalidate_range(p * 8);
         let mut all: Vec<u64> = Vec::with_capacity(p * p);
-        for h in 0..p {
-            for k in 0..p {
-                all.push(self.samples.load_local(h * 8 + k));
+        {
+            let _load_timer = CxlMetricTimer::load();
+            self.samples.invalidate_range(p * 8);
+            for h in 0..p {
+                for k in 0..p {
+                    all.push(self.samples.load_local(h * 8 + k));
+                }
             }
         }
         all.sort_unstable();
@@ -136,7 +148,11 @@ impl PregelSort {
         // Publish how many cachelines we send to each peer, so every host learns
         // how many it must receive.
         for h in 0..p {
-            let cls = if h == me { 0 } else { out[h].len().div_ceil(BATCH) as u64 };
+            let cls = if h == me {
+                0
+            } else {
+                out[h].len().div_ceil(BATCH) as u64
+            };
             self.sent_matrix.set(me * 8 + h, cls);
         }
         barrier_wait_all();
@@ -168,7 +184,7 @@ impl PregelSort {
                         Self::drain(&rc, &mut mine);
                         recv_count += 1;
                     } else {
-                        std::hint::spin_loop();
+                        wait_spins.wait();
                     }
                 }
                 i = end;
@@ -180,7 +196,7 @@ impl PregelSort {
                     Self::drain(&cl, &mut mine);
                     recv_count += 1;
                 }
-                Ok(None) => std::hint::spin_loop(),
+                Ok(None) => wait_spins.wait(),
                 Err(e) => panic!("pregel sort: ipc error {e}"),
             }
         }
@@ -191,19 +207,27 @@ impl PregelSort {
         self.counts.set(me * 8, mine.len() as u64);
         barrier_wait_all();
         self.counts.invalidate_range(p * 8);
-        let lens: Vec<usize> = (0..p).map(|h| self.counts.load_local(h * 8) as usize).collect();
+        let lens: Vec<usize> = (0..p)
+            .map(|h| self.counts.load_local(h * 8) as usize)
+            .collect();
         let displ = aligned_displ(&lens);
-        for (i, v) in mine.iter().enumerate() {
-            self.result.store_local(displ[me] + i, *v);
+        {
+            let _store_timer = CxlMetricTimer::store();
+            for (i, v) in mine.iter().enumerate() {
+                self.result.store_local(displ[me] + i, *v);
+            }
+            self.result.flush_slice(displ[me], mine.len());
         }
-        self.result.flush_slice(displ[me], mine.len());
         barrier_wait_all();
     }
 
     pub fn collect(&self) -> Vec<u64> {
+        let _load_timer = CxlMetricTimer::load();
         let p = self.nhosts;
         self.counts.invalidate_range(p * 8);
-        let lens: Vec<usize> = (0..p).map(|h| self.counts.load_local(h * 8) as usize).collect();
+        let lens: Vec<usize> = (0..p)
+            .map(|h| self.counts.load_local(h * 8) as usize)
+            .collect();
         let displ = aligned_displ(&lens);
         let total = displ[p - 1] + lens[p - 1];
         self.result.invalidate_range(total.max(1));
@@ -218,7 +242,9 @@ impl PregelSort {
 }
 
 fn threads_hint() -> usize {
-    std::thread::available_parallelism().map(|p| p.get()).unwrap_or(1)
+    std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(1)
 }
 
 fn aligned_displ(lens: &[usize]) -> Vec<usize> {
