@@ -1,21 +1,23 @@
-use crate::sat;
-use crate::sat::formula::{assignment::*, clause::*, LBool, Lit, LitMap, Var};
 use self::backtrack::BacktrackableFormula;
 use self::conflict::{AnalyzeContext, CCMinMode, Conflict};
 use self::decision_heuristic::{DecisionHeuristic, DecisionHeuristicSettings};
 use self::util::*;
 use super::budget::Budget;
+use crate::sat;
+use crate::sat::formula::{assignment::*, clause::*, LBool, Lit, LitMap, Var};
+use mpi::point_to_point::Destination;
+use mpi::point_to_point::Source;
+use mpi::traits::{Communicator, Root};
 
 mod backtrack;
-pub mod conflict;
 pub mod clause_db;
+pub mod conflict;
 pub mod decision_heuristic;
 mod luby;
-pub mod simplify;
 mod random;
+pub mod simplify;
 mod util;
 mod watches;
-
 
 #[derive(Clone, Copy, Debug)]
 pub struct RestartStrategy {
@@ -46,7 +48,6 @@ impl RestartStrategy {
     }
 }
 
-
 #[derive(Clone, Copy, Debug)]
 pub struct LearningStrategy {
     pub min_learnts_lim: i32, // Minimum number to set the learnts limit to.
@@ -67,7 +68,6 @@ impl Default for LearningStrategy {
         }
     }
 }
-
 
 struct LearningGuard {
     settings: LearningStrategy,
@@ -110,7 +110,6 @@ impl LearningGuard {
     }
 }
 
-
 struct SimplifyGuard {
     simp_db_assigns: Option<usize>, // Number of top-level assignments since last execution of 'simplify()'.
     simp_db_props: u64,
@@ -134,8 +133,7 @@ impl SimplifyGuard {
     }
 }
 
-
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Stats {
     solves: u64,
     starts: u64,
@@ -143,20 +141,17 @@ struct Stats {
     conflicts: u64,
 }
 
-
 #[derive(Clone, Copy, Default, Debug)]
 pub struct SearchSettings {
     pub restart: RestartStrategy,
     pub learn: LearningStrategy,
 }
 
-
 pub enum AddClauseRes {
     UnSAT,
     Consumed,
     Added(ClauseRef),
 }
-
 
 pub enum SearchRes {
     UnSAT(sat::Stats),
@@ -179,7 +174,6 @@ impl Default for SearcherSettings {
     }
 }
 
-
 enum LoopRes {
     Restart,
     UnSAT,
@@ -188,23 +182,29 @@ enum LoopRes {
     AssumpsConfl(LitMap<()>),
 }
 
-
 pub struct SearchCtx {
     stats: Stats,
     db: clause_db::ClauseDB,
     heur: DecisionHeuristic,
     analyze: AnalyzeContext,
     simp: SimplifyGuard,
+    pub comm: mpi::topology::SimpleCommunicator,
 }
 
 impl SearchCtx {
-    pub fn new(db_set: clause_db::ClauseDBSettings, heur_set: DecisionHeuristicSettings, ccmin_mode: CCMinMode) -> Self {
+    pub fn new(
+        db_set: clause_db::ClauseDBSettings,
+        heur_set: DecisionHeuristicSettings,
+        ccmin_mode: CCMinMode,
+        comm: mpi::topology::SimpleCommunicator,
+    ) -> Self {
         SearchCtx {
             stats: Stats::default(),
             db: clause_db::ClauseDB::new(db_set),
             heur: DecisionHeuristic::new(heur_set),
             analyze: AnalyzeContext::new(ccmin_mode),
             simp: SimplifyGuard::new(),
+            comm,
         }
     }
 
@@ -213,7 +213,12 @@ impl SearchCtx {
         self.analyze.init_var(v);
     }
 
-    pub fn decide(&mut self, assigns: &mut Assignment, ca: &ClauseAllocator, assumptions: &[Lit]) -> Result<Option<Lit>, LitMap<()>> {
+    pub fn decide(
+        &mut self,
+        assigns: &mut Assignment,
+        ca: &ClauseAllocator,
+        assumptions: &[Lit],
+    ) -> Result<Option<Lit>, LitMap<()>> {
         while let Some(&p) = assumptions.get(assigns.current_level().offset_from_ground()) {
             // Perform user provided assumption:
             match assigns.of_lit(p) {
@@ -236,8 +241,15 @@ impl SearchCtx {
         Ok(self.heur.pick_branch_lit(assigns))
     }
 
-    fn analyze(&mut self, assigns: &Assignment, ca: &mut ClauseAllocator, confl: ClauseRef) -> conflict::Conflict {
-        self.analyze.analyze(assigns, ca,
+    fn analyze(
+        &mut self,
+        assigns: &Assignment,
+        ca: &mut ClauseAllocator,
+        confl: ClauseRef,
+    ) -> conflict::Conflict {
+        self.analyze.analyze(
+            assigns,
+            ca,
             confl,
             {
                 let heur = &mut self.heur;
@@ -246,7 +258,7 @@ impl SearchCtx {
             {
                 let db = &mut self.db;
                 move |ca, c| db.bump_activity(ca, c)
-            }
+            },
         )
     }
 
@@ -260,34 +272,37 @@ impl SearchCtx {
         }
     }
 
-    fn handle_conflict(&mut self, learnt: &mut LearningGuard, bt: &mut BacktrackableFormula, confl: ClauseRef)
-        -> Option<(DecisionLevel, Lit, Option<ClauseRef>)>
-    {
+    fn handle_conflict(
+        &mut self,
+        learnt: &mut LearningGuard,
+        bt: &mut BacktrackableFormula,
+        confl: ClauseRef,
+    ) -> Option<(DecisionLevel, Lit, Option<ClauseRef>)> {
         self.stats.conflicts += 1;
 
-        let res =
-            match self.analyze(&bt.assigns, &mut bt.ca, confl) {
-                Conflict::Ground => {
-                    return None;
-                }
+        let res = match self.analyze(&bt.assigns, &mut bt.ca, confl) {
+            Conflict::Ground => {
+                return None;
+            }
 
-                Conflict::Unit(level, unit) => {
-                    self.cancel_until(&bt.assigns, level);
-                    (level, unit, None)
-                }
+            Conflict::Unit(level, unit) => {
+                self.cancel_until(&bt.assigns, level);
+                (level, unit, None)
+            }
 
-                Conflict::Learned(level, lit, clause) => {
-                    self.cancel_until(&bt.assigns, level);
-                    let cr = self.db.learn_clause(&mut bt.ca, &clause[..]);
-                    (level, lit, Some(cr))
-                }
-            };
+            Conflict::Learned(level, lit, clause) => {
+                self.cancel_until(&bt.assigns, level);
+                let cr = self.db.learn_clause(&mut bt.ca, &clause[..]);
+                self.maybe_share_learned_clause(&clause);
+                (level, lit, Some(cr))
+            }
+        };
 
         self.heur.decay_activity();
         self.db.decay_activity();
 
         if learnt.bump() {
-            trace!(
+            info!(
                 "| {:9} | {:7} {:8} {:8} | {:8} {:8} {:6.0} | {:6.3} % |",
                 self.stats.conflicts,
                 self.heur.dec_vars - bt.assigns.number_of_ground_assigns(),
@@ -302,13 +317,40 @@ impl SearchCtx {
 
         Some(res)
     }
-}
 
+    pub fn maybe_share_learned_clause(&mut self, clause: &[Lit]) {
+        // Check if this clause is worth sharing
+
+        // Size
+        if clause.len() > 10 {
+            return;
+        }
+
+        // LBD
+        // We dont care for now
+
+        // -- Share
+        let len = clause.len() as i32;
+        let data: Vec<i32> = clause.iter().map(|l| l.0 as i32).collect();
+
+        //Send to peers
+        let rank = self.comm.rank();
+        let size = self.comm.size();
+        println!("[{rank}] Sharing {clause:?}");
+        for dest in 0..size {
+            if dest != rank {
+                let process = self.comm.process_at_rank(dest);
+                process.send(&[len]);
+                process.send(&data[..]);
+            }
+        }
+    }
+}
 
 pub struct Searcher {
     settings: SearcherSettings,
     bt: backtrack::BacktrackableFormula,
-    ctx: SearchCtx
+    ctx: SearchCtx,
 }
 
 impl Searcher {
@@ -317,11 +359,12 @@ impl Searcher {
         db_set: clause_db::ClauseDBSettings,
         heur_set: DecisionHeuristicSettings,
         ccmin_mode: CCMinMode,
+        comm: mpi::topology::SimpleCommunicator,
     ) -> Self {
         Searcher {
             settings,
             bt: backtrack::BacktrackableFormula::new(),
-            ctx: SearchCtx::new(db_set, heur_set, ccmin_mode)
+            ctx: SearchCtx::new(db_set, heur_set, ccmin_mode, comm),
         }
     }
 
@@ -353,21 +396,19 @@ impl Searcher {
             ps.dedup();
             ps.retain(|&lit| !self.bt.assigns.is_assigned_neg(lit));
 
-            {
-                let mut prev = None;
-                for &lit in ps.iter() {
-                    if self.bt.assigns.is_assigned_pos(lit) || prev == Some(!lit) {
-                        return AddClauseRes::Consumed;
-                    }
-                    prev = Some(lit);
+            let mut prev = None;
+            for &lit in ps.iter() {
+                if self.bt.assigns.is_assigned_pos(lit) || prev == Some(!lit) {
+                    return AddClauseRes::Consumed;
                 }
+                prev = Some(lit);
             }
 
             ps
         };
 
         match &ps[..] {
-            [] => { AddClauseRes::UnSAT }
+            [] => AddClauseRes::UnSAT,
 
             [unit] => {
                 self.bt.assigns.assign_lit(*unit, None);
@@ -385,6 +426,33 @@ impl Searcher {
         }
     }
 
+    /// Add learned clauses from other peers to our knowledge base
+    pub fn maybe_learn_from_peers(&mut self) {
+        let rank = self.ctx.comm.rank();
+        let size = self.ctx.comm.size();
+
+        for src in 0..size {
+            if src != rank {
+                let process = self.ctx.comm.process_at_rank(src);
+
+                // 1. Probe for the length header
+                if let Some(_) = process.immediate_probe() {
+                    let mut len_buf = [0i32; 1];
+                    process.receive_into(&mut len_buf);
+                    let len = len_buf[0] as usize;
+
+                    let mut lits_buf = vec![0i32; len];
+                    process.receive_into(&mut lits_buf[..]);
+
+                    let received_clause: Vec<Lit> =
+                        lits_buf.iter().map(|&i| Lit(i as u32)).collect();
+
+                    self.add_clause(&received_clause);
+                }
+            }
+        }
+    }
+
     pub fn preprocess(&mut self) -> bool {
         if let None = self.bt.propagate() {
             self.try_simplify();
@@ -395,18 +463,23 @@ impl Searcher {
     }
 
     pub fn search(self, ss: &SearchSettings, budget: &Budget, assumptions: &[Lit]) -> SearchRes {
-        trace!("============================[ Search Statistics ]==============================");
-        trace!("| Conflicts |          ORIGINAL         |          LEARNT          | Progress |");
-        trace!("|           |    Vars  Clauses Literals |    Limit  Clauses Lit/Cl |          |");
-        trace!("===============================================================================");
+        info!("============================[ Search Statistics ]==============================");
+        info!("| Conflicts |          ORIGINAL         |          LEARNT          | Progress |");
+        info!("|           |    Vars  Clauses Literals |    Limit  Clauses Lit/Cl |          |");
+        info!("===============================================================================");
 
         let res = self.search_internal(ss, budget, assumptions);
 
-        trace!("===============================================================================");
+        info!("===============================================================================");
         res
     }
 
-    fn search_internal(mut self, ss: &SearchSettings, budget: &Budget, assumptions: &[Lit]) -> SearchRes {
+    fn search_internal(
+        mut self,
+        ss: &SearchSettings,
+        budget: &Budget,
+        assumptions: &[Lit],
+    ) -> SearchRes {
         self.ctx.stats.solves += 1;
         let mut learnt = LearningGuard::new(ss.learn);
         learnt.reset(self.ctx.db.stats.num_clauses);
@@ -417,6 +490,9 @@ impl Searcher {
             match self.search_loop(conflicts_to_go, budget, &mut learnt, assumptions) {
                 LoopRes::Restart => {
                     curr_restarts += 1;
+
+                    // Gather clauses from other hosts here!
+                    self.maybe_learn_from_peers();
                 }
 
                 LoopRes::SAT => {
@@ -478,21 +554,26 @@ impl Searcher {
             // Simplify the set of problem clauses:
             self.try_simplify();
 
-            if (self.ctx.db.number_of_learnts() as f64) >= learnt.border() + (self.bt.assigns.number_of_assigns() as f64) {
+            if (self.ctx.db.number_of_learnts() as f64)
+                >= learnt.border() + (self.bt.assigns.number_of_assigns() as f64)
+            {
                 // Reduce the set of learnt clauses:
-                {
-                    let watches = &mut self.bt.watches;
-                    self.ctx.db.reduce(&mut self.bt.ca, &self.bt.assigns, move |c| {
+                let watches = &mut self.bt.watches;
+                self.ctx
+                    .db
+                    .reduce(&mut self.bt.ca, &self.bt.assigns, move |c| {
                         watches.unwatch_clause_lazy(c);
                     });
-                }
 
                 self.try_garbage_collect();
             }
 
-            match self.ctx.decide(&mut self.bt.assigns, &self.bt.ca, assumptions) {
-                Err(confl) => { return LoopRes::AssumpsConfl(confl) }
-                Ok(None) => { return LoopRes::SAT } // Model found:
+            match self
+                .ctx
+                .decide(&mut self.bt.assigns, &self.bt.ca, assumptions)
+            {
+                Err(confl) => return LoopRes::AssumpsConfl(confl),
+                Ok(None) => return LoopRes::SAT, // Model found:
                 Ok(Some(next)) => {
                     self.bt.push_decision(next);
                 }
@@ -503,7 +584,9 @@ impl Searcher {
     fn propagate_learn_backtrack(&mut self, learnt: &mut LearningGuard) -> bool {
         while let Some(confl) = self.bt.propagate() {
             match self.ctx.handle_conflict(learnt, &mut self.bt, confl) {
-                None => { return false; }
+                None => {
+                    return false;
+                }
                 Some((level, lit, reason)) => {
                     self.bt.assigns.backtrack_to(level);
                     self.bt.assigns.assign_lit(lit, reason);
@@ -521,17 +604,20 @@ impl Searcher {
     //   thing done here is the removal of satisfied clauses, but more things can be put here.
     fn try_simplify(&mut self) {
         if !self.bt.is_ground_level()
-            || self.ctx.simp.skip(self.bt.assigns.number_of_assigns(), self.bt.propagations())
+            || self
+                .ctx
+                .simp
+                .skip(self.bt.assigns.number_of_assigns(), self.bt.propagations())
         {
             return;
         }
 
-        {
-            let watches = &mut self.bt.watches;
-            self.ctx.db.remove_satisfied(&mut self.bt.ca, &self.bt.assigns, move |c| {
+        let watches = &mut self.bt.watches;
+        self.ctx
+            .db
+            .remove_satisfied(&mut self.bt.ca, &self.bt.assigns, move |c| {
                 watches.unwatch_clause_lazy(c);
             });
-        }
 
         //        // TODO: why if?
         //        if self.db.settings.remove_satisfied {
@@ -573,7 +659,6 @@ impl Searcher {
         self.bt.assigns.backtrack_to(target_level);
     }
 
-
     fn try_garbage_collect(&mut self) {
         if self.bt.ca.check_garbage(self.settings.garbage_frac) {
             self.gc();
@@ -585,7 +670,6 @@ impl Searcher {
         self.ctx.db.gc(&mut gc);
         gc
     }
-
 
     pub fn stats(&self) -> sat::Stats {
         sat::Stats {

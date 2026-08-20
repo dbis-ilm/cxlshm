@@ -91,6 +91,7 @@ impl ClauseDB {
     }
 
     pub fn learn_clause<'c>(&mut self, ca: &mut ClauseAllocator, literals: &[Lit]) -> ClauseRef {
+        println!("learn_clause {literals:?}");
         let header = ClauseHeader::Learnt { activity: 0.0 };
         let (c, cr) = ca.alloc(literals, header);
         self.stats.add(c);
