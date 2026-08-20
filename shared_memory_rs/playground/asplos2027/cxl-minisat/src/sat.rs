@@ -25,6 +25,8 @@ pub struct Stats {
     pub propagations: u64,
     pub tot_literals: u64,
     pub del_literals: u64,
+    pub shared_clauses: u64,
+    pub learned_clauses_from_sharing: u64,
 }
 
 pub enum SolveRes<Solver> {

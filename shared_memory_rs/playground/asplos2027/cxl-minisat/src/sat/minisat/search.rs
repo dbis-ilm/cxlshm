@@ -7,7 +7,7 @@ use crate::sat;
 use crate::sat::formula::{assignment::*, clause::*, LBool, Lit, LitMap, Var};
 use mpi::point_to_point::Destination;
 use mpi::point_to_point::Source;
-use mpi::traits::{Communicator, Root};
+use mpi::traits::Communicator;
 
 mod backtrack;
 pub mod clause_db;
@@ -139,6 +139,8 @@ struct Stats {
     starts: u64,
     decisions: u64,
     conflicts: u64,
+    shared_clauses: u64,
+    learned_clauses_from_sharing: u64,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -346,6 +348,8 @@ impl SearchCtx {
                 process.send_with_tag(&data[..], TAG_CLAUSE);
             }
         }
+
+        self.stats.shared_clauses += clause.len() as u64;
     }
 
     pub fn broadcast_termination(&self) {
@@ -470,8 +474,8 @@ impl Searcher {
             if src != rank {
                 let process = self.ctx.comm.process_at_rank(src);
 
-                // 1. Probe for the length header
-                if let Some(_) = process.immediate_probe_with_tag(TAG_CLAUSE) {
+                let mut rank_lit_buffer = vec![];
+                while let Some(_) = process.immediate_probe_with_tag(TAG_CLAUSE) {
                     let mut len_buf = [0i32; 1];
                     process.receive_into_with_tag(&mut len_buf, TAG_CLAUSE);
                     let len = len_buf[0] as usize;
@@ -479,11 +483,12 @@ impl Searcher {
                     let mut lits_buf = vec![0i32; len];
                     process.receive_into_with_tag(&mut lits_buf[..], TAG_CLAUSE);
 
-                    let received_clause: Vec<Lit> =
-                        lits_buf.iter().map(|&i| Lit(i as u32)).collect();
-
-                    self.add_clause(&received_clause);
+                    lits_buf
+                        .iter()
+                        .for_each(|&i| rank_lit_buffer.push(Lit(i as u32)));
                 }
+                self.add_clause(&rank_lit_buffer);
+                self.ctx.stats.learned_clauses_from_sharing += rank_lit_buffer.len() as u64;
             }
         }
     }
@@ -720,6 +725,8 @@ impl Searcher {
             propagations: self.bt.propagations(),
             tot_literals: self.ctx.analyze.tot_literals,
             del_literals: self.ctx.analyze.max_literals - self.ctx.analyze.tot_literals,
+            shared_clauses: self.ctx.stats.shared_clauses,
+            learned_clauses_from_sharing: self.ctx.stats.learned_clauses_from_sharing,
         }
     }
 }
