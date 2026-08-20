@@ -27,16 +27,3 @@ pub fn mem_used_peak() -> i32 {
 
     mem_kb as i32
 }
-
-// Start time and id
-static REF: OnceLock<(Instant, i32)> = OnceLock::new();
-
-pub fn init_logger(id: i32, start: Instant) {
-    REF.set((start, id))
-        .expect("init_logger cant only be called once");
-}
-
-pub fn log(str: impl ToString) {
-    let d = REF.get().unwrap();
-    println!("[{}] {:?} {}", d.1, d.0.elapsed(), str.to_string());
-}

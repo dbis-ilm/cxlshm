@@ -53,7 +53,7 @@ WITH_MPI=${WITH_MPI:-0}
 MPI_RANKS=1 # set per run by bench_minisat
 NUM_DATASETS=${NUM_DATASETS:-2} # datasets per algorithm (1 = first slot only)
 SKIP_REASON="" # set by a bench_ function to force-skip the next run_case
-ALGOS=${ALGOS:-"bfs sssp pagerank triangle sort kmeans matmul stencil minisat"}
+ALGOS=${ALGOS:-"bfs pagerank triangle sort kmeans matmul stencil minisat"}
 
 # Distinct name: common.sh defines its own `_self` and would clobber a shared one.
 _paper_bench_self="${BASH_SOURCE[0]:-$0}"
@@ -468,11 +468,12 @@ parse_log() {
 # ---------------------------------------------------------------------------
 RUN_ID=0
 OFFSET_IDX=0
+NEXT_OFFSET=""
 
 # A fresh CXL window per run, so no run sees a previous run's leftover shared
 # state. Cycles through CXL_SLOTS windows to stay inside the device.
 next_offset() {
-    printf "0x%x" $((CXL_BASE_OFFSET + (OFFSET_IDX % CXL_SLOTS) * CXL_STEP))
+    NEXT_OFFSET=$(printf "0x%x" $((CXL_BASE_OFFSET + (OFFSET_IDX % CXL_SLOTS) * CXL_STEP)))
     OFFSET_IDX=$((OFFSET_IDX + 1))
 }
 
@@ -572,7 +573,8 @@ run_case() {
                     done
                     mpi_where="-H ${hostlist#,}"
                 fi
-                res=$(launch_cluster "$label" 1 "$(next_offset)" \
+                next_offset
+                res=$(launch_cluster "$label" 1 "$NEXT_OFFSET" \
                     "mpirun -np $MPI_RANKS $mpi_where $bin $args")
             else
                 logf="$LOG_DIR/${label}.local.log"
@@ -585,7 +587,8 @@ run_case() {
             local n=$hosts
             [ "$n" -lt 1 ] && n=1
             logf="$LOG_DIR/${label}.${HOSTS[0]}.log"
-            res=$(launch_cluster "$label" "$n" "$(next_offset)" "$bin $args")
+            next_offset
+            res=$(launch_cluster "$label" "$n" "$NEXT_OFFSET" "$bin $args")
         else
             logf="$LOG_DIR/${label}.local.log"
             # shellcheck disable=SC2086

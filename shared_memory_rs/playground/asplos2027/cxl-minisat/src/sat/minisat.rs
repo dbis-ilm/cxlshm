@@ -88,7 +88,7 @@ impl Solver for CoreSolver {
 }
 
 impl CoreSolver {
-    pub fn new(settings: CoreSettings) -> Self {
+    pub fn new(settings: CoreSettings, comm: mpi::topology::SimpleCommunicator) -> Self {
         CoreSolver {
             ok: true,
             ss: settings.search,
@@ -97,6 +97,7 @@ impl CoreSolver {
                 settings.db,
                 settings.heur,
                 settings.ccmin_mode,
+                comm,
             ),
         }
     }
@@ -260,8 +261,8 @@ impl Solver for SimpSolver {
 }
 
 impl SimpSolver {
-    pub fn new(settings: SimpSettings) -> Self {
-        let mut core = CoreSolver::new(settings.core);
+    pub fn new(settings: SimpSettings, comm: mpi::topology::SimpleCommunicator) -> Self {
+        let mut core = CoreSolver::new(settings.core, comm);
         Simplificator::on(&mut core.search);
         SimpSolver {
             core,

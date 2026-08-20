@@ -61,7 +61,7 @@ impl ops::BitOr for LBool {
 
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Copy, Clone, Hash)]
-pub struct Lit(u32);
+pub struct Lit(pub u32);
 
 impl Lit {
     #[inline]
