@@ -2,7 +2,7 @@ use std::env;
 use std::time::Instant;
 
 use shm_cxl::core::host::get_machine_id;
-use cxl_stencil::{checksum, idx, run_dist, run_serial, run_threads};
+use cxl_stencil::{checksum, idx, run_dist_timed, run_serial_timed, run_threads_timed};
 
 // single host
 // ./target/debug/stencil serial 1024 1024 100
@@ -54,11 +54,12 @@ fn main() {
     let timer = Instant::now();
     match mode {
         "serial" => {
-            let grid = run_serial(rows, cols, steps);
+            let (grid, kernel) = run_serial_timed(rows, cols, steps);
             let elapsed = timer.elapsed();
 
             println!("mode=serial rows={rows} cols={cols} steps={steps}");
             println!("elapsed: {:.3?}", elapsed);
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             println!("checksum: {:.6}", checksum(&grid));
             println!("center: {:.6}", grid[idx(rows / 2, cols / 2, cols)]);
 
@@ -71,7 +72,7 @@ fn main() {
                 .get(arg_base + 3)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(3);
-            let result = run_dist(rows, cols, steps, expected_hosts);
+            let (result, kernel) = run_dist_timed(rows, cols, steps, expected_hosts);
             let elapsed = timer.elapsed();
             let myid = get_machine_id();
 
@@ -79,6 +80,7 @@ fn main() {
                 "mode=dist host={myid} rows={rows} cols={cols} steps={steps} hosts={expected_hosts}"
             );
             println!("elapsed: {:.3?}", elapsed);
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
 
             if let Some(grid) = result {
                 println!("checksum: {:.6}", checksum(&grid));
@@ -94,11 +96,12 @@ fn main() {
                 .get(arg_base + 3)
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(4);
-            let grid = run_threads(rows, cols, steps, threads);
+            let (grid, kernel) = run_threads_timed(rows, cols, steps, threads);
             let elapsed = timer.elapsed();
 
             println!("mode=threads rows={rows} cols={cols} steps={steps} threads={threads}");
             println!("elapsed: {:.3?}", elapsed);
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             println!("checksum: {:.6}", checksum(&grid));
             println!("center: {:.6}", grid[idx(rows / 2, cols / 2, cols)]);
 

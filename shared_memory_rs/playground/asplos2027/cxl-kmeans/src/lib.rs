@@ -44,6 +44,9 @@ pub struct DistributedKMeansResult {
     pub inertia: f64,
     pub iterations: usize,
     pub converged: bool,
+    /// Time spent in the iteration loop alone, excluding CXL attach, seeding
+    /// and result collection.
+    pub kernel_elapsed: std::time::Duration,
 }
 
 #[derive(Debug, Clone)]

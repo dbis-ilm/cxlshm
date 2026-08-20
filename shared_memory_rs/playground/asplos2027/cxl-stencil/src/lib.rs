@@ -1,5 +1,5 @@
 use std::alloc::Layout;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use shm_cxl::allocator_api2::alloc::Allocator;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
@@ -122,6 +122,63 @@ pub fn run_serial(rows: usize, cols: usize, steps: usize) -> Vec<f64> {
 
 pub fn run_threads(rows: usize, cols: usize, steps: usize, num_threads: usize) -> Vec<f64> {
     run_jacobi_parallel(rows, cols, steps, num_threads)
+}
+
+/// Same as [`run_serial`], but the duration covers only the sweep loop -- grid
+/// allocation and initialisation are excluded so it is comparable with the
+/// distributed engine, which times only its stepping loop.
+pub fn run_serial_timed(rows: usize, cols: usize, steps: usize) -> (Vec<f64>, Duration) {
+    let mut old = init_grid(rows, cols);
+    let mut new = old.clone();
+
+    let t = Instant::now();
+    for _ in 0..steps {
+        step_jacobi(&old, &mut new, rows, cols);
+        std::mem::swap(&mut old, &mut new);
+    }
+    (old, t.elapsed())
+}
+
+/// See [`run_serial_timed`]; the duration covers only the sweep loop.
+pub fn run_threads_timed(
+    rows: usize,
+    cols: usize,
+    steps: usize,
+    num_threads: usize,
+) -> (Vec<f64>, Duration) {
+    let mut old = init_grid(rows, cols);
+    let mut new = old.clone();
+
+    if rows < 3 || cols < 3 {
+        return (old, Duration::ZERO);
+    }
+
+    let interior_rows = rows - 2;
+    let workers = num_threads.max(1).min(interior_rows);
+    let block_rows = interior_rows.div_ceil(workers);
+
+    let t = Instant::now();
+    for _ in 0..steps {
+        new.copy_from_slice(&old);
+
+        let old_ref: &[f64] = &old;
+        let interior = &mut new[cols..(rows - 1) * cols];
+
+        std::thread::scope(|s| {
+            for (t, new_block) in interior.chunks_mut(block_rows * cols).enumerate() {
+                let row_begin = 1 + t * block_rows;
+                let rows_this = new_block.len() / cols;
+                let row_end = row_begin + rows_this;
+
+                s.spawn(move || {
+                    step_jacobi_block(old_ref, new_block, cols, row_begin, row_end);
+                });
+            }
+        });
+
+        std::mem::swap(&mut old, &mut new);
+    }
+    (old, t.elapsed())
 }
 
 fn alloc_cachelines<A: Allocator>(alloc: &A, cls: usize) -> *mut Cacheline {
@@ -352,9 +409,26 @@ fn init_or_attach_dist_state(
 }
 
 pub fn run_dist(rows: usize, cols: usize, steps: usize, expected_hosts: u16) -> Option<Vec<f64>> {
+    run_dist_timed(rows, cols, steps, expected_hosts).0
+}
+
+/// See [`run_dist`]; the duration covers only the stepping loop (including its
+/// per-step barriers, which are part of the algorithm). CXL attach and the final
+/// snapshot are excluded. `init_or_attach_dist_state` already ends with a
+/// barrier, so every host starts the clock from the same point -- do not add
+/// another one here, an extra barrier desynchronises the generation counters and
+/// corrupts the result.
+pub fn run_dist_timed(
+    rows: usize,
+    cols: usize,
+    steps: usize,
+    expected_hosts: u16,
+) -> (Option<Vec<f64>>, Duration) {
     let (_persist, mut old, mut new) = init_or_attach_dist_state(rows, cols, expected_hosts);
     let myid = get_machine_id();
     let nhosts = get_machine_cnt();
+
+    let t = Instant::now();
 
     if rows >= 3 && cols >= 3 {
         let (row_begin, row_end) = partition_rows(rows, myid, nhosts);
@@ -371,10 +445,12 @@ pub fn run_dist(rows: usize, cols: usize, steps: usize, expected_hosts: u16) -> 
         }
     }
 
+    let kernel = t.elapsed();
+
     if myid == 1 {
-        Some(old.snapshot_dense())
+        (Some(old.snapshot_dense()), kernel)
     } else {
-        None
+        (None, kernel)
     }
 }
 

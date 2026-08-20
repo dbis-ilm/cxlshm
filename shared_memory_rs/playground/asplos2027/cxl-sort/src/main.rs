@@ -74,7 +74,9 @@ fn main() {
         } else {
             net_sort(&mut comm, &keys, threads)
         };
-        println!("[{label}] rank {rank} finished in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[{label}] rank {rank} finished in {:?}", kernel);
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         if let Some(got) = got {
             let expected = sort_sequential(total, seed);
             validate_sorted(label, &got, &expected);
@@ -86,14 +88,18 @@ fn main() {
     if args.num_hosts == 0 {
         let start = time::SystemTime::now();
         let _ = sort_sequential(n, seed);
-        println!("[sort_baseline] {n} keys in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[sort_baseline] {n} keys in {:?}", kernel);
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         exit(0);
     }
 
     if args.num_hosts == 1 {
         let start = time::SystemTime::now();
         let got = sort_host_parallel(n, seed, threads);
-        println!("[sort_host_parallel] {n} keys in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[sort_host_parallel] {n} keys in {:?}", kernel);
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         let expected = sort_sequential(n, seed);
         validate_sorted("sort_host_parallel", &got, &expected);
         exit(0);
@@ -108,10 +114,13 @@ fn main() {
             persist.ipc.try_send_to(h as PeerMachineID, &offsets).unwrap();
         }
     };
+    // Host 1 copies the whole input into CXL memory before publishing the
+    // offsets, which takes tens of seconds on the larger inputs -- peers have
+    // to wait that out. The benchmark harness bounds the run from outside.
     let recv_offsets = |persist: &mut PersistantDataStructs| {
         persist
             .ipc
-            .try_pop_from(1 as PeerMachineID, Some(Duration::from_secs(5)))
+            .try_pop_from(1 as PeerMachineID, Some(Duration::from_secs(600)))
             .unwrap()
             .1
     };
@@ -130,7 +139,9 @@ fn main() {
             barrier_wait_all();
             let start = time::SystemTime::now();
             s.run(&mut persist.ipc);
-            println!("[pregel_sort] host {myid} finished in {:?}", start.elapsed().unwrap());
+            let kernel = start.elapsed().unwrap();
+        println!("[pregel_sort] host {myid} finished in {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             if myid == 1 {
                 let got = s.collect();
                 let expected = sort_sequential(n, seed);
@@ -150,7 +161,9 @@ fn main() {
             barrier_wait_all();
             let start = time::SystemTime::now();
             s.run(threads);
-            println!("[cxl_sort] host {myid} finished in {:?}", start.elapsed().unwrap());
+            let kernel = start.elapsed().unwrap();
+        println!("[cxl_sort] host {myid} finished in {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             barrier_wait_all();
             if myid == 1 {
                 let got = s.collect();
@@ -171,7 +184,9 @@ fn main() {
             barrier_wait_all();
             let start = time::SystemTime::now();
             s.run(&mut persist.ipc);
-            println!("[pregel_bitonic] host {myid} finished in {:?}", start.elapsed().unwrap());
+            let kernel = start.elapsed().unwrap();
+        println!("[pregel_bitonic] host {myid} finished in {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             if myid == 1 {
                 let got = s.collect();
                 let expected = sort_sequential(n, seed);
@@ -191,7 +206,9 @@ fn main() {
             barrier_wait_all();
             let start = time::SystemTime::now();
             s.run(threads);
-            println!("[cxl_bitonic] host {myid} finished in {:?}", start.elapsed().unwrap());
+            let kernel = start.elapsed().unwrap();
+        println!("[cxl_bitonic] host {myid} finished in {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             barrier_wait_all();
             if myid == 1 {
                 let got = s.collect();

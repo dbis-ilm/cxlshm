@@ -1,3 +1,4 @@
+use std::time::Instant;
 use crate::cxl_shared::SharedKMeansState;
 use crate::{
     DistributedKMeansResult, KMeansConfig, SplitMix64, assign_accumulate, init_random_centers,
@@ -60,6 +61,9 @@ pub fn run_kmeans_cxl(
     };
 
     barrier_wait_all();
+    // Clock starts once every host has attached, and stops when the iteration
+    // loop ends -- CXL attach, seeding and result collection are excluded.
+    let kernel_start = Instant::now();
 
     let mut local_centers = vec![0.0; cfg.k * dim];
     let mut global_sums = if machine_id == 1 {
@@ -113,6 +117,8 @@ pub fn run_kmeans_cxl(
         }
     }
 
+    let kernel_elapsed = kernel_start.elapsed();
+
     let mut centers = vec![0.0; cfg.k * dim];
     let mut counts_u64 = vec![0u64; cfg.k];
     shared.load_centers(&mut centers);
@@ -126,5 +132,6 @@ pub fn run_kmeans_cxl(
         inertia,
         iterations,
         converged,
+        kernel_elapsed,
     }
 }

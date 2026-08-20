@@ -1,7 +1,7 @@
 use std::env;
 use std::time::Instant;
 
-use cxl_matmul::{checksum, run_dist, run_serial, run_threads};
+use cxl_matmul::{checksum, run_dist, run_serial_timed, run_threads_timed};
 use shm_cxl::core::host::get_machine_id;
 
 // single host
@@ -37,9 +37,10 @@ fn main() {
     match mode {
         "serial" => {
             let t = Instant::now();
-            let c = run_serial(m, k, n);
+            let (c, kernel) = run_serial_timed(m, k, n);
             println!("mode=serial m={m} k={k} n={n}");
             println!("elapsed: {:.3?}", t.elapsed());
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             println!("checksum: {:.6}", checksum(&c));
             if should_print { print_matrix(&c, m, n); }
         }
@@ -56,6 +57,7 @@ fn main() {
             println!("init:    {:.3?}", result.init_elapsed);
             println!("compute: {:.3?}", result.compute_elapsed);
             println!("collect: {:.3?}", result.collect_elapsed);
+            println!("BENCH_KERNEL_NS={}", result.compute_elapsed.as_nanos());
 
             if let Some(c) = result.result {
                 println!("checksum: {:.6}", checksum(&c));
@@ -69,9 +71,10 @@ fn main() {
                 .unwrap_or(4);
 
             let t = Instant::now();
-            let c = run_threads(m, k, n, threads);
+            let (c, kernel) = run_threads_timed(m, k, n, threads);
             println!("mode=threads m={m} k={k} n={n} threads={threads}");
             println!("elapsed: {:.3?}", t.elapsed());
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
             println!("checksum: {:.6}", checksum(&c));
             if should_print { print_matrix(&c, m, n); }
         }

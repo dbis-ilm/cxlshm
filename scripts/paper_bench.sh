@@ -33,6 +33,7 @@
 #   THREADS=0                 0 = all cores (crate default)
 #   RUN_TIMEOUT=1800          per-run timeout in seconds
 #   MAX_POINTS=0              cap on k-means input rows (0 = whole file)
+#   NUM_DATASETS=2            datasets per algorithm (1 = first slot only)
 #   WITH_MPI=0                also run the MPI baselines (needs mpirun + rsmpi)
 #
 # Cluster mode reuses the host list, SSH setup and CXL window from common.sh.
@@ -49,10 +50,15 @@ HOST_COUNTS=${HOST_COUNTS-"2 3"} # empty string = single-host runs only
 RUN_TIMEOUT=${RUN_TIMEOUT:-1800}
 MAX_POINTS=${MAX_POINTS:-0}
 WITH_MPI=${WITH_MPI:-0}
+MPI_RANKS=1 # set per run by bench_minisat
+NUM_DATASETS=${NUM_DATASETS:-2} # datasets per algorithm (1 = first slot only)
+SKIP_REASON="" # set by a bench_ function to force-skip the next run_case
 ALGOS=${ALGOS:-"bfs sssp pagerank triangle sort kmeans matmul stencil minisat"}
 
-_self="${BASH_SOURCE[0]:-$0}"
-SCRIPT_DIR="$(cd "$(dirname "$_self")" && pwd)"
+# Distinct name: common.sh defines its own `_self` and would clobber a shared one.
+_paper_bench_self="${BASH_SOURCE[0]:-$0}"
+SCRIPT_DIR="$(cd "$(dirname "$_paper_bench_self")" && pwd)"
+SELF_PATH="$SCRIPT_DIR/$(basename "$_paper_bench_self")"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 RS_ROOT="$PROJECT_ROOT/shared_memory_rs"
 DATA_DIR="${DATA_DIR:-$PROJECT_ROOT/data}"
@@ -95,8 +101,13 @@ dataset_spec() {
     esac
 }
 
-# datasets_for <algo> -> the two dataset keys for the active profile
+# datasets_for <algo> -> the dataset keys for the active profile, capped at
+# NUM_DATASETS (1 = just the first slot, which halves the run matrix)
 datasets_for() {
+    _datasets_for "$1" | tr ' ' '\n' | grep -v '^$' | head -"$NUM_DATASETS" | tr '\n' ' '
+}
+
+_datasets_for() {
     case "$1:$PROFILE" in
     bfs:small | sssp:small | pagerank:small | triangle:small) echo "belgium_osm as-Skitter" ;;
     bfs:full | sssp:full | pagerank:full | triangle:full)     echo "road_usa com-Orkut" ;;
@@ -211,7 +222,10 @@ else
     BIN_ROOT="$RS_ROOT/target/release"
     TARGET_TRIPLE=""
 fi
-LOG_DIR="$RESULTS_DIR/logs"
+# Per-run log directory: labels repeat across sweeps, and parse_log globs every
+# host log of a label, so a shared directory would let a previous sweep's leftover
+# log leak into this run's numbers.
+LOG_DIR="$RESULTS_DIR/logs/$(date +%Y%m%d_%H%M%S)"
 CXL_BASE_OFFSET=${CXL_BASE_OFFSET:-0x600000000}
 CXL_MAPSIZE=${CXL_MAPSIZE:-8G}
 CXL_STEP=${CXL_STEP:-0x200000000}
@@ -250,10 +264,25 @@ fetch_one() { # <dataset_key>, stages into $DATA_DIR (always local to this shell
     log "[data] $name: unpacking"
     case "$archive" in
     tar.gz) tar xzf "$dir/raw/archive" -C "$dir/raw" ;;
-    # extract only the member we need -- the UCI archives bundle raw variants
-    # several times the size of the payload
-    zip) unzip -oq "$dir/raw/archive" "$pattern" -d "$dir/raw" 2>/dev/null ||
-        unzip -oq "$dir/raw/archive" -d "$dir/raw" ;;
+    # Extract only the member we need -- the UCI archives bundle raw variants
+    # several times the size of the payload. The CXL hosts have no unzip, so
+    # fall back to python3's zipfile, which selects members just as well.
+    zip)
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -oq "$dir/raw/archive" "$pattern" -d "$dir/raw" 2>/dev/null ||
+                unzip -oq "$dir/raw/archive" -d "$dir/raw"
+        else
+            python3 - "$dir/raw/archive" "$dir/raw" "$pattern" <<'PY'
+import fnmatch, os, sys, zipfile
+
+archive, dest, pattern = sys.argv[1:4]
+with zipfile.ZipFile(archive) as z:
+    names = [n for n in z.namelist() if fnmatch.fnmatch(os.path.basename(n), pattern)]
+    for name in names or z.namelist():
+        z.extract(name, dest)
+PY
+        fi
+        ;;
     gz) mv "$dir/raw/archive" "$dir/raw/payload.gz" && gunzip -f "$dir/raw/payload.gz" ;;
     plain) mv "$dir/raw/archive" "$dir/raw/$canonical" ;;
     esac
@@ -267,6 +296,16 @@ fetch_one() { # <dataset_key>, stages into $DATA_DIR (always local to this shell
     *.gz) gunzip -c "$found" >"$dir/$canonical" ;;
     *) cp "$found" "$dir/$canonical" ;;
     esac
+
+    # SATLIB's random-3SAT instances end with a "%" / "0" marker that is not part
+    # of DIMACS and that strict parsers reject. Truncate there.
+    case "$canonical" in
+    *.cnf)
+        awk '/^%[[:space:]]*$/ { exit } { print }' "$dir/$canonical" >"$dir/$canonical.tmp" &&
+            mv "$dir/$canonical.tmp" "$dir/$canonical"
+        ;;
+    esac
+
     rm -rf "$dir/raw"
     log "[data] $name: ready ($(du -h "$dir/$canonical" | cut -f1)) -> $dir/$canonical"
 }
@@ -292,7 +331,7 @@ stage_fetch() {
         for h in "${HOSTS[@]}"; do
             (
                 rsh "$h" "mkdir -p \$HOME/$REMOTE_DIR" &&
-                    rcp "$SCRIPT_DIR/$(basename "$_self")" "$h" "$REMOTE_DIR/paper_bench.sh" &&
+                    rcp "$SELF_PATH" "$h" "$REMOTE_DIR/paper_bench.sh" &&
                     rsh "$h" "cd \$HOME/$REMOTE_DIR && MODE=local PROFILE=$PROFILE ALGOS='$ALGOS' \
                         DATA_DIR=\$HOME/$REMOTE_DIR/data RESULTS_DIR=\$HOME/$REMOTE_DIR/results \
                         bash paper_bench.sh fetch" 2>&1 | sed "s/^/[$h] /"
@@ -366,9 +405,17 @@ csv_row() {
     printf '%s\n' "${out%,}" >>"$CSV"
 }
 
-# parse_log <file> -> "kernel_s|load_s|validation"
+# parse_log <file...> -> "kernel_s|load_s|validation"
+#
+# Takes every host log of a run, not just the first: CXL machine IDs are handed
+# out in discovery order, so the rank that prints the validation verdict is not
+# necessarily HOSTS[0]. kernel_s/load_s are the max across hosts, matching the
+# slowest-host semantics of wall_s.
 parse_log() {
     awk '
+    FNR == 1 { locked = 0 }   # `locked` is per-file
+    function keepmax(cur, new) { return (new != "" && (cur == "" || new + 0 > cur + 0)) ? new : cur }
+
     function dur(t,   v, u) {
         if (!match(t, /^[0-9]+(\.[0-9]+)?/)) return "";
         v = substr(t, RSTART, RLENGTH); u = substr(t, RSTART + RLENGTH);
@@ -385,21 +432,35 @@ parse_log() {
         return dur(tok);
     }
     {
-        if (load == "" && index($0, "Loaded ") && index($0, " in "))  load = grab($0, " in ");
+        # Authoritative: every crate emits this around the algorithm alone (no
+        # load, no CXL attach, no collect, no validation, no printing). It wins
+        # over every heuristic below.
+        if ($0 ~ /^BENCH_KERNEL_NS=/) {
+            split($0, kv, "=");
+            exact = keepmax(exact, kv[2] / 1e9);
+            next;
+        }
+        if (index($0, "Loaded ") && index($0, " in "))  load = keepmax(load, grab($0, " in "));
         # "compute:" is the kernel time of the distributed matmul/stencil runs
         # and beats the surrounding "elapsed:" total, so it wins if present.
-        if (index($0, "compute:"))                     { kern = grab($0, "compute:"); locked = 1 }
-        else if (!locked && index($0, "finished in "))   kern = grab($0, "finished in ");
-        else if (!locked && index($0, " iters in "))     kern = grab($0, " iters in ");
-        else if (!locked && index($0, " keys in "))      kern = grab($0, " keys in ");
-        else if (!locked && index($0, "elapsed:"))       kern = grab($0, "elapsed:");
-        else if (!locked && kern == "" && $0 ~ /^\[[a-z_-]+\] [0-9]/) kern = grab($0, "] ");
+        if (index($0, "compute:"))                     { kern = keepmax(kern, grab($0, "compute:")); locked = 1 }
+        else if (!locked && index($0, "finished in "))   kern = keepmax(kern, grab($0, "finished in "));
+        else if (!locked && index($0, " iters in "))     kern = keepmax(kern, grab($0, " iters in "));
+        else if (!locked && index($0, " keys in "))      kern = keepmax(kern, grab($0, " keys in "));
+        else if (!locked && index($0, "elapsed:"))       kern = keepmax(kern, grab($0, "elapsed:"));
+        else if (!locked && $0 ~ /^\[[a-z_-]+\] [0-9]/)  kern = keepmax(kern, grab($0, "] "));
+        # minisat logs "[<rank>] <elapsed> <event>" timestamps; the last one is
+        # the total, so let it overwrite.
+        if ($0 ~ /^\[[0-9]+\] [0-9].*finished[ \t]*$/) { kern = grab($0, "] "); locked = 1 }
         if ($0 ~ /FAIL/)              valid = "fail";
         else if (valid == "" && $0 ~ /matches sequential baseline/) valid = "ok";
         if ($0 ~ /^(SATISFIABLE|UNSATISFIABLE|s SATISFIABLE|s UNSATISFIABLE)/) valid = "ok";
     }
-    END { printf "%s|%s|%s", (kern == "" ? "" : kern), (load == "" ? "" : load), valid }
-    ' "$1" 2>/dev/null
+    END {
+        k = (exact != "") ? exact : kern;
+        printf "%s|%s|%s", (k == "" ? "" : k), (load == "" ? "" : load), valid
+    }
+    ' "$@" 2>/dev/null
 }
 
 # ---------------------------------------------------------------------------
@@ -466,7 +527,7 @@ run_case() {
     # skips -------------------------------------------------------------
     # `dsdetail` is the dataset path for file-backed datasets, so a missing
     # download is a plain existence check.
-    local skip=""
+    local skip="${SKIP_REASON:-}"
     case " $BUILD_FAILED " in *" $algo "*) skip="skipped_build" ;; esac
     if [ -z "$skip" ] && [ "$hosts" -ge 2 ] && [ "$CLUSTER" != 1 ]; then skip="skipped_no_cxl"; fi
     if [ -z "$skip" ] && [ "$hosts" -gt "$NHOSTS_AVAIL" ]; then skip="skipped_hosts"; fi
@@ -495,17 +556,28 @@ run_case() {
         log "[run ] $label"
         local res wall_ns rc logf kernel load valid parsed
         if [ "$class" = mpi ]; then
-            # MPI is launched once, by the launcher, not once per host.
+            # MPI is launched once, by the launcher, not once per host. `hosts`
+            # is the machine count; MPI_RANKS is the rank count, which differs
+            # when the ranks are packed onto a single machine.
             if [ "$CLUSTER" = 1 ]; then
-                local hostlist="" h
-                for h in "${HOSTS[@]:0:$hosts}"; do hostlist="$hostlist,$(fqdn "$h")"; done
                 logf="$LOG_DIR/${label}.${HOSTS[0]}.log"
+                local mpi_where=""
+                if [ "$hosts" -ge 2 ]; then
+                    # Open MPI shortens hostnames for its ssh launch, and the
+                    # short names do not resolve here, so address peers by IP.
+                    local hostlist="" h ip
+                    for h in "${HOSTS[@]:0:$hosts}"; do
+                        ip=$(getent hosts "$(fqdn "$h")" 2>/dev/null | awk '{print $1; exit}')
+                        hostlist="$hostlist,${ip:-$(fqdn "$h")}"
+                    done
+                    mpi_where="-H ${hostlist#,}"
+                fi
                 res=$(launch_cluster "$label" 1 "$(next_offset)" \
-                    "mpirun -np $hosts -H ${hostlist#,} $bin $args")
+                    "mpirun -np $MPI_RANKS $mpi_where $bin $args")
             else
                 logf="$LOG_DIR/${label}.local.log"
                 # shellcheck disable=SC2086
-                res=$(launch_local "$logf" mpirun -np "$hosts" "$bin" $args)
+                res=$(launch_local "$logf" mpirun -np "$MPI_RANKS" "$bin" $args)
             fi
         elif [ "$CLUSTER" = 1 ]; then
             # hosts 0/1 run on the first host only; hosts >= 2 run everywhere,
@@ -522,7 +594,7 @@ run_case() {
         wall_ns=$(echo "$res" | cut -d' ' -f1)
         rc=$(echo "$res" | cut -d' ' -f2)
 
-        parsed=$(parse_log "$logf")
+        parsed=$(parse_log "$LOG_DIR/${label}."*.log)
         kernel=$(echo "$parsed" | cut -d'|' -f1)
         load=$(echo "$parsed" | cut -d'|' -f2)
         valid=$(echo "$parsed" | cut -d'|' -f3)
@@ -589,10 +661,18 @@ bench_sort() {
                 --num-hosts "$n" --algo sort $base
             run_case sort pregel cxl "$ds" generated "keys=$keys" "$n" "$bin" \
                 --num-hosts "$n" --pregel --algo sort $base
+            # Bitonic sort pairs hosts up by bit position, so it only has a
+            # partner for every step at a power-of-two host count. At other
+            # counts it deadlocks, so record it as skipped instead of waiting
+            # out the timeout.
+            if [ $((n & (n - 1))) -ne 0 ]; then
+                SKIP_REASON="skipped_not_pow2_hosts"
+            fi
             run_case sort cxl_bitonic cxl "$ds" generated "keys=$keys" "$n" "$bin" \
                 --num-hosts "$n" --algo bitonic $base
             run_case sort pregel_bitonic cxl "$ds" generated "keys=$keys" "$n" "$bin" \
                 --num-hosts "$n" --pregel --algo bitonic $base
+            SKIP_REASON=""
         done
     done
 }
@@ -651,11 +731,20 @@ bench_minisat() {
         log "[skip] minisat: no mpirun on this machine"
         BUILD_FAILED="$BUILD_FAILED minisat"
     fi
+    # MPI_CROSS_HOST=0 packs all ranks onto one machine. The CXL testbed has no
+    # key-based SSH between the hosts, so Open MPI cannot start remote daemons
+    # there; the rank sweep still exercises the cube-and-conquer split.
     for ds in $(datasets_for minisat); do
         path=$(dataset_path "$ds")
-        run_case minisat mpi_1 mpi "$ds" file "$path" 1 "$bin" "$path"
-        for n in $HOST_COUNTS; do
-            run_case minisat "mpi_$n" mpi "$ds" file "$path" "$n" "$bin" "$path"
+        local ranks machines
+        for ranks in 1 $HOST_COUNTS; do
+            MPI_RANKS=$ranks
+            if [ "${MPI_CROSS_HOST:-0}" = 1 ] && [ "$ranks" -le "$NHOSTS_AVAIL" ]; then
+                machines=$ranks
+            else
+                machines=1
+            fi
+            run_case minisat "mpi_np$ranks" mpi "$ds" file "$path" "$machines" "$bin" "$path"
         done
     done
 }
@@ -669,6 +758,21 @@ stage_run() {
     log "   mode=$([ "$CLUSTER" = 1 ] && echo cluster || echo local) profile=$PROFILE repeats=$REPEATS"
     log "   hosts=$([ "$CLUSTER" = 1 ] && echo "${HOSTS[*]}" || echo localhost) host_counts=$HOST_COUNTS"
     log "   csv=$CSV"
+    # The CXL window must fit the device: mapping past the end only shows up as
+    # a SIGBUS once the run touches the tail, which looks like an algorithm bug.
+    if [ "$CLUSTER" = 1 ] && [ -n "$HOST_COUNTS" ]; then
+        local devsz top
+        devsz=$(rsh "${HOSTS[0]}" "cat /sys/dev/char/250:*/size 2>/dev/null | head -1" 2>/dev/null)
+        top=$((CXL_BASE_OFFSET + CXL_SLOTS * CXL_STEP))
+        if [ -n "$devsz" ] && [ "$top" -gt "$devsz" ]; then
+            log "FATAL: CXL window runs past the device."
+            log "  base $(printf 0x%x "$CXL_BASE_OFFSET") + $CXL_SLOTS slots x $(printf 0x%x "$CXL_STEP")"
+            log "  = $((top / 1024 / 1024 / 1024)) GiB, device is $((devsz / 1024 / 1024 / 1024)) GiB."
+            log "  Lower CXL_BASE_OFFSET or CXL_SLOTS."
+            exit 1
+        fi
+    fi
+
     csv_init
 
     local algo

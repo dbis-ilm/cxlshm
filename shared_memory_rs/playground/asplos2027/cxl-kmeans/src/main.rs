@@ -162,6 +162,7 @@ fn main() {
                 args.cxl_hosts
             );
             println!("[kmeans-cxl] {:?}", start.elapsed().unwrap());
+            println!("BENCH_KERNEL_NS={}", result.kernel_elapsed.as_nanos());
             println!(
                 "[kmeans-cxl] converged={} iterations={} inertia={:.6}",
                 result.converged, result.iterations, result.inertia
@@ -190,7 +191,9 @@ fn main() {
         );
         let start = time::SystemTime::now();
         let result = kmeans(&points, dim, &config);
-        println!("[kmeans] {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[kmeans] {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         println!(
             "[kmeans] converged={} iterations={} inertia={:.6}",
             result.converged, result.iterations, result.inertia

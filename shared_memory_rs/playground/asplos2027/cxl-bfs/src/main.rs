@@ -35,7 +35,9 @@ fn run_mpi(csr: &Csr, args: &Cli, nodes: usize) {
     println!("-- mpi bfs init (rank/size from MPI launcher) --");
     let start = time::SystemTime::now();
     if let Some(got) = cxl_bfs::net_bfs_mpi::net_bfs_mpi(csr, args.source) {
-        println!("[mpi_bfs] rank 0 finished in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[mpi_bfs] rank 0 finished in {:?}", kernel);
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         let expected = bfs_sequential(csr, args.source);
         validate("mpi_bfs", &got, &expected, nodes);
     }
@@ -88,7 +90,9 @@ fn main() {
         let start = time::SystemTime::now();
         let dist = bfs_sequential(&csr, args.source);
         let reached = dist.iter().filter(|d| **d != u64::MAX).count();
-        println!("[baseline] {:?} reached {reached}/{nodes}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[baseline] {:?} reached {reached}/{nodes}", kernel);
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         exit(0);
     }
 
@@ -96,7 +100,9 @@ fn main() {
         println!("Host-local parallel BFS with {threads} threads");
         let start = time::SystemTime::now();
         let got = bfs_host_parallel(&csr, args.source, threads);
-        println!("[host_parallel] {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[host_parallel] {:?}", kernel);
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         let expected = bfs_sequential(&csr, args.source);
         validate("host_parallel", &got, &expected, nodes);
         exit(0);
@@ -111,10 +117,13 @@ fn main() {
             persist.ipc.try_send_to(h as PeerMachineID, &offsets).unwrap();
         }
     };
+    // Host 1 copies the whole input into CXL memory before publishing the
+    // offsets, which takes tens of seconds on the larger inputs -- peers have
+    // to wait that out. The benchmark harness bounds the run from outside.
     let recv_offsets = |persist: &mut PersistantDataStructs| {
         persist
             .ipc
-            .try_pop_from(1 as PeerMachineID, Some(Duration::from_secs(5)))
+            .try_pop_from(1 as PeerMachineID, Some(Duration::from_secs(600)))
             .unwrap()
             .1
     };
@@ -132,7 +141,9 @@ fn main() {
         barrier_wait_all();
         let start = time::SystemTime::now();
         pg.run(&mut persist.ipc);
-        println!("[pregel_bfs] host {myid} finished in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[pregel_bfs] host {myid} finished in {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         if myid == 1 {
             let got = pg.collect();
             let expected = bfs_sequential(&csr, args.source);
@@ -151,7 +162,9 @@ fn main() {
         barrier_wait_all();
         let start = time::SystemTime::now();
         bfs.run(threads);
-        println!("[cxl_part_bfs] host {myid} finished in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[cxl_part_bfs] host {myid} finished in {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         barrier_wait_all();
         if myid == 1 {
             let got = bfs.collect_distances();
@@ -171,7 +184,9 @@ fn main() {
         barrier_wait_all();
         let start = time::SystemTime::now();
         bfs.run(threads);
-        println!("[cxl_bfs] host {myid} finished in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[cxl_bfs] host {myid} finished in {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         barrier_wait_all();
         if myid == 1 {
             let got = bfs.collect_distances();

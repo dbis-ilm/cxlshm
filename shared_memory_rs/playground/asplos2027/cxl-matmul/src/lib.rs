@@ -331,15 +331,36 @@ pub fn matmul_threads(
 }
 
 pub fn run_serial(m: usize, k: usize, n: usize) -> Vec<f64> {
-    let a = make_matrix(m, k);
-    let b = make_matrix(k, n);
-    matmul(&a, &b, m, k, n)
+    run_serial_timed(m, k, n).0
 }
 
 pub fn run_threads(m: usize, k: usize, n: usize, num_threads: usize) -> Vec<f64> {
+    run_threads_timed(m, k, n, num_threads).0
+}
+
+/// Same as [`run_serial`], but the returned duration covers only the multiply --
+/// operand construction is excluded so it is comparable with the distributed
+/// engine's `compute_elapsed`.
+pub fn run_serial_timed(m: usize, k: usize, n: usize) -> (Vec<f64>, Duration) {
     let a = make_matrix(m, k);
     let b = make_matrix(k, n);
-    matmul_threads(&a, &b, m, k, n, num_threads)
+    let t = Instant::now();
+    let c = matmul(&a, &b, m, k, n);
+    (c, t.elapsed())
+}
+
+/// See [`run_serial_timed`]; the duration covers only the multiply.
+pub fn run_threads_timed(
+    m: usize,
+    k: usize,
+    n: usize,
+    num_threads: usize,
+) -> (Vec<f64>, Duration) {
+    let a = make_matrix(m, k);
+    let b = make_matrix(k, n);
+    let t = Instant::now();
+    let c = matmul_threads(&a, &b, m, k, n, num_threads);
+    (c, t.elapsed())
 }
 
 pub fn checksum(c: &[f64]) -> f64 {

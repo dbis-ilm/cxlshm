@@ -70,7 +70,9 @@ fn main() {
         let mut comm = NetComm::connect(&peers, rank);
         let start = time::SystemTime::now();
         let got = net_pagerank(&mut comm, &csr, args.iters, args.damping);
-        println!("[net_pagerank] rank {rank} finished in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[net_pagerank] rank {rank} finished in {:?}", kernel);
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         if let Some(got) = got {
             let expected = pagerank_sequential(&csr, args.iters, args.damping);
             validate_f64("net_pagerank", &got, &expected, nodes);
@@ -82,7 +84,9 @@ fn main() {
     if args.num_hosts == 0 {
         let start = time::SystemTime::now();
         let _ = pagerank_sequential(&csr, args.iters, args.damping);
-        println!("[pr_baseline] {} iters in {:?}", args.iters, start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[pr_baseline] {} iters in {:?}", args.iters, kernel);
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         exit(0);
     }
 
@@ -90,7 +94,9 @@ fn main() {
         println!("Host-local parallel PageRank ({threads} threads, {} iters)", args.iters);
         let start = time::SystemTime::now();
         let got = pagerank_host_parallel(&csr, args.iters, args.damping, threads);
-        println!("[pr_host_parallel] {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[pr_host_parallel] {:?}", kernel);
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         let expected = pagerank_sequential(&csr, args.iters, args.damping);
         validate_f64("pr_host_parallel", &got, &expected, nodes);
         exit(0);
@@ -105,10 +111,13 @@ fn main() {
             persist.ipc.try_send_to(h as PeerMachineID, &offsets).unwrap();
         }
     };
+    // Host 1 copies the whole input into CXL memory before publishing the
+    // offsets, which takes tens of seconds on the larger inputs -- peers have
+    // to wait that out. The benchmark harness bounds the run from outside.
     let recv_offsets = |persist: &mut PersistantDataStructs| {
         persist
             .ipc
-            .try_pop_from(1 as PeerMachineID, Some(Duration::from_secs(5)))
+            .try_pop_from(1 as PeerMachineID, Some(Duration::from_secs(600)))
             .unwrap()
             .1
     };
@@ -126,7 +135,9 @@ fn main() {
         barrier_wait_all();
         let start = time::SystemTime::now();
         pr.run(&mut persist.ipc, args.iters, args.damping);
-        println!("[pregel_pagerank] host {myid} finished in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[pregel_pagerank] host {myid} finished in {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         if myid == 1 {
             let got = pr.collect();
             let expected = pagerank_sequential(&csr, args.iters, args.damping);
@@ -145,7 +156,9 @@ fn main() {
         barrier_wait_all();
         let start = time::SystemTime::now();
         pr.run(args.iters, args.damping, threads);
-        println!("[cxl_pagerank] host {myid} finished in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[cxl_pagerank] host {myid} finished in {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         barrier_wait_all();
         if myid == 1 {
             let got = pr.collect();

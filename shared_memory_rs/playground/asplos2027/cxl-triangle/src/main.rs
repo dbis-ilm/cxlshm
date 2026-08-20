@@ -48,7 +48,9 @@ fn main() {
     if args.num_hosts == 0 {
         let start = time::SystemTime::now();
         let t = triangle_sequential(&csr);
-        println!("[triangle_baseline] {:?} triangles={t}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[triangle_baseline] {:?} triangles={t}", kernel);
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         exit(0);
     }
 
@@ -56,7 +58,9 @@ fn main() {
         println!("Host-local parallel Triangle Count with {threads} threads");
         let start = time::SystemTime::now();
         let got = triangle_host_parallel(&csr, threads);
-        println!("[triangle_host_parallel] {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[triangle_host_parallel] {:?}", kernel);
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         let expected = triangle_sequential(&csr);
         validate_scalar("triangle_host_parallel", got, expected);
         exit(0);
@@ -71,10 +75,13 @@ fn main() {
             persist.ipc.try_send_to(h as PeerMachineID, &offsets).unwrap();
         }
     };
+    // Host 1 copies the whole input into CXL memory before publishing the
+    // offsets, which takes tens of seconds on the larger inputs -- peers have
+    // to wait that out. The benchmark harness bounds the run from outside.
     let recv_offsets = |persist: &mut PersistantDataStructs| {
         persist
             .ipc
-            .try_pop_from(1 as PeerMachineID, Some(Duration::from_secs(5)))
+            .try_pop_from(1 as PeerMachineID, Some(Duration::from_secs(600)))
             .unwrap()
             .1
     };
@@ -92,7 +99,9 @@ fn main() {
         barrier_wait_all();
         let start = time::SystemTime::now();
         tc.run(&mut persist.ipc);
-        println!("[pregel_triangle] host {myid} finished in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[pregel_triangle] host {myid} finished in {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         if myid == 1 {
             let got = tc.collect();
             let expected = triangle_sequential(&csr);
@@ -111,7 +120,9 @@ fn main() {
         barrier_wait_all();
         let start = time::SystemTime::now();
         tc.run(threads);
-        println!("[cxl_triangle] host {myid} finished in {:?}", start.elapsed().unwrap());
+        let kernel = start.elapsed().unwrap();
+        println!("[cxl_triangle] host {myid} finished in {kernel:?}");
+        println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
         barrier_wait_all();
         if myid == 1 {
             let got = tc.collect();

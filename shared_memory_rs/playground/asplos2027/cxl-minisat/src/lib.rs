@@ -153,6 +153,9 @@ pub fn solve_with<S: Solver>(
     //);
     //info!("|                                                                             |");
 
+    // Clock covers the search alone -- MPI init, DIMACS parsing and result
+    // reporting are excluded.
+    let kernel_start = std::time::Instant::now();
     let result = if !elim_res {
         info!("===============================================================================");
         info!("Solved by simplification");
@@ -177,6 +180,7 @@ pub fn solve_with<S: Solver>(
         result
     };
     log(format!("solve_limited done"));
+    println!("BENCH_KERNEL_NS={}", kernel_start.elapsed().as_nanos());
 
     let cpu_time = time::precise_time_s() - initial_time;
     let mem_used = util::mem_used_peak();

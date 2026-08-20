@@ -1,3 +1,4 @@
+use std::time::Instant;
 use crate::cxl_shared::SharedKMeansState;
 use crate::{
     DistributedKMeansResult, KMeansConfig, SplitMix64, assign_accumulate, init_random_centers,
@@ -230,6 +231,10 @@ pub fn run_kmeans_cxl_ipc(
         Vec::new()
     };
 
+    // Clock covers only the iteration loop -- CXL attach, the bootstrap
+    // handshake, seeding and result collection are excluded.
+    let kernel_start = Instant::now();
+
     for iter in 0..cfg.max_iters {
         shared.load_centers(&mut local_centers);
         let local = assign_accumulate(local_points, dim, &local_centers, cfg.k, &mut local_labels);
@@ -281,6 +286,8 @@ pub fn run_kmeans_cxl_ipc(
         }
     };
 
+    let kernel_elapsed = kernel_start.elapsed();
+
     let mut centers = vec![0.0; cfg.k * dim];
     let mut counts_u64 = vec![0u64; cfg.k];
     shared.load_centers(&mut centers);
@@ -294,6 +301,7 @@ pub fn run_kmeans_cxl_ipc(
         inertia,
         iterations,
         converged,
+        kernel_elapsed,
     }
 
 }
