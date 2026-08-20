@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use shm_cxl::core::host::get_machine_id;
 use cxl_stencil::dist_exchange::run_dist_exchange_timed;
-use cxl_stencil::{checksum, idx, run_dist_timed, run_serial_timed, run_threads_timed};
+use cxl_stencil::{checksum, idx, run_dist_timed, run_dist_timed_opt, run_serial_timed, run_threads_timed};
 
 // single host
 // ./target/release/cxl-stencil serial 1024 1024 100
@@ -40,6 +40,7 @@ fn main() {
         Some("serial") => ("serial", 1),
         Some("threads") => ("threads", 1),
         Some("dist") => ("dist", 1),
+        Some("dist-opt") => ("dist-opt", 1),
         Some("dist-exchange") => ("dist-exchange", 1),
         _ => ("threads", 0),
     };
@@ -79,6 +80,30 @@ fn main() {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(3);
             let (result, kernel) = run_dist_timed(rows, cols, steps, expected_hosts);
+            let elapsed = timer.elapsed();
+            let myid = get_machine_id();
+
+            println!(
+                "mode=dist host={myid} rows={rows} cols={cols} steps={steps} hosts={expected_hosts}"
+            );
+            println!("elapsed: {:.3?}", elapsed);
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
+
+            if let Some(grid) = result {
+                println!("checksum: {:.6}", checksum(&grid));
+                println!("center: {:.6}", grid[idx(rows / 2, cols / 2, cols)]);
+
+                if should_print {
+                    print_grid(&grid, rows, cols);
+                }
+            }
+        }
+        "dist-opt" => {
+            let expected_hosts = positional
+                .get(arg_base + 3)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(3);
+            let (result, kernel) = run_dist_timed_opt(rows, cols, steps, expected_hosts);
             let elapsed = timer.elapsed();
             let myid = get_machine_id();
 
