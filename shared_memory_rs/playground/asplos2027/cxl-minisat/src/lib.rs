@@ -1,12 +1,11 @@
-use crate::util::{init_logger, log};
 use mpi::collective::Root;
 #[macro_use]
 extern crate log;
 use crate::formula::Lit;
 use time;
 
+use crate::sat::minisat::budget::Budget;
 use crate::sat::*;
-use crate::sat::{formula::Var, minisat::budget::Budget};
 use mpi::topology::Communicator;
 use std::cmp::max;
 use std::{fs, io, path};
@@ -30,22 +29,6 @@ pub struct MainOptions {
     pub dimacs_path: Option<path::PathBuf>,
 }
 
-fn make_assumptions(rank: i32, num_vars: usize) -> Vec<Lit> {
-    let rank = rank as usize;
-    (0..num_vars)
-        .map(|i| {
-            let var = Var::from_index(i);
-            let bit = (rank >> i) & 1;
-
-            if bit == 0 {
-                var.neg_lit()
-            } else {
-                var.pos_lit()
-            }
-        })
-        .collect()
-}
-
 pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<()> {
     let start = std::time::Instant::now();
 
@@ -55,9 +38,6 @@ pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<(
 
     let world = universe.world();
     let rank = universe.world().rank();
-
-    init_logger(rank, start);
-    log(format!("Init done"));
 
     let local_result = match solver_opts {
         SolverOptions::Core(mut opts) => {
@@ -77,7 +57,6 @@ pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<(
             solve_with(solver, main_opts, &[])
         }
     }?;
-    log(format!("local result done"));
 
     // -- Gather result
     let root = world.process_at_rank(0);
@@ -102,7 +81,6 @@ pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<(
     } else {
         root.gather_into(&local_result);
     }
-    log(format!("finished"));
 
     Ok(())
 }
@@ -116,10 +94,8 @@ pub fn solve_with<S: Solver>(
     //info!("|                                                                             |");
 
     let initial_time = time::precise_time_s();
-    log(format!("solve_with start"));
     let backward_subst = dimacs::parse_file(&options.in_path, &mut solver, options.strict)?;
-    log(format!("dimacs::parse_file done"));
-    let parse_end_time = time::precise_time_s();
+    //let parse_end_time = time::precise_time_s();
 
     //info!(
     //    "|  Number of variables:  {:12}                                         |",
@@ -130,7 +106,7 @@ pub fn solve_with<S: Solver>(
     //    solver.n_clauses()
     //);
 
-    let parse_time = parse_end_time - initial_time;
+    //let parse_time = parse_end_time - initial_time;
     //info!(
     //    "|  Parse time:           {:12.2} s                                       |",
     //    parse_time
@@ -143,7 +119,7 @@ pub fn solve_with<S: Solver>(
     // But is that even a problem?
     let elim_res = true; //solver.preprocess(&budget);
 
-    let simplify_time = time::precise_time_s() - parse_end_time;
+    //let simplify_time = time::precise_time_s() - parse_end_time;
     //info!(
     //    "|  Simplification time:  {:12.2} s                                       |",
     //    simplify_time
@@ -173,7 +149,6 @@ pub fn solve_with<S: Solver>(
 
         result
     };
-    log(format!("solve_limited done"));
 
     let cpu_time = time::precise_time_s() - initial_time;
     let mem_used = util::mem_used_peak();

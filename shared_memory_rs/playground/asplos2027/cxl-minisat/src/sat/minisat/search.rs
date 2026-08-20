@@ -182,6 +182,9 @@ enum LoopRes {
     AssumpsConfl(LitMap<()>),
 }
 
+const TAG_CLAUSE: i32 = 1;
+const TAG_TERMINATION: i32 = 2;
+
 pub struct SearchCtx {
     stats: Stats,
     db: clause_db::ClauseDB,
@@ -339,10 +342,43 @@ impl SearchCtx {
         for dest in 0..size {
             if dest != rank {
                 let process = self.comm.process_at_rank(dest);
-                process.send(&[len]);
-                process.send(&data[..]);
+                process.send_with_tag(&[len], TAG_CLAUSE);
+                process.send_with_tag(&data[..], TAG_CLAUSE);
             }
         }
+    }
+
+    pub fn broadcast_termination(&self) {
+        println!("Found SAT -> Broadcast stop");
+        let signal = [1i32];
+        for dest in 0..self.comm.size() {
+            if dest != self.comm.rank() {
+                self.comm
+                    .process_at_rank(dest)
+                    .send_with_tag(&signal, TAG_TERMINATION);
+            }
+        }
+    }
+
+    pub fn check_termination(&self) -> bool {
+        for src in 0..self.comm.size() {
+            if src != self.comm.rank() {
+                if let Some(_) = self
+                    .comm
+                    .process_at_rank(src)
+                    .immediate_probe_with_tag(TAG_TERMINATION)
+                {
+                    let mut signal = [0i32; 1];
+                    self.comm
+                        .process_at_rank(src)
+                        .receive_into_with_tag(&mut signal, TAG_TERMINATION);
+                    if signal[0] == 1 {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 }
 
@@ -435,13 +471,13 @@ impl Searcher {
                 let process = self.ctx.comm.process_at_rank(src);
 
                 // 1. Probe for the length header
-                if let Some(_) = process.immediate_probe() {
+                if let Some(_) = process.immediate_probe_with_tag(TAG_CLAUSE) {
                     let mut len_buf = [0i32; 1];
-                    process.receive_into(&mut len_buf);
+                    process.receive_into_with_tag(&mut len_buf, TAG_CLAUSE);
                     let len = len_buf[0] as usize;
 
                     let mut lits_buf = vec![0i32; len];
-                    process.receive_into(&mut lits_buf[..]);
+                    process.receive_into_with_tag(&mut lits_buf[..], TAG_CLAUSE);
 
                     let received_clause: Vec<Lit> =
                         lits_buf.iter().map(|&i| Lit(i as u32)).collect();
@@ -489,13 +525,17 @@ impl Searcher {
             match self.search_loop(conflicts_to_go, budget, &mut learnt, assumptions) {
                 LoopRes::Restart => {
                     curr_restarts += 1;
-
+                    if self.ctx.check_termination() {
+                        println!("Someone else found SAT");
+                        return SearchRes::UnSAT(self.stats());
+                    }
                     // Gather clauses from other hosts here!
                     self.maybe_learn_from_peers();
                 }
 
                 LoopRes::SAT => {
                     let stats = self.stats();
+                    self.ctx.broadcast_termination();
                     return SearchRes::SAT(self.bt.assigns, stats);
                 }
 
