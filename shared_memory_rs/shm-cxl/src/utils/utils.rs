@@ -111,9 +111,9 @@ pub fn parse_size(sizestring: &String) -> usize {
     if sizestring.len() > 0 {
         scale = match trimmed.to_lowercase().chars().last().unwrap() {
             'k' => 1 << 10,
-            'm' => 11 << 20,
-            'g' => 11 << 30,
-            't' => 11 << 40,
+            'm' => 1 << 20,
+            'g' => 1 << 30,
+            't' => 1 << 40,
             '0'..='9' => 1,
             _ => panic!("Supported sizes are k,K,m,M,g,G,t,T"),
         };
@@ -407,3 +407,17 @@ pub type FnvHashMap<K, V> = HashMap<K, V, FnvBuildHasher>;
 
 /// A `HashSet` using a default FNV hasher.
 pub type FnvHashSet<T> = HashSet<T, FnvBuildHasher>;
+
+#[cfg(test)]
+mod tests {
+    use super::parse_size;
+
+    #[test]
+    fn parse_size_uses_binary_unit_multipliers() {
+        assert_eq!(parse_size(&"1K".to_string()), 1 << 10);
+        assert_eq!(parse_size(&"1M".to_string()), 1 << 20);
+        assert_eq!(parse_size(&"1G".to_string()), 1 << 30);
+        assert_eq!(parse_size(&"1T".to_string()), 1 << 40);
+        assert_eq!(parse_size(&"88G".to_string()), 88usize << 30);
+    }
+}
