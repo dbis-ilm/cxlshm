@@ -336,7 +336,6 @@ impl SearchCtx {
         //Send to peers
         let rank = self.comm.rank();
         let size = self.comm.size();
-        println!("[{rank}] Sharing {clause:?}");
         for dest in 0..size {
             if dest != rank {
                 let process = self.comm.process_at_rank(dest);
