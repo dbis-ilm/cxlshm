@@ -625,6 +625,8 @@ thread_flag() { [ "$THREADS" != 0 ] && echo "--threads $THREADS"; }
 #   cxl_partitioned  host-local topology, CXL only for the exchange, N hosts
 #   pregel           message passing over the CXL IPC rings, N hosts
 #   cxl_ipc          k-means' IPC engine (its equivalent of pregel)
+#   cxl_exchange     stencil's halo exchange over the IPC rings (grid stays
+#                    host-local) -- its equivalent of pregel
 #   mpi / net        off-CXL baselines (rsmpi, TCP)
 # ---------------------------------------------------------------------------
 bench_graph() { # <algo> <extra args...>
@@ -718,6 +720,8 @@ bench_stencil() {
         run_case stencil threads single "$ds" generated "grid=$dims" 1 "$bin" threads $dims $tflag
         for n in $HOST_COUNTS; do
             run_case stencil cxl_shared cxl "$ds" generated "grid=$dims" "$n" "$bin" dist $dims "$n"
+            run_case stencil cxl_exchange cxl "$ds" generated "grid=$dims" "$n" "$bin" \
+                dist-exchange $dims "$n"
         done
     done
 }

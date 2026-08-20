@@ -2,15 +2,20 @@ use std::env;
 use std::time::Instant;
 
 use shm_cxl::core::host::get_machine_id;
+use cxl_stencil::dist_exchange::run_dist_exchange_timed;
 use cxl_stencil::{checksum, idx, run_dist_timed, run_serial_timed, run_threads_timed};
 
 // single host
-// ./target/debug/stencil serial 1024 1024 100
-// ./target/debug/stencil threads 1024 1024 100 8
+// ./target/release/cxl-stencil serial 1024 1024 100
+// ./target/release/cxl-stencil threads 1024 1024 100 8
 
-// cargo build -p stencil
+// cxl
+// cargo build -p cxl-stencil
 // export CXL_MAPOFFSET=0x600000000
-// ./target/debug/stencil dist 16 16 10 2 --print  or  ./target/debug/stencil dist 16 16 10 3 --print
+// `dist` shares one grid in CXL memory; `dist-exchange` keeps the grid host-local
+// and exchanges halo rows over the CXL IPC rings.
+// ./target/release/cxl-stencil dist 16 16 10 2 --print
+// ./target/release/cxl-stencil dist-exchange 16 16 10 2 --print
 
 fn print_grid(grid: &[f64], rows: usize, cols: usize) {
     for i in 0..rows {
@@ -35,6 +40,7 @@ fn main() {
         Some("serial") => ("serial", 1),
         Some("threads") => ("threads", 1),
         Some("dist") => ("dist", 1),
+        Some("dist-exchange") => ("dist-exchange", 1),
         _ => ("threads", 0),
     };
 
@@ -78,6 +84,30 @@ fn main() {
 
             println!(
                 "mode=dist host={myid} rows={rows} cols={cols} steps={steps} hosts={expected_hosts}"
+            );
+            println!("elapsed: {:.3?}", elapsed);
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
+
+            if let Some(grid) = result {
+                println!("checksum: {:.6}", checksum(&grid));
+                println!("center: {:.6}", grid[idx(rows / 2, cols / 2, cols)]);
+
+                if should_print {
+                    print_grid(&grid, rows, cols);
+                }
+            }
+        }
+        "dist-exchange" => {
+            let expected_hosts = positional
+                .get(arg_base + 3)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(3);
+            let (result, kernel) = run_dist_exchange_timed(rows, cols, steps, expected_hosts);
+            let elapsed = timer.elapsed();
+            let myid = get_machine_id();
+
+            println!(
+                "mode=dist-exchange host={myid} rows={rows} cols={cols} steps={steps} hosts={expected_hosts}"
             );
             println!("elapsed: {:.3?}", elapsed);
             println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
