@@ -461,6 +461,65 @@ pub fn run_dist_timed(
     }
 }
 
+pub fn run_dist_timed_opt(
+    rows: usize,
+    cols: usize,
+    steps: usize,
+    expected_hosts: u16,
+) -> (Option<Vec<f64>>, Duration) {
+    let (_persist, mut old, mut new) = init_or_attach_dist_state(rows, cols, expected_hosts);
+    let myid = get_machine_id();
+    let nhosts = get_machine_cnt();
+
+    let t = Instant::now();
+                
+
+    if rows >= 3 && cols >= 3 {
+        println!("rows {}",rows);
+        let (row_begin, row_end) = partition_rows(rows, myid, nhosts);
+            
+        let read_begin = row_begin.saturating_sub(1);
+        let read_end = (row_end + 1).min(rows);
+        
+        //println!("rows_begin {}",row_begin);
+        //println!("rows_end {}",row_end);
+        //println!("read_begin {}",read_begin);
+        //println!("read_end {}",read_end);
+        
+        //old.invalidate_rows(read_begin, read_end);
+
+        for _ in 0..steps {
+
+            if read_begin !=0 {
+                old.invalidate_rows(read_begin, read_begin+1);
+            }
+            if read_end != rows {
+                old.invalidate_rows(row_end, row_end+1);
+            }
+            update_block_dist(&old, &new, row_begin, row_end);
+            if read_begin !=0 {
+                new.flush_rows(row_begin, row_begin+1);
+            }
+            if read_end != rows {
+                new.flush_rows(row_end-1, row_end);
+            }
+
+
+            barrier_wait_all();
+            std::mem::swap(&mut old, &mut new);
+        }
+        old.flush_rows(row_begin, row_end);
+    }
+
+    let kernel = t.elapsed();
+
+    if myid == 1 {
+        (Some(old.snapshot_dense()), kernel)
+    } else {
+        (None, kernel)
+    }
+}
+
 pub fn checksum(grid: &[f64]) -> f64 {
     grid.iter().sum()
 }
