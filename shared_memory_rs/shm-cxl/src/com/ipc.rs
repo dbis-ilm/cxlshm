@@ -11,7 +11,7 @@
 //!   index 5:  3 -> 2
 //!
 
-use crate::core::host::{self, MAX_HOSTS, PeerID, PeerMachineID};
+use crate::core::host::{self, MAX_HOSTS, PeerID, PeerMachineID, get_machine_id};
 use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::core::{CXLRBParams, Cacheline, RBSlice};
 use crate::cxl::cxl_typed_new_sync;
@@ -65,8 +65,6 @@ impl CXLSizedObject for CXLIpcOptions {
 
 /// Sentinel meaning "this message has no accociated CXL object".
 pub const IPC_NO_OFFSET: u64 = u64::MAX;
-
-const IPC_N_HOSTS_IDX: usize = 7;
 
 ///
 #[derive(Debug)]
@@ -178,6 +176,7 @@ impl CXLIpc {
             }
         }
         // TODO this is not correct... dont use from_cl here
+        // Problem is the increasing ref counter when calling from_cl
         for src in 1..=n_hosts {
             if src != host_id {
                 let peer_id = src as u16;
@@ -265,6 +264,8 @@ impl CXLIpc {
         Some(ipc)
     }
 
+    // -------------------------------------
+
     /// Send `Payload` to the `target_peer`.
     pub fn try_send_to(&mut self, target_peer: PeerMachineID, payload: &Cacheline) -> Result<()> {
         if target_peer == host::MACHINE_ID_INVALID {
@@ -292,6 +293,19 @@ impl CXLIpc {
             )),
             Err(e) => Err(anyhow!("ipc send: {:?}", e)),
         }
+    }
+
+    /// Send `Payload` to each registered host that is not this machine.
+    pub fn try_broadcast(&mut self, payload: &Cacheline) -> Result<()> {
+        for i in 0..self.n_hosts {
+            let target = i as u16 + 1u16;
+            // Dont send to self
+            if target == get_machine_id() {
+                continue;
+            }
+            self.try_send_to(target, payload)?;
+        }
+        Ok(())
     }
 
     /// Block until a message arrives from `peer` specifically or `timeout` runs out.
