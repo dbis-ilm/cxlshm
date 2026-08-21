@@ -1,18 +1,6 @@
 use shm_cxl::allocator_api2::alloc::Allocator;
-use shm_cxl::core::Cacheline;
-use shm_cxl::core::{
-    cxl_read_cacheline_sync, flush_sync, invalidate_sync, range_flush_sync, range_invalidate_sync,
-};
-use shm_cxl::cxl::CXLSharedState;
-use shm_cxl::cxl_write_sync;
-use shm_cxl::mutex::CXLMutexImpl;
-use shm_cxl::mutex::common::TreesLock;
-use shm_cxl::utils::timestamps::CxlMetricTimer;
+use shm_cxl::core::{Cacheline, range_flush_sync, range_invalidate_sync};
 use std::alloc::Layout;
-use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
-
-pub const UNVISITED: u64 = u64::MAX;
 
 pub fn alloc_cachelines<A: Allocator>(alloc: &A, cls: usize) -> *mut Cacheline {
     let mem = alloc
@@ -25,9 +13,8 @@ pub fn alloc_u64_region<A: Allocator>(alloc: &A, len_u64: usize) -> *mut Cacheli
     alloc_cachelines(alloc, len_u64.div_ceil(8).max(1))
 }
 
-/// A u64 view over a region of CXL shared memory. Single-element `get`/`set` go
-/// through the library's cacheline read/write primitives; bulk access reads and
-/// writes locally and uses the library's range flush/invalidate for coherence.
+/// A u64 view over a CXL region. Callers divide writes into cacheline-aligned,
+/// host-owned ranges and explicitly flush/invalidate at synchronization points.
 pub struct ShmU64Array {
     base: *mut u64,
 }
@@ -50,15 +37,6 @@ impl ShmU64Array {
         Cacheline::ptr_to_offset(self.base as *mut Cacheline)
     }
 
-    pub fn as_ptr(&self) -> *const u64 {
-        self.base
-    }
-
-    #[inline]
-    fn cl_of(&self, i: usize) -> *mut Cacheline {
-        Cacheline::to_containing_cl(unsafe { self.base.add(i) } as *mut u8)
-    }
-
     #[inline]
     pub fn load_local(&self, i: usize) -> u64 {
         unsafe { *self.base.add(i) }
@@ -67,51 +45,6 @@ impl ShmU64Array {
     #[inline]
     pub fn store_local(&self, i: usize, v: u64) {
         unsafe { *self.base.add(i) = v }
-    }
-
-    /// Coherent single-element read via the library's cacheline read.
-    pub fn get(&self, i: usize) -> u64 {
-        let _timer = CxlMetricTimer::load();
-        cxl_read_cacheline_sync(self.cl_of(i)).d[i % 8]
-    }
-
-    /// Coherent single-element write via the library's cacheline write macro.
-    pub fn set(&self, i: usize, v: u64) {
-        let _timer = CxlMetricTimer::store();
-        cxl_write_sync!((self.cl_of(i), i % 8, v));
-    }
-
-    // Read-modify-write a single slot (invalidate -> modify -> flush).
-    pub fn set_rmw(&self, i: usize, v: u64) {
-        let _timer = CxlMetricTimer::store();
-        let cl = self.cl_of(i);
-        invalidate_sync(cl);
-        self.store_local(i, v);
-        flush_sync(cl);
-    }
-
-    pub fn atomic(&self, i: usize) -> &AtomicU64 {
-        unsafe { AtomicU64::from_ptr(self.base.add(i)) }
-    }
-
-    pub fn fill_flush(&self, len: usize, v: u64) {
-        let _timer = CxlMetricTimer::store();
-        for i in 0..len {
-            self.store_local(i, v);
-        }
-        self.flush_range(len);
-    }
-
-    pub fn store_slice_flush(&self, data: &[u64]) {
-        let _timer = CxlMetricTimer::store();
-        for (i, v) in data.iter().enumerate() {
-            self.store_local(i, *v);
-        }
-        self.flush_range(data.len());
-    }
-
-    pub fn flush_range(&self, len: usize) {
-        range_flush_sync(self.base as *const Cacheline, len.div_ceil(8));
     }
 
     pub fn invalidate_range(&self, len: usize) {
@@ -145,80 +78,4 @@ impl ShmU64Array {
         }
         range_invalidate_sync(unsafe { (self.base as *const Cacheline).add(first) }, cls);
     }
-
-    #[inline]
-    pub fn load_f64_local(&self, i: usize) -> f64 {
-        f64::from_bits(self.load_local(i))
-    }
-
-    #[inline]
-    pub fn store_f64_local(&self, i: usize, x: f64) {
-        self.store_local(i, x.to_bits());
-    }
-}
-
-/// A host-shared lock: the library's inter-host CXL mutex, plus a local mutex so
-/// multiple threads on the same host serialize before contending for it.
-pub struct HostSharedLock {
-    shared: CXLMutexImpl,
-    local: Mutex<()>,
-}
-
-impl HostSharedLock {
-    /// Cachelines needed for the shared lock state (as required by the library
-    /// mutex for `nhosts` participants).
-    pub fn required_cachelines(nhosts: usize) -> usize {
-        <CXLMutexImpl as CXLSharedState>::required_cxl_shared_state_cachelines_n(nhosts)
-    }
-
-    pub fn init_shared(base: *mut Cacheline, nhosts: usize) -> Self {
-        HostSharedLock {
-            shared: CXLMutexImpl::init(base, nhosts),
-            local: Mutex::new(()),
-        }
-    }
-
-    pub fn attach(base: *mut Cacheline, _nhosts: usize) -> Self {
-        HostSharedLock {
-            shared: CXLMutexImpl::from_cl_sync(base).unwrap(),
-            local: Mutex::new(()),
-        }
-    }
-
-    pub fn lock(&self) -> HostSharedGuard<'_> {
-        let g = self.local.lock().unwrap();
-        self.shared.lock();
-        HostSharedGuard {
-            owner: self,
-            _local: g,
-        }
-    }
-}
-
-pub struct HostSharedGuard<'a> {
-    owner: &'a HostSharedLock,
-    _local: std::sync::MutexGuard<'a, ()>,
-}
-
-impl<'a> Drop for HostSharedGuard<'a> {
-    fn drop(&mut self) {
-        self.owner.shared.unlock();
-    }
-}
-
-pub fn filter_unvisited(dist_ptr: *const u64, nbrs: *const u64, len: usize, out: &mut Vec<u64>) {
-    for k in 0..len {
-        let nb = unsafe { *nbrs.add(k) };
-        if unsafe { *dist_ptr.add(nb as usize) } == UNVISITED {
-            out.push(nb);
-        }
-    }
-}
-
-pub fn gather_sum_f64(vals: *const f64, nbrs: *const u64, len: usize) -> f64 {
-    let mut s = 0.0f64;
-    for k in 0..len {
-        s += unsafe { *vals.add(*nbrs.add(k) as usize) };
-    }
-    s
 }

@@ -3,7 +3,7 @@
 # Same message-passing BFS/PageRank as run_net.sh, but pointed at the 10.0.0.x
 # addresses on the `cxl` tun interface, so TCP/IP flows over CXL.
 #
-# The cxl interface IP == the host's CXL machine_id (read from tun.log), which
+# The cxl interface IP == the host's CXL machine_id (read from ip-cxl-tun.log), which
 # is NOT the HOSTS launch order. So we pick, for an N-host run, the hosts whose
 # machine_id is in 1..N and give each rank = machine_id-1 (IP 10.0.0.<rank+1>).
 #
@@ -24,7 +24,7 @@ echo ">> [$label] n=$n peers=$peers args=${args[*]}"
 
 pids=()
 for h in "${HOSTS[@]}"; do
-    mid=$(rsh "$h" "grep -m1 -oE 'machine_id=[0-9]+' $REMOTE_DIR/tun.log 2>/dev/null | cut -d= -f2")
+    mid=$(rsh "$h" "grep -m1 -oE 'machine_id=[0-9]+' $REMOTE_DIR/ip-cxl-tun.log 2>/dev/null | cut -d= -f2")
     [ -z "$mid" ] && { echo "  $h: no machine_id (tun not up?) — skipping"; continue; }
     [ "$mid" -gt "$n" ] && continue
     rank=$((mid - 1))

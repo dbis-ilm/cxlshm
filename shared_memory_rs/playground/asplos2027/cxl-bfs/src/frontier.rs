@@ -1,122 +1,143 @@
-use crate::primitives::{HostSharedLock, ShmU64Array, UNVISITED};
+use crate::primitives::{HostSharedLock, ShmU64Array};
 use std::sync::Arc;
 
-const CUR_LEN: usize = 0;
-const NEXT_LEN: usize = 1;
-const CURSOR: usize = 2;
-const LEVEL: usize = 3;
-const N_IDX: usize = 4;
+const LEVEL: usize = 0;
+const CURSOR: usize = 1;
+const NEXT_ALLOC: usize = 2;
+const N_IDX: usize = 3;
+const META_BASE: usize = 8;
 
-// A shared frontier in CXL shared memory.
-// for BFS, SSSP, label propagation
-// serialized by lock.
+#[derive(Clone, Copy, Debug)]
+pub struct FrontierSegment {
+    pub base: usize,
+    pub len: usize,
+}
+
+/// Double-buffered shared frontier. Each host publishes one aligned segment,
+/// while a synchronized cursor dynamically distributes the combined frontier.
+/// The graph and frontier are shared; segment metadata only prevents hosts from
+/// writing the same non-coherent cacheline.
 pub struct SharedFrontier {
     ctrl: ShmU64Array,
-    a: ShmU64Array,
-    b: ShmU64Array,
-    lock: Arc<HostSharedLock>,
+    buffers: [ShmU64Array; 2],
+    claim_lock: Arc<HostSharedLock>,
+    n: usize,
+    nhosts: usize,
 }
 
 unsafe impl Send for SharedFrontier {}
 unsafe impl Sync for SharedFrontier {}
 
 impl SharedFrontier {
+    pub fn ctrl_len(nhosts: usize) -> usize {
+        META_BASE + 2 * nhosts * 8
+    }
+
     pub fn new(
         ctrl: ShmU64Array,
         a: ShmU64Array,
         b: ShmU64Array,
-        lock: Arc<HostSharedLock>,
+        claim_lock: Arc<HostSharedLock>,
+        n: usize,
+        nhosts: usize,
     ) -> Self {
-        SharedFrontier { ctrl, a, b, lock }
-    }
-
-    pub fn seed(&self, seeds: &[u64], n: usize) {
-        for (i, v) in seeds.iter().enumerate() {
-            self.a.store_local(i, *v);
+        Self {
+            ctrl,
+            buffers: [a, b],
+            claim_lock,
+            n,
+            nhosts,
         }
-        self.a.flush_range(seeds.len().max(1));
-        self.ctrl.set(CUR_LEN, seeds.len() as u64);
-        self.ctrl.set(NEXT_LEN, 0);
-        self.ctrl.set(CURSOR, 0);
-        self.ctrl.set(LEVEL, 0);
-        self.ctrl.set(N_IDX, n as u64);
     }
 
-    pub fn n(&self) -> usize {
-        self.ctrl.get(N_IDX) as usize
+    fn meta_index(&self, parity: usize, host: usize) -> usize {
+        META_BASE + (parity * self.nhosts + host) * 8
     }
 
-    pub fn level(&self) -> u64 {
-        self.ctrl.get(LEVEL)
+    pub fn seed(&self, source: u64) {
+        self.buffers[0].store_local(0, source);
+        self.buffers[0].flush_slice(0, 1);
+        self.ctrl.fill_flush(Self::ctrl_len(self.nhosts), 0);
+        self.ctrl.set(N_IDX, self.n as u64);
+        let idx = self.meta_index(0, 0);
+        self.ctrl.set(idx, 0);
+        self.ctrl.set(idx + 1, 1);
     }
 
-    pub fn cur_len(&self) -> u64 {
-        self.ctrl.get(CUR_LEN)
+    pub fn n_from_ctrl(ctrl: &ShmU64Array) -> usize {
+        ctrl.get(N_IDX) as usize
     }
 
-    pub fn next_len(&self) -> u64 {
-        self.ctrl.get(NEXT_LEN)
+    /// Snapshot the current host-published segments after a level barrier.
+    pub fn snapshot(&self) -> (u64, Vec<FrontierSegment>, usize) {
+        self.ctrl.invalidate_range(Self::ctrl_len(self.nhosts));
+        let level = self.ctrl.load_local(LEVEL);
+        let parity = level as usize & 1;
+        let mut total = 0usize;
+        let mut segments = Vec::with_capacity(self.nhosts);
+        for host in 0..self.nhosts {
+            let idx = self.meta_index(parity, host);
+            let segment = FrontierSegment {
+                base: self.ctrl.load_local(idx) as usize,
+                len: self.ctrl.load_local(idx + 1) as usize,
+            };
+            total += segment.len;
+            segments.push(segment);
+        }
+        (level, segments, total)
     }
 
-    fn is_a_current(&self) -> bool {
-        self.ctrl.get(LEVEL) % 2 == 0
+    pub fn current(&self, level: u64) -> &ShmU64Array {
+        &self.buffers[level as usize & 1]
     }
 
-    pub fn current(&self) -> &ShmU64Array {
-        if self.is_a_current() { &self.a } else { &self.b }
+    pub fn next(&self, level: u64) -> &ShmU64Array {
+        &self.buffers[1 - (level as usize & 1)]
     }
 
-    pub fn next(&self) -> &ShmU64Array {
-        if self.is_a_current() { &self.b } else { &self.a }
+    pub fn invalidate_segments(&self, level: u64, segments: &[FrontierSegment]) {
+        let current = self.current(level);
+        for segment in segments {
+            current.invalidate_slice(segment.base, segment.len);
+        }
     }
 
-    pub fn claim_chunk(&self, chunk: usize) -> Option<(usize, usize)> {
-        let _g = self.lock.lock();
-        let cur_len = self.ctrl.get(CUR_LEN);
-        let cursor = self.ctrl.get(CURSOR);
-        if cursor >= cur_len {
+    /// Claim a logical range in the concatenation of all current segments.
+    pub fn claim_chunk(&self, total: usize, chunk: usize) -> Option<(usize, usize)> {
+        let _guard = self.claim_lock.lock();
+        let cursor = self.ctrl.get(CURSOR) as usize;
+        if cursor >= total {
             return None;
         }
-        let end = (cursor + chunk as u64).min(cur_len);
-        self.ctrl.set(CURSOR, end);
-        Some((cursor as usize, end as usize))
+        let end = (cursor + chunk).min(total);
+        self.ctrl.set(CURSOR, end as u64);
+        Some((cursor, end))
     }
 
-    pub fn reserve_next(&self, count: usize) -> usize {
-        let _g = self.lock.lock();
-        let base = self.ctrl.get(NEXT_LEN);
-        self.ctrl.set(NEXT_LEN, base + count as u64);
-        base as usize
+    /// Reserve one cacheline-aligned range for this host's next frontier.
+    pub fn reserve_next(&self, padded_len: usize) -> usize {
+        let _guard = self.claim_lock.lock();
+        let base = self.ctrl.get(NEXT_ALLOC) as usize;
+        self.ctrl.set(NEXT_ALLOC, (base + padded_len) as u64);
+        base
     }
 
-    pub fn commit_next(&self, candidates: &[u64], level: u64, dist: &ShmU64Array) -> usize {
-        if candidates.is_empty() {
-            return 0;
-        }
-        let _g = self.lock.lock();
-        let next = self.next();
-        let mut ni = self.ctrl.get(NEXT_LEN);
-        let mut added = 0usize;
-        for &nb in candidates {
-            if dist.get(nb as usize) == UNVISITED {
-                dist.set(nb as usize, level + 1);
-                // RMW: hosts append to interleaved slots that may share a cacheline.
-                next.set_rmw(ni as usize, nb);
-                ni += 1;
-                added += 1;
-            }
-        }
-        self.ctrl.set(NEXT_LEN, ni);
-        added
+    pub fn publish_next(&self, level: u64, host: usize, base: usize, len: usize) {
+        let parity = 1 - (level as usize & 1);
+        let idx = self.meta_index(parity, host);
+        // This cacheline is written only by `host` and read after the barrier.
+        self.ctrl.set(idx, base as u64);
+        self.ctrl.set(idx + 1, len as u64);
     }
 
-    /// Executed by a single coordinating host between the two per-level barriers.
-    pub fn advance_level(&self) {
-        let produced = self.ctrl.get(NEXT_LEN);
-        let level = self.ctrl.get(LEVEL);
-        self.ctrl.set(CUR_LEN, produced);
-        self.ctrl.set(NEXT_LEN, 0);
+    /// Called by host 1 after every host has published its next segment.
+    pub fn advance_level(&self, level: u64) {
+        // Reading LEVEL invalidates the control cacheline before updating its
+        // three fields, preventing a stale writeback on non-coherent CXL 2.0.
+        let observed = self.ctrl.get(LEVEL);
+        debug_assert_eq!(observed, level);
         self.ctrl.set(CURSOR, 0);
+        self.ctrl.set(NEXT_ALLOC, 0);
         self.ctrl.set(LEVEL, level + 1);
     }
 }

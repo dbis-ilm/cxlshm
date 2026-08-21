@@ -1,7 +1,9 @@
 use std::cell::Cell;
 use std::hint;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 // Global storage
@@ -13,6 +15,10 @@ static TIMESTAMPS: Mutex<Vec<(String, Instant)>> = Mutex::new(Vec::new());
 static CXL_LOAD_NS: AtomicU64 = AtomicU64::new(0);
 static CXL_STORE_NS: AtomicU64 = AtomicU64::new(0);
 static WAIT_SPINS: AtomicU64 = AtomicU64::new(0);
+// Direct-CXL applications collect metrics for their whole process. Long-lived
+// services such as the TUN bridge disable collection while idle and enable it
+// only between explicit kernel-boundary timestamp points.
+static BENCH_METRICS_ENABLED: AtomicBool = AtomicBool::new(true);
 
 thread_local! {
     // Higher-level bulk operations may call instrumented cacheline primitives.
@@ -69,7 +75,7 @@ impl CxlMetricTimer {
         };
         CxlMetricTimer {
             kind,
-            start: outer.then(Instant::now),
+            start: (outer && bench_metrics_enabled()).then(Instant::now),
         }
     }
 }
@@ -128,15 +134,29 @@ fn duration_ns(duration: Duration) -> u64 {
 }
 
 pub fn record_cxl_load(duration: Duration) {
-    CXL_LOAD_NS.fetch_add(duration_ns(duration), Ordering::Relaxed);
+    if bench_metrics_enabled() {
+        CXL_LOAD_NS.fetch_add(duration_ns(duration), Ordering::Relaxed);
+    }
 }
 
 pub fn record_cxl_store(duration: Duration) {
-    CXL_STORE_NS.fetch_add(duration_ns(duration), Ordering::Relaxed);
+    if bench_metrics_enabled() {
+        CXL_STORE_NS.fetch_add(duration_ns(duration), Ordering::Relaxed);
+    }
 }
 
 pub fn record_wait_spins(spins: u64) {
-    WAIT_SPINS.fetch_add(spins, Ordering::Relaxed);
+    if bench_metrics_enabled() {
+        WAIT_SPINS.fetch_add(spins, Ordering::Relaxed);
+    }
+}
+
+pub fn set_bench_metrics_enabled(enabled: bool) {
+    BENCH_METRICS_ENABLED.store(enabled, Ordering::SeqCst);
+}
+
+pub fn bench_metrics_enabled() -> bool {
+    BENCH_METRICS_ENABLED.load(Ordering::Relaxed)
 }
 
 pub fn reset_bench_metrics() {
@@ -155,10 +175,96 @@ pub fn get_bench_metrics() -> BenchMetrics {
 
 /// Machine-readable output consumed by `scripts/paper_bench.sh`.
 pub fn print_bench_metrics() {
-    let metrics = get_bench_metrics();
+    print_bench_metrics_value(get_bench_metrics());
+}
+
+pub fn print_bench_metrics_value(metrics: BenchMetrics) {
     println!("BENCH_CXL_LOAD_NS={}", metrics.cxl_load_ns);
     println!("BENCH_CXL_STORE_NS={}", metrics.cxl_store_ns);
     println!("BENCH_WAIT_SPINS={}", metrics.wait_spins);
+}
+
+/// Synchronous kernel-boundary control for a local IP-over-CXL TUN bridge.
+///
+/// When `BENCH_IP_CXL=1`, `start` resets and enables the bridge's timestamp
+/// counters before returning. `finish` disables them and returns the exact
+/// local-host snapshot, which the MPI rank prints through the same BENCH fields
+/// as a direct-CXL algorithm. With the environment variable absent this is a
+/// zero-cost inactive guard for ordinary MPI runs.
+pub struct IpCxlMetricsGuard {
+    active: bool,
+}
+
+impl IpCxlMetricsGuard {
+    pub fn start() -> Self {
+        let active = ip_cxl_metrics_requested();
+        if active {
+            let response = ip_cxl_control("START");
+            assert_eq!(response, "OK", "TUN rejected metrics START");
+        }
+        Self { active }
+    }
+
+    pub fn finish(mut self) -> Option<BenchMetrics> {
+        if !self.active {
+            return None;
+        }
+        self.active = false;
+        Some(parse_ip_cxl_metrics(&ip_cxl_control("STOP")))
+    }
+}
+
+pub fn ip_cxl_metrics_requested() -> bool {
+    std::env::var("BENCH_IP_CXL").as_deref() == Ok("1")
+}
+
+impl Drop for IpCxlMetricsGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = try_ip_cxl_control("STOP");
+        }
+    }
+}
+
+fn ip_cxl_control(command: &str) -> String {
+    try_ip_cxl_control(command).unwrap_or_else(|error| {
+        panic!("IP-over-CXL metrics {command} failed: {error}")
+    })
+}
+
+fn try_ip_cxl_control(command: &str) -> std::io::Result<String> {
+    let socket = std::env::var("IP_CXL_METRICS_SOCKET")
+        .unwrap_or_else(|_| "tun.metrics.sock".to_string());
+    let mut stream = UnixStream::connect(socket)?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    writeln!(stream, "{command}")?;
+    let mut response = String::new();
+    BufReader::new(stream).read_line(&mut response)?;
+    Ok(response.trim().to_string())
+}
+
+fn parse_ip_cxl_metrics(response: &str) -> BenchMetrics {
+    let mut fields = response.split_ascii_whitespace();
+    let metrics = BenchMetrics {
+        cxl_load_ns: fields
+            .next()
+            .expect("TUN STOP response missing load time")
+            .parse()
+            .expect("invalid TUN load time"),
+        cxl_store_ns: fields
+            .next()
+            .expect("TUN STOP response missing store time")
+            .parse()
+            .expect("invalid TUN store time"),
+        wait_spins: fields
+            .next()
+            .expect("TUN STOP response missing wait spins")
+            .parse()
+            .expect("invalid TUN wait spins"),
+    };
+    assert!(fields.next().is_none(), "unexpected TUN STOP fields");
+    metrics
 }
 
 /// Creates a new timestamp with the given tag and appends it to the global vector.
@@ -224,6 +330,7 @@ mod tests {
     #[test]
     fn records_durations_and_spins() {
         let _guard = TEST_LOCK.lock().unwrap();
+        set_bench_metrics_enabled(true);
         reset_bench_metrics();
         record_cxl_load(Duration::from_nanos(11));
         record_cxl_store(Duration::from_nanos(17));
@@ -241,6 +348,7 @@ mod tests {
     #[test]
     fn spin_counter_publishes_on_drop() {
         let _guard = TEST_LOCK.lock().unwrap();
+        set_bench_metrics_enabled(true);
         reset_bench_metrics();
         {
             let mut spins = SpinCounter::new();
@@ -249,5 +357,17 @@ mod tests {
             assert_eq!(spins.spins(), 2);
         }
         assert_eq!(get_bench_metrics().wait_spins, 2);
+    }
+
+    #[test]
+    fn disabled_collection_ignores_all_metric_kinds() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        reset_bench_metrics();
+        set_bench_metrics_enabled(false);
+        record_cxl_load(Duration::from_nanos(11));
+        record_cxl_store(Duration::from_nanos(17));
+        record_wait_spins(23);
+        assert_eq!(get_bench_metrics(), BenchMetrics::default());
+        set_bench_metrics_enabled(true);
     }
 }

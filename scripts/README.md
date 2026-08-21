@@ -29,11 +29,62 @@ cxl_store_s, wait_spins, status, validation, exit_code, log, cmd`. `wall_s` is
 end-to-end process time (the slowest host for a multi-host run), `kernel_s` the
 algorithm's own reported time, and `load_s` the dataset ingest. `cxl_load_s` and
 `cxl_store_s` are accumulated scoped access durations (including concurrent
-worker-thread time), with the maximum process total selected across participating
-hosts; `wait_spins` is summed across their processes. The access durations are
-work totals rather than a partition of wall time, so plot them as grouped bars,
-not stacked under `wall_s`. All three are numeric zero for variants that do not
-touch CXL, which keeps the CSV directly plottable.
+worker-thread time), summed across participating processes; `wait_spins` is also
+summed. `aggregate_runs.py` divides the CXL counters by `hosts` to report a
+per-host mean. The access durations are work totals rather than a partition of
+wall time, so plot them as grouped bars, not stacked under `wall_s`. All three
+are numeric zero for variants that do not touch CXL, which keeps the CSV directly
+plottable.
+
+Aggregate a benchmark CSV into one plotting CSV plus one `.dat` CSV per
+algorithm:
+
+```bash
+python3 scripts/aggregate_runs.py results/bench.csv -o results/aggregated
+```
+
+Pass multiple run CSVs to compare host counts in one output; successful rows are
+grouped by algorithm, variant, hosts, class, and dataset:
+
+```bash
+python3 scripts/aggregate_runs.py results/bench_2hosts.csv results/bench_3hosts.csv \
+  -o results/aggregated
+```
+
+Sort contains exactly three radix-sort backends: `local` (threaded, non-CXL),
+`cxl` (parallel CXL hosts), and `mpi_npN` (N rsmpi ranks). In cluster builds,
+`WITH_MPI=1` builds `cxl-sort-mpi` natively on the first host and deploys it to
+the full host list; the normal `cxl-sort` binary remains statically cross-built.
+Local builds also build this feature-gated binary when `WITH_MPI=1` and a local
+MPI development installation is available.
+
+BFS `cxl_shared` keeps the complete CSR and frontier in shared CXL memory and
+uses synchronized dynamic work claiming plus striped visited-set locks; it does
+not partition the graph. BFS Pregel variants are `pregel_npN` and use rsmpi
+Allreduce/Alltoallv rather than the CXL IPC rings. With `WITH_MPI=1`, the
+feature-gated `cxl-bfs-mpi` binary is built and deployed like `cxl-sort-mpi`.
+
+With `WITH_IP_CXL=1`, the suite adds `ip_cxl_npN` variants for the MPI-capable
+BFS, radix Sort, and MiniSat implementations. Open MPI's TCP and control planes
+are pinned to a Linux `cxl` TUN interface whose packets are carried by the CXL
+IPC rings. The bridge uses a dedicated 1 GiB mapping at `0x800000000`, outside
+the eight reusable algorithm windows, and runs only during the final TUN phase.
+Each MPI rank synchronously starts its local bridge counters at kernel entry and
+stops/prints them at kernel exit, using the same `timestamp.rs` `BENCH_CXL_*`
+points as direct-CXL kernels; launcher setup and idle polling are excluded.
+Bring up and validate the bridge with:
+
+```bash
+scripts/ip_cxl.sh up 3
+scripts/ip_cxl.sh check 3
+scripts/ip_cxl.sh down 3
+```
+
+The restricted sudo rule executes only the no-argument `tun` binary. The helper
+invokes plain `sudo` (without `-n`), uses privilege to create/configure the
+interface, and immediately drops to the
+invoking UID; benchmark and MPI executables remain unprivileged. The setup also
+installs a marked, temporary MPI launch key and removes it during teardown.
 
 ### Datasets
 
@@ -57,8 +108,11 @@ not files — so they run two standardised instances each and are marked
 `MODE=auto|local|cluster` (auto = cluster if the CXL hosts answer),
 `PROFILE=small|full`, `ALGOS`, `HOST_COUNTS="2 3"`, `REPEATS=3`, `THREADS`,
 `RUN_TIMEOUT`, `MAX_POINTS` (cap k-means rows), `WITH_MPI=1` (adds the MPI
-baselines and the MPI-only `minisat`). Host list, SSH setup and the CXL window
-come from `common.sh`; in local mode the multi-host rows are still emitted, with
+baselines and the MPI-only `minisat`), `WITH_IP_CXL=1` (implies `WITH_MPI=1`
+and adds the TUN variants), and `IP_CXL_ONLY=1` (rerun only those TUN variants).
+Set `STOP_ON_DAX_FAILURE=1` to abort the matrix immediately if a DAX device
+disappears or a run reports SIGBUS/DAX mapping failure. Host list, SSH setup and the CXL window come from
+`common.sh`; in local mode the multi-host rows are still emitted, with
 `status=skipped_no_cxl`.
 
 ## CXL graphs benchmark scripts (legacy `graphs` binary)
@@ -71,6 +125,10 @@ multi-host benchmark over `/dev/dax0.0`.
 CXL shared memory is `/dev/dax0.0` (256 GiB on each). All hosts of a single run
 must map the **same** `[CXL_MAPOFFSET, +CXL_MAPSIZE)` window or they will not
 share memory — `run.sh` guarantees this by passing identical env vars.
+The paper benchmark defaults to a 1 GiB window; set `CXL_MAPSIZE` explicitly
+for larger custom datasets.
+Stencil includes both the regular `dist` implementation and the optimized
+`dist-opt` implementation as separate CSV variants.
 
 ## Workflow
 ```sh
@@ -92,13 +150,14 @@ For each configuration `run.sh` launches the binary on the first N hosts
 simultaneously (same CXL window, a fresh non-overlapping offset per run) and
 captures per-host logs in `results/<label>.<host>.log`.
 
-`--algo bfs|pagerank` picks the algorithm; `--num-hosts` + `--pregel` pick the engine:
+`--num-hosts` picks the CXL engine size:
 - `0` sequential baseline (single machine, reference)
 - `1` host-local parallel (threads + SIMD, single machine)
 - `N>=2` shared-memory engine over CXL (BFS: lock-synchronized shared frontier;
   PageRank: block-partitioned, barrier-synced, no locks)
-- `N>=2 --pregel` message-passing engine over the CXL IPC rings
-  (PageRank uses a sender-side combiner: one aggregated message per target vertex)
+- BFS `--mpi` uses the feature-gated rsmpi Pregel binary under `mpirun`.
+- PageRank `N>=2 --pregel` retains its CXL IPC-ring engine with a sender-side
+  combiner (one aggregated message per target vertex).
 
 PageRank knobs: `--iters` (default 20), `--damping` (default 0.85).
 

@@ -8,6 +8,10 @@ use shm_cxl::core::{Cacheline};
 use shm_cxl::com::ipc::CXLIpc;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::cxl::cxl_init;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
+use shm_cxl::utils::timestamps::{
+    get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
+};
 
 const ROOT_MACHINE_ID: PeerMachineID = 1;
 
@@ -231,8 +235,10 @@ pub fn run_kmeans_cxl_ipc(
         Vec::new()
     };
 
+    barrier_wait_all();
     // Clock covers only the iteration loop -- CXL attach, the bootstrap
     // handshake, seeding and result collection are excluded.
+    reset_bench_metrics();
     let kernel_start = Instant::now();
 
     for iter in 0..cfg.max_iters {
@@ -287,6 +293,8 @@ pub fn run_kmeans_cxl_ipc(
     };
 
     let kernel_elapsed = kernel_start.elapsed();
+    let kernel_metrics = get_bench_metrics();
+    print_bench_metrics_value(kernel_metrics);
 
     let mut centers = vec![0.0; cfg.k * dim];
     let mut counts_u64 = vec![0u64; cfg.k];

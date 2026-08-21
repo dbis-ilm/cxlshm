@@ -167,7 +167,11 @@ impl CXLBarrier {
             loop {
                 // wait on all others
                 let mut cnt = 0;
-                for idx in 1..MAX_HOSTS {
+                // Machine IDs are assigned densely in `0..nhosts`. Ignore
+                // inactive slots: a reused CXL window may still contain a
+                // previous generation there, and counting it can make `cnt`
+                // exceed `nhosts - 1` forever.
+                for idx in 1..nhosts as usize {
                     if cxl_read_cacheline_sync(unsafe { self.start_cl().add(idx) }).d[0] == g {
                         cnt += 1;
                     }

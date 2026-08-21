@@ -324,15 +324,46 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
         if cnt == hostcnt {
             break;
         } else if now_nsec() > sync_end {
-            assert!(true, "Unable to aggree on hostcnt");
+            panic!("unable to agree on host count during CXL discovery");
         }
+        std::hint::spin_loop();
+    }
+
+    // Do not let host 0 replace syncdata[0] with the release word until every
+    // peer has observed the complete syncdata array. Without this second
+    // acknowledgement, a fast host 0 can publish the release word while a
+    // slower peer is still waiting for every slot to equal `hostcnt`; that peer
+    // then spins forever because slot 0 can never match again.
+    const DISCOVERY_ACK: u64 = 0xACCE_5510_ACCE_5510;
+    cxl_write_sync!((field[myhostid as usize], 0, DISCOVERY_ACK));
+    sync_end = now_nsec() + time_to_stabilize_ns;
+    loop {
+        let mut cnt = 0;
+        for i in 0..hostcnt as usize {
+            if cxl_read_cacheline_sync(field[i]).d[0] == DISCOVERY_ACK {
+                cnt += 1;
+            }
+        }
+        if cnt == hostcnt {
+            break;
+        }
+        if now_nsec() > sync_end {
+            panic!("timed out waiting for CXL discovery acknowledgements");
+        }
+        std::hint::spin_loop();
     }
 
     if myhostid == 0 {
         thread::sleep(time::Duration::from_millis(1)); //wait till all are polling
         cxl_write_sync!((start_syncdata, 0, 0xACE0FBA5Eu64));
     } else {
-        while cxl_read_cacheline_sync(start_syncdata).d[0] != 0xACE0FBA5Eu64 {} // wait
+        sync_end = now_nsec() + time_to_stabilize_ns;
+        while cxl_read_cacheline_sync(start_syncdata).d[0] != 0xACE0FBA5Eu64 {
+            if now_nsec() > sync_end {
+                panic!("timed out waiting for CXL discovery release");
+            }
+            std::hint::spin_loop();
+        }
     }
 
     set_machine_cnt(hostcnt as u16);

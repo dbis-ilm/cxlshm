@@ -94,7 +94,11 @@ fn main() {
             println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
 
             if let Some(grid) = result {
-                println!("checksum: {:.6}", checksum(&grid));
+                let sum = checksum(&grid);
+                if !sum.is_finite() || grid.iter().any(|value| !value.is_finite()) {
+                    eprintln!("FAIL: distributed stencil produced non-finite values");
+                }
+                println!("checksum: {:.6}", sum);
                 println!("center: {:.6}", grid[idx(rows / 2, cols / 2, cols)]);
 
                 if should_print {
@@ -118,7 +122,11 @@ fn main() {
             println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
 
             if let Some(grid) = result {
-                println!("checksum: {:.6}", checksum(&grid));
+                let sum = checksum(&grid);
+                if !sum.is_finite() || grid.iter().any(|value| !value.is_finite()) {
+                    eprintln!("FAIL: optimized distributed stencil produced non-finite values");
+                }
+                println!("checksum: {:.6}", sum);
                 println!("center: {:.6}", grid[idx(rows / 2, cols / 2, cols)]);
 
                 if should_print {
@@ -169,5 +177,7 @@ fn main() {
             }
         }
     }
-    print_bench_metrics();
+    if !matches!(mode, "dist" | "dist-opt" | "dist-exchange") {
+        print_bench_metrics();
+    }
 }

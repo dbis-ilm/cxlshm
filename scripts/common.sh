@@ -29,7 +29,7 @@ GRAPH_FILE=road-usa.mtx
 
 # CXL mapping. ALL hosts of one run must map the exact same [offset,offset+size)
 # region of /dev/dax0.0, otherwise they will not share memory.
-CXL_MAPSIZE=${CXL_MAPSIZE:-8G}
+CXL_MAPSIZE=${CXL_MAPSIZE:-1G}
 CXL_BASE_OFFSET=${CXL_BASE_OFFSET:-0x600000000}   # 24 GiB, 2 MiB aligned
 
 # Persistent, multiplexed SSH connections: open one master per host and reuse it

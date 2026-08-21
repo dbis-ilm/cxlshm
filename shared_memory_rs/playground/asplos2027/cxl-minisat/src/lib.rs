@@ -7,7 +7,10 @@ use time;
 use crate::sat::minisat::budget::Budget;
 use crate::sat::*;
 use mpi::topology::Communicator;
-use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
+use shm_cxl::utils::timestamps::{
+    IpCxlMetricsGuard, ip_cxl_metrics_requested, print_bench_metrics, print_bench_metrics_value,
+    reset_bench_metrics,
+};
 use std::cmp::max;
 use std::{fs, io, path};
 
@@ -84,7 +87,9 @@ pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<(
         root.gather_into(&local_result);
     }
 
-    print_bench_metrics();
+    if !ip_cxl_metrics_requested() {
+        print_bench_metrics();
+    }
     Ok(())
 }
 
@@ -97,7 +102,9 @@ pub fn solve_with<S: Solver>(
     //info!("|                                                                             |");
 
     let initial_time = time::precise_time_s();
+    let load_start = std::time::Instant::now();
     let backward_subst = dimacs::parse_file(&options.in_path, &mut solver, options.strict)?;
+    println!("BENCH_LOAD_NS={}", load_start.elapsed().as_nanos());
     //let parse_end_time = time::precise_time_s();
 
     //info!(
@@ -131,6 +138,7 @@ pub fn solve_with<S: Solver>(
 
     // Clock covers the search alone -- MPI init, DIMACS parsing and result
     // reporting are excluded.
+    let ip_cxl_metrics = IpCxlMetricsGuard::start();
     let kernel_start = std::time::Instant::now();
     let result = if !elim_res {
         info!("===============================================================================");
@@ -155,7 +163,11 @@ pub fn solve_with<S: Solver>(
 
         result
     };
-    println!("BENCH_KERNEL_NS={}", kernel_start.elapsed().as_nanos());
+    let kernel = kernel_start.elapsed();
+    if let Some(metrics) = ip_cxl_metrics.finish() {
+        print_bench_metrics_value(metrics);
+    }
+    println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
 
     let cpu_time = time::precise_time_s() - initial_time;
     let mem_used = util::mem_used_peak();

@@ -4,7 +4,10 @@ use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::core::{Cacheline, range_flush_sync, range_invalidate_sync};
 use shm_cxl::core::{cxl_read_cacheline_sync, cxl_write_cl_sync};
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
-use shm_cxl::utils::timestamps::{CxlMetricTimer, SpinCounter};
+use shm_cxl::utils::timestamps::{
+    CxlMetricTimer, SpinCounter, get_bench_metrics, print_bench_metrics_value,
+    reset_bench_metrics,
+};
 use std::alloc::Layout;
 use std::time::{Duration, Instant};
 
@@ -244,6 +247,7 @@ pub fn run_dist(m: usize, k: usize, n: usize, expected_hosts: u16) -> DistRunRes
     let nhosts = get_machine_cnt();
     let (row_begin, row_end) = partition_rows(m, myid, nhosts);
 
+    reset_bench_metrics();
     let compute_start = Instant::now();
 
     // Must invalidate before reading: invalidate only the specific part of A to be read,
@@ -252,7 +256,6 @@ pub fn run_dist(m: usize, k: usize, n: usize, expected_hosts: u16) -> DistRunRes
     b.invalidate_rows(0, k);
 
     {
-        let _load_timer = CxlMetricTimer::load();
         for i in row_begin..row_end {
             for j in 0..n {
                 let mut sum = 0.0;
@@ -269,6 +272,8 @@ pub fn run_dist(m: usize, k: usize, n: usize, expected_hosts: u16) -> DistRunRes
     barrier_wait_all();
 
     let compute_elapsed = compute_start.elapsed();
+    let kernel_metrics = get_bench_metrics();
+    print_bench_metrics_value(kernel_metrics);
 
     // Only host1 collects the results.
     let collect_start = Instant::now();

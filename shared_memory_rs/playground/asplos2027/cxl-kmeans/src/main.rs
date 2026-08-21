@@ -110,10 +110,9 @@ fn main() {
         ) {
             Ok((points, dim)) => {
                 let n = points.len() / dim;
-                println!(
-                    "Loaded {path} in {:?} ({n} points, dim {dim})",
-                    start.elapsed().unwrap()
-                );
+                let load = start.elapsed().unwrap();
+                println!("Loaded {path} in {load:?} ({n} points, dim {dim})");
+                println!("BENCH_LOAD_NS={}", load.as_nanos());
                 (points, dim)
             }
             Err(e) => {
@@ -212,5 +211,7 @@ fn main() {
             );
         }
     }
-    print_bench_metrics();
+    if args.cxl_hosts < 2 {
+        print_bench_metrics();
+    }
 }

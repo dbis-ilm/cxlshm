@@ -35,6 +35,10 @@
 #   MAX_POINTS=0              cap on k-means input rows (0 = whole file)
 #   NUM_DATASETS=2            datasets per algorithm (1 = first slot only)
 #   WITH_MPI=0                also run the MPI baselines (needs mpirun + rsmpi)
+#   WITH_IP_CXL=0             run cross-host MPI over the CXL-backed TUN device
+#   IP_CXL_ONLY=0             skip direct/local cases and run only the TUN phase
+#   STOP_ON_DAX_FAILURE=0     abort immediately if DAX disappears or SIGBUSes
+#   BFS_MPI_ONLY=0            for BFS, run only the MPI Pregel rank sweep
 #
 # Cluster mode reuses the host list, SSH setup and CXL window from common.sh.
 # ============================================================================
@@ -50,7 +54,12 @@ HOST_COUNTS=${HOST_COUNTS-"2 3"} # empty string = single-host runs only
 RUN_TIMEOUT=${RUN_TIMEOUT:-1800}
 MAX_POINTS=${MAX_POINTS:-0}
 WITH_MPI=${WITH_MPI:-0}
-MPI_RANKS=1 # set per run by bench_minisat
+WITH_IP_CXL=${WITH_IP_CXL:-0}
+[ "$WITH_IP_CXL" = 1 ] && WITH_MPI=1
+IP_CXL_ONLY=${IP_CXL_ONLY:-0}
+STOP_ON_DAX_FAILURE=${STOP_ON_DAX_FAILURE:-0}
+BFS_MPI_ONLY=${BFS_MPI_ONLY:-0}
+MPI_RANKS=1 # set per MPI benchmark case
 NUM_DATASETS=${NUM_DATASETS:-2} # datasets per algorithm (1 = first slot only)
 SKIP_REASON="" # set by a bench_ function to force-skip the next run_case
 ALGOS=${ALGOS:-"bfs pagerank triangle sort kmeans matmul stencil minisat"}
@@ -227,9 +236,15 @@ fi
 # log leak into this run's numbers.
 LOG_DIR="$RESULTS_DIR/logs/$(date +%Y%m%d_%H%M%S)"
 CXL_BASE_OFFSET=${CXL_BASE_OFFSET:-0x600000000}
-CXL_MAPSIZE=${CXL_MAPSIZE:-8G}
-CXL_STEP=${CXL_STEP:-0x200000000}
+# The largest small-profile footprint is about 384 MiB (three radix-sort
+# buffers at 2^24 keys). One GiB leaves more than 2.5x allocator headroom while
+# keeping the mapped region small. Eight windows are deliberately reused; CXL
+# initialization must reset persistent metadata correctly between runs.
+CXL_MAPSIZE=${CXL_MAPSIZE:-1G}
+CXL_STEP=${CXL_STEP:-0x40000000}
 CXL_SLOTS=${CXL_SLOTS:-8}
+IP_CXL_OFFSET=${IP_CXL_OFFSET:-0x800000000}
+IP_CXL_MAPSIZE=${IP_CXL_MAPSIZE:-1G}
 
 mkdir -p "$DATA_DIR" "$RESULTS_DIR" "$LOG_DIR"
 
@@ -357,6 +372,12 @@ stage_build() {
     for algo in $ALGOS; do
         crate=$(crate_for "$algo")
         [ -z "$crate" ] && continue
+        # MiniSat links rsmpi unconditionally. It cannot be cross-linked on the
+        # macOS build host, so cluster builds compile it natively below.
+        if [ "$CLUSTER" = 1 ] && [ "$algo" = minisat ]; then
+            log "[build] $crate deferred to native MPI build"
+            continue
+        fi
         if [ "$CLUSTER" = 1 ]; then
             cargo_cmd=(cargo zigbuild -p "$crate" --release --target "$TARGET_TRIPLE")
         else
@@ -382,6 +403,112 @@ stage_build() {
                 rcp "$bin" "$h" "$REMOTE_DIR/$crate" || log "[deploy] $crate -> $h FAILED"
             done
         done
+
+        # IP-over-CXL uses a long-lived TUN bridge in a dedicated 1 GiB DAX
+        # window. Build and deploy it separately from the algorithm list.
+        if [ "$WITH_IP_CXL" = 1 ]; then
+            local tun_bin="$RS_ROOT/target/$TARGET_TRIPLE/release/tun"
+            log "[build] tun (IP over CXL)"
+            if (cd "$RS_ROOT" && RUSTFLAGS="-C target-feature=+crt-static" \
+                    cargo zigbuild -p tun --release --target "$TARGET_TRIPLE" \
+                    >"$LOG_DIR/build.tun.log" 2>&1); then
+                for h in "${HOSTS[@]}"; do
+                    rcp "$tun_bin" "$h" "$REMOTE_DIR/tun" ||
+                        log "[deploy] tun -> $h FAILED"
+                    rsh "$h" "test -e \$HOME/tun.pre-ip-cxl || cp \$HOME/tun \$HOME/tun.pre-ip-cxl" || true
+                    rcp "$tun_bin" "$h" "tun" ||
+                        log "[deploy] sudo-enabled tun -> $h FAILED"
+                done
+            else
+                log "[build] tun FAILED (see $LOG_DIR/build.tun.log)"
+                BUILD_FAILED="$BUILD_FAILED ip_cxl"
+            fi
+        fi
+
+        # rsmpi discovers and links the target MPI installation at build time,
+        # so it cannot be part of the macOS -> Linux zig cross-build. Build the
+        # dedicated radix-sort MPI binary natively on the launcher host, fetch
+        # it once, and deploy the same executable to every benchmark host.
+        if [ "$WITH_MPI" = 1 ] && echo " $ALGOS " | grep -q ' sort '; then
+            local builder="${HOSTS[0]}" mpi_local="$LOG_DIR/cxl-sort-mpi"
+            log "[build] cxl-sort-mpi natively on $builder"
+            if rsync -az -e "ssh -o BatchMode=yes -o ConnectTimeout=20" \
+                    --exclude target --exclude .git --exclude .context \
+                    "$RS_ROOT/" "$USER_NAME@$(fqdn "$builder"):$REMOTE_DIR/build-src/" \
+                    >"$LOG_DIR/build.cxl-sort-mpi.sync.log" 2>&1 &&
+                rsh "$builder" "cd \$HOME/$REMOTE_DIR/build-src && \
+                    cargo build -p cxl-sort --release --features mpi --bin cxl-sort-mpi" \
+                    >"$LOG_DIR/build.cxl-sort-mpi.log" 2>&1 &&
+                scp "${SSH_OPTS[@]}" \
+                    "$USER_NAME@$(fqdn "$builder"):$REMOTE_DIR/build-src/target/release/cxl-sort-mpi" \
+                    "$mpi_local"; then
+                for h in "${HOSTS[@]}"; do
+                    rcp "$mpi_local" "$h" "$REMOTE_DIR/cxl-sort-mpi" ||
+                        log "[deploy] cxl-sort-mpi -> $h FAILED"
+                done
+            else
+                log "[build] cxl-sort-mpi FAILED (see $LOG_DIR/build.cxl-sort-mpi.log)"
+            fi
+        fi
+        if [ "$WITH_MPI" = 1 ] && echo " $ALGOS " | grep -q ' bfs '; then
+            local builder="${HOSTS[0]}" mpi_local="$LOG_DIR/cxl-bfs-mpi"
+            log "[build] cxl-bfs-mpi natively on $builder"
+            if rsync -az -e "ssh -o BatchMode=yes -o ConnectTimeout=20" \
+                    --exclude target --exclude .git --exclude .context \
+                    "$RS_ROOT/" "$USER_NAME@$(fqdn "$builder"):$REMOTE_DIR/build-src/" \
+                    >"$LOG_DIR/build.cxl-bfs-mpi.sync.log" 2>&1 &&
+                rsh "$builder" "cd \$HOME/$REMOTE_DIR/build-src && \
+                    cargo build -p cxl-bfs --release --features mpi --bin cxl-bfs-mpi" \
+                    >"$LOG_DIR/build.cxl-bfs-mpi.log" 2>&1 &&
+                scp "${SSH_OPTS[@]}" \
+                    "$USER_NAME@$(fqdn "$builder"):$REMOTE_DIR/build-src/target/release/cxl-bfs-mpi" \
+                    "$mpi_local"; then
+                for h in "${HOSTS[@]}"; do
+                    rcp "$mpi_local" "$h" "$REMOTE_DIR/cxl-bfs-mpi" ||
+                        log "[deploy] cxl-bfs-mpi -> $h FAILED"
+                done
+            else
+                log "[build] cxl-bfs-mpi FAILED (see $LOG_DIR/build.cxl-bfs-mpi.log)"
+            fi
+        fi
+        if [ "$WITH_MPI" = 1 ] && echo " $ALGOS " | grep -q ' minisat '; then
+            local builder="${HOSTS[0]}" mpi_local="$LOG_DIR/cxl-minisat"
+            log "[build] cxl-minisat natively on $builder"
+            if rsync -az -e "ssh -o BatchMode=yes -o ConnectTimeout=20" \
+                    --exclude target --exclude .git --exclude .context \
+                    "$RS_ROOT/" "$USER_NAME@$(fqdn "$builder"):$REMOTE_DIR/build-src/" \
+                    >"$LOG_DIR/build.cxl-minisat.sync.log" 2>&1 &&
+                rsh "$builder" "cd \$HOME/$REMOTE_DIR/build-src && \
+                    cargo build -p cxl-minisat --release --bin cxl-minisat" \
+                    >"$LOG_DIR/build.cxl-minisat.log" 2>&1 &&
+                scp "${SSH_OPTS[@]}" \
+                    "$USER_NAME@$(fqdn "$builder"):$REMOTE_DIR/build-src/target/release/cxl-minisat" \
+                    "$mpi_local"; then
+                BUILT_OK="$BUILT_OK minisat"
+                for h in "${HOSTS[@]}"; do
+                    rcp "$mpi_local" "$h" "$REMOTE_DIR/cxl-minisat" ||
+                        log "[deploy] cxl-minisat -> $h FAILED"
+                done
+            else
+                BUILD_FAILED="$BUILD_FAILED minisat"
+                log "[build] cxl-minisat FAILED (see $LOG_DIR/build.cxl-minisat.log)"
+            fi
+        fi
+    elif [ "$WITH_MPI" = 1 ] && echo " $ALGOS " | grep -q ' sort '; then
+        # A local MPI run needs the feature-gated binary in addition to the
+        # default non-MPI cxl-sort binary built above.
+        log "[build] cxl-sort-mpi locally"
+        if ! (cd "$RS_ROOT" && cargo build -p cxl-sort --release --features mpi \
+                --bin cxl-sort-mpi >"$LOG_DIR/build.cxl-sort-mpi.log" 2>&1); then
+            log "[build] cxl-sort-mpi FAILED (see $LOG_DIR/build.cxl-sort-mpi.log)"
+        fi
+    fi
+    if [ "$CLUSTER" != 1 ] && [ "$WITH_MPI" = 1 ] && echo " $ALGOS " | grep -q ' bfs '; then
+        log "[build] cxl-bfs-mpi locally"
+        if ! (cd "$RS_ROOT" && cargo build -p cxl-bfs --release --features mpi \
+                --bin cxl-bfs-mpi >"$LOG_DIR/build.cxl-bfs-mpi.log" 2>&1); then
+            log "[build] cxl-bfs-mpi FAILED (see $LOG_DIR/build.cxl-bfs-mpi.log)"
+        fi
     fi
     [ -n "$BUILD_FAILED" ] && log "[build] failed:$BUILD_FAILED (those algorithms are recorded as skipped)"
     return 0
@@ -409,8 +536,9 @@ csv_row() {
 #
 # Takes every host log of a run, not just the first: CXL machine IDs are handed
 # out in discovery order, so the rank that prints the validation verdict is not
-# necessarily HOSTS[0]. Timing values are the max across hosts, matching the
-# slowest-host semantics of wall_s. Spin counts are summed across processes.
+# necessarily HOSTS[0]. Kernel/load timings are the max across hosts, matching
+# the slowest-host semantics of wall_s. CXL counters and spin counts are summed
+# across processes so `aggregate_runs.py` can derive a per-host mean.
 parse_log() {
     awk '
     FNR == 1 { locked = 0 }   # `locked` is per-file
@@ -440,14 +568,19 @@ parse_log() {
             exact = keepmax(exact, kv[2] / 1e9);
             next;
         }
+        if ($0 ~ /^BENCH_LOAD_NS=/) {
+            split($0, kv, "=");
+            exact_load = keepmax(exact_load, kv[2] / 1e9);
+            next;
+        }
         if ($0 ~ /^BENCH_CXL_LOAD_NS=/) {
             split($0, kv, "=");
-            cxl_load = keepmax(cxl_load, kv[2] / 1e9);
+            cxl_load += kv[2] / 1e9;
             next;
         }
         if ($0 ~ /^BENCH_CXL_STORE_NS=/) {
             split($0, kv, "=");
-            cxl_store = keepmax(cxl_store, kv[2] / 1e9);
+            cxl_store += kv[2] / 1e9;
             next;
         }
         if ($0 ~ /^BENCH_WAIT_SPINS=/) {
@@ -474,7 +607,8 @@ parse_log() {
     END {
         k = (exact != "") ? exact : kern;
         printf "%s|%s|%.9f|%.9f|%.0f|%s", (k == "" ? "" : k), \
-            (load == "" ? "" : load), cxl_load + 0, cxl_store + 0, wait_spins + 0, valid
+            (exact_load != "" ? exact_load : (load == "" ? "" : load)), \
+            cxl_load + 0, cxl_store + 0, wait_spins + 0, valid
     }
     ' "$@" 2>/dev/null
 }
@@ -486,8 +620,9 @@ RUN_ID=0
 OFFSET_IDX=0
 NEXT_OFFSET=""
 
-# A fresh CXL window per run, so no run sees a previous run's leftover shared
-# state. Cycles through CXL_SLOTS windows to stay inside the device.
+# Rotate through a small pool of CXL windows.  The pool is intentionally reused
+# once exhausted, so every algorithm must initialize or invalidate its own
+# state instead of depending on zeroed DAX memory.
 next_offset() {
     NEXT_OFFSET=$(printf "0x%x" $((CXL_BASE_OFFSET + (OFFSET_IDX % CXL_SLOTS) * CXL_STEP)))
     OFFSET_IDX=$((OFFSET_IDX + 1))
@@ -535,6 +670,49 @@ launch_cluster() {
     echo "$wall $rc"
 }
 
+# launch_ip_cxl <label> <ranks> <cmdline> -> echoes "<wall_ns> <rc>"
+# Open MPI uses SSH only to start remote ranks; both its control sockets and
+# payload transport are pinned to the CXL-backed TUN interface. Each rank also
+# controls its local bridge's timestamp.rs counters exactly at kernel entry and
+# exit; the bridge snapshot is printed by the rank as normal BENCH_CXL fields.
+launch_ip_cxl() {
+    local label="$1" ranks="$2" cmdline="$3"
+    local launcher hostlist="localhost" i check_output logf t0 t1 rc
+    check_output=$(bash "$SCRIPT_DIR/ip_cxl.sh" check "$NHOSTS_AVAIL" 2>/dev/null)
+    launcher=$(echo "$check_output" | awk -F= '/^IP_CXL_LAUNCHER=/{print $2; exit}')
+    [ -n "$launcher" ] || { log "FATAL: IP-over-CXL TUN is not ready"; echo "0 255"; return; }
+    for i in $(seq 2 "$ranks"); do hostlist="$hostlist,10.0.0.$i"; done
+    logf="$LOG_DIR/${label}.${launcher}.log"
+    t0=$(now_ns)
+    rsh "$launcher" "cd \$HOME/$REMOTE_DIR && \
+        export IP_CXL_KEY=\$HOME/$REMOTE_DIR/.ip-cxl/id_ed25519 \
+               BENCH_IP_CXL=1 \
+               IP_CXL_METRICS_SOCKET=\$HOME/$REMOTE_DIR/tun.metrics.sock; \
+        timeout $RUN_TIMEOUT mpirun -np $ranks -H $hostlist --map-by ppr:1:node \
+          --bind-to none --mca plm_rsh_agent \$HOME/$REMOTE_DIR/ip_cxl_ssh.sh \
+          --mca oob_tcp_if_include cxl --mca pml ob1 \
+          --mca btl self,tcp --mca btl_tcp_if_include cxl \
+          -x BENCH_IP_CXL -x IP_CXL_METRICS_SOCKET \
+          --wdir \$HOME/$REMOTE_DIR $cmdline" >"$logf" 2>&1
+    rc=$?
+    t1=$(now_ns)
+    echo "$((t1 - t0)) $rc"
+}
+
+dax_devices_healthy() {
+    local h
+    for h in "${HOSTS[@]}"; do
+        rsh "$h" 'test -c /dev/dax0.0 && size=$(cat /sys/dev/char/250:*/size 2>/dev/null | head -1) && test "${size:-0}" -gt 0' \
+            >/dev/null 2>&1 || return 1
+    done
+}
+
+dax_failure_in_logs() {
+    local label="$1"
+    grep -Eiq 'SIGBUS|Bus error|mmap[^:]*:.*(fail|error)|DAX[^:]*:.*(fail|error)' \
+        "$LOG_DIR/${label}."*.log 2>/dev/null
+}
+
 # run_case <algo> <variant> <class> <dataset> <ds_kind> <ds_detail> <hosts> <bin> <args...>
 run_case() {
     local algo="$1" variant="$2" class="$3" ds="$4" dskind="$5" dsdetail="$6" hosts="$7" bin="$8"
@@ -572,7 +750,13 @@ run_case() {
 
         log "[run ] $label"
         local res wall_ns rc logf kernel load cxl_load cxl_store wait_spins valid parsed
-        if [ "$class" = mpi ]; then
+        if [ "$class" = ip_cxl ]; then
+            logf="$LOG_DIR/${label}.${IP_CXL_LAUNCHER:-ip-cxl}.log"
+            res=$(launch_ip_cxl "$label" "$MPI_RANKS" "$bin $args")
+            # launch_ip_cxl resolves the actual machine-id-1 host; parse every
+            # matching log rather than depending on launch order.
+            logf=$(find "$LOG_DIR" -maxdepth 1 -name "${label}.*.log" -print -quit)
+        elif [ "$class" = mpi ]; then
             # MPI is launched once, by the launcher, not once per host. `hosts`
             # is the machine count; MPI_RANKS is the rank count, which differs
             # when the ranks are packed onto a single machine.
@@ -589,7 +773,7 @@ run_case() {
                     done
                     mpi_where="-H ${hostlist#,}"
                 fi
-                next_offset
+                NEXT_OFFSET=$(printf "0x%x" "$CXL_BASE_OFFSET")
                 res=$(launch_cluster "$label" 1 "$NEXT_OFFSET" \
                     "mpirun -np $MPI_RANKS $mpi_where $bin $args")
             else
@@ -603,7 +787,11 @@ run_case() {
             local n=$hosts
             [ "$n" -lt 1 ] && n=1
             logf="$LOG_DIR/${label}.${HOSTS[0]}.log"
-            next_offset
+            if [ "$class" = cxl ]; then
+                next_offset
+            else
+                NEXT_OFFSET=$(printf "0x%x" "$CXL_BASE_OFFSET")
+            fi
             res=$(launch_cluster "$label" "$n" "$NEXT_OFFSET" "$bin $args")
         else
             logf="$LOG_DIR/${label}.local.log"
@@ -633,6 +821,16 @@ run_case() {
             "$wait_spins" "$status" "$valid" "$rc" \
             "${logf#"$RESULTS_DIR"/}" "$cmd"
         log "       -> ${status} wall=${wall_s}s kernel=${kernel:-n/a}s"
+        if [ "$STOP_ON_DAX_FAILURE" = 1 ] && [ "$CLUSTER" = 1 ]; then
+            if ! dax_devices_healthy; then
+                log "FATAL: a benchmark host lost its DAX device; stopping immediately for operator repair"
+                exit 86
+            fi
+            if [ "$rc" != 0 ] && dax_failure_in_logs "$label"; then
+                log "FATAL: $label reported a DAX/SIGBUS failure; stopping immediately for operator repair"
+                exit 86
+            fi
+        fi
     done
 }
 
@@ -642,63 +840,81 @@ thread_flag() { [ "$THREADS" != 0 ] && echo "--threads $THREADS"; }
 # per-algorithm benchmark plans
 #
 # Variant naming (kept identical across kernels so plots line up):
-#   seq              single-threaded baseline, one machine
-#   threads          host-local parallel baseline, one machine
+#   local            host-local threaded radix sort
+#   cxl              distributed radix sort over CXL shared memory
+#   mpi_npN          distributed radix sort over rsmpi with N ranks
+#   seq/threads      baselines used by the non-sort kernels
 #   cxl_shared       shared data structure in CXL memory, N hosts
 #   cxl_partitioned  host-local topology, CXL only for the exchange, N hosts
 #   pregel           message passing over the CXL IPC rings, N hosts
 #   cxl_ipc          k-means' IPC engine (its equivalent of pregel)
 #   cxl_exchange     stencil's halo exchange over the IPC rings (grid stays
 #                    host-local) -- its equivalent of pregel
+#   ip_cxl_npN       rsmpi/TCP with one rank per host over CXL-backed TUN
 #   mpi / net        off-CXL baselines (rsmpi, TCP)
 # ---------------------------------------------------------------------------
 bench_graph() { # <algo> <extra args...>
     local algo="$1"; shift
     local extra="$*"
     local bin="$BIN_ROOT/$(crate_for "$algo")"
-    local ds path n
+    local mpi_bin="$BIN_ROOT/cxl-bfs-mpi"
+    local ds path n ranks machines
     for ds in $(datasets_for "$algo"); do
         path=$(dataset_path "$ds")
         local base="--mtx $path $extra $(thread_flag)"
-        run_case "$algo" seq single "$ds" file "$path" 0 "$bin" --num-hosts 0 $base
-        run_case "$algo" threads single "$ds" file "$path" 1 "$bin" --num-hosts 1 $base
-        for n in $HOST_COUNTS; do
-            run_case "$algo" cxl_shared cxl "$ds" file "$path" "$n" "$bin" --num-hosts "$n" $base
-            run_case "$algo" pregel cxl "$ds" file "$path" "$n" "$bin" --num-hosts "$n" --pregel $base
-            if [ "$algo" = bfs ]; then
-                run_case "$algo" cxl_partitioned cxl "$ds" file "$path" "$n" "$bin" \
-                    --num-hosts "$n" --partitioned $base
-            fi
-        done
+        if [ "$algo" != bfs ] || [ "$BFS_MPI_ONLY" != 1 ]; then
+            run_case "$algo" seq single "$ds" file "$path" 0 "$bin" --num-hosts 0 $base
+            run_case "$algo" threads single "$ds" file "$path" 1 "$bin" --num-hosts 1 $base
+            for n in $HOST_COUNTS; do
+                run_case "$algo" cxl_shared cxl "$ds" file "$path" "$n" "$bin" --num-hosts "$n" $base
+                if [ "$algo" != bfs ]; then
+                    run_case "$algo" pregel cxl "$ds" file "$path" "$n" "$bin" --num-hosts "$n" --pregel $base
+                fi
+                if [ "$algo" = bfs ]; then
+                    run_case "$algo" cxl_partitioned cxl "$ds" file "$path" "$n" "$bin" \
+                        --num-hosts "$n" --partitioned $base
+                fi
+            done
+        fi
+        if [ "$algo" = bfs ] && [ "$WITH_MPI" = 1 ]; then
+            for ranks in 1 $HOST_COUNTS; do
+                MPI_RANKS=$ranks
+                if [ "${MPI_CROSS_HOST:-0}" = 1 ] && [ "$ranks" -le "$NHOSTS_AVAIL" ]; then
+                    machines=$ranks
+                else
+                    machines=1
+                fi
+                run_case bfs "pregel_np$ranks" mpi "$ds" file "$path" "$machines" \
+                    "$mpi_bin" --mpi $base
+            done
+        fi
     done
 }
 
 bench_sort() {
     local bin="$BIN_ROOT/$(crate_for sort)"
-    local ds keys n algo
+    local mpi_bin="$BIN_ROOT/cxl-sort-mpi"
+    local ds keys n ranks machines
     for ds in $(datasets_for sort); do
         keys=$(generated_params "$ds")
         local base="--nodes $keys $(thread_flag)"
-        run_case sort seq single "$ds" generated "keys=$keys" 0 "$bin" --num-hosts 0 $base
-        run_case sort threads single "$ds" generated "keys=$keys" 1 "$bin" --num-hosts 1 $base
+        run_case sort local single "$ds" generated "keys=$keys" 1 "$bin" --num-hosts 1 $base
         for n in $HOST_COUNTS; do
-            run_case sort cxl_shared cxl "$ds" generated "keys=$keys" "$n" "$bin" \
-                --num-hosts "$n" --algo sort $base
-            run_case sort pregel cxl "$ds" generated "keys=$keys" "$n" "$bin" \
-                --num-hosts "$n" --pregel --algo sort $base
-            # Bitonic sort pairs hosts up by bit position, so it only has a
-            # partner for every step at a power-of-two host count. At other
-            # counts it deadlocks, so record it as skipped instead of waiting
-            # out the timeout.
-            if [ $((n & (n - 1))) -ne 0 ]; then
-                SKIP_REASON="skipped_not_pow2_hosts"
-            fi
-            run_case sort cxl_bitonic cxl "$ds" generated "keys=$keys" "$n" "$bin" \
-                --num-hosts "$n" --algo bitonic $base
-            run_case sort pregel_bitonic cxl "$ds" generated "keys=$keys" "$n" "$bin" \
-                --num-hosts "$n" --pregel --algo bitonic $base
-            SKIP_REASON=""
+            run_case sort cxl cxl "$ds" generated "keys=$keys" "$n" "$bin" \
+                --num-hosts "$n" $base
         done
+        if [ "$WITH_MPI" = 1 ]; then
+            for ranks in $HOST_COUNTS; do
+                MPI_RANKS=$ranks
+                if [ "${MPI_CROSS_HOST:-0}" = 1 ] && [ "$ranks" -le "$NHOSTS_AVAIL" ]; then
+                    machines=$ranks
+                else
+                    machines=1
+                fi
+                run_case sort "mpi_np$ranks" mpi "$ds" generated "keys=$keys ranks=$ranks" \
+                    "$machines" "$mpi_bin" --mpi $base
+            done
+        fi
     done
 }
 
@@ -743,6 +959,8 @@ bench_stencil() {
         run_case stencil threads single "$ds" generated "grid=$dims" 1 "$bin" threads $dims $tflag
         for n in $HOST_COUNTS; do
             run_case stencil cxl_shared cxl "$ds" generated "grid=$dims" "$n" "$bin" dist $dims "$n"
+            run_case stencil cxl_opt_dist cxl "$ds" generated "grid=$dims" "$n" "$bin" \
+                dist-opt $dims "$n"
             run_case stencil cxl_exchange cxl "$ds" generated "grid=$dims" "$n" "$bin" \
                 dist-exchange $dims "$n"
         done
@@ -776,6 +994,53 @@ bench_minisat() {
     done
 }
 
+# Run network-capable MPI implementations through Linux TUN interfaces backed
+# by the CXL IPC rings. These are kept in a final phase because the bridge has
+# busy receive workers and would otherwise perturb the direct-CXL measurements.
+bench_ip_cxl() {
+    local algo ds path keys n bin base
+    for algo in $ALGOS; do
+        case "$algo" in
+        bfs)
+            bin="$BIN_ROOT/cxl-bfs-mpi"
+            for ds in $(datasets_for bfs); do
+                path=$(dataset_path "$ds")
+                base="--mpi --mtx $path --source 0 $(thread_flag)"
+                for n in $HOST_COUNTS; do
+                    [ "$n" -lt 2 ] && continue
+                    MPI_RANKS=$n
+                    run_case bfs "ip_cxl_np$n" ip_cxl "$ds" file "$path" "$n" "$bin" $base
+                done
+            done
+            ;;
+        sort)
+            bin="$BIN_ROOT/cxl-sort-mpi"
+            for ds in $(datasets_for sort); do
+                keys=$(generated_params "$ds")
+                base="--mpi --nodes $keys $(thread_flag)"
+                for n in $HOST_COUNTS; do
+                    [ "$n" -lt 2 ] && continue
+                    MPI_RANKS=$n
+                    run_case sort "ip_cxl_np$n" ip_cxl "$ds" generated \
+                        "keys=$keys ranks=$n transport=tun" "$n" "$bin" $base
+                done
+            done
+            ;;
+        minisat)
+            bin="$BIN_ROOT/cxl-minisat"
+            for ds in $(datasets_for minisat); do
+                path=$(dataset_path "$ds")
+                for n in $HOST_COUNTS; do
+                    [ "$n" -lt 2 ] && continue
+                    MPI_RANKS=$n
+                    run_case minisat "ip_cxl_np$n" ip_cxl "$ds" file "$path" "$n" "$bin" "$path"
+                done
+            done
+            ;;
+        esac
+    done
+}
+
 # ---------------------------------------------------------------------------
 # stage: run
 # ---------------------------------------------------------------------------
@@ -788,36 +1053,75 @@ stage_run() {
     # The CXL window must fit the device: mapping past the end only shows up as
     # a SIGBUS once the run touches the tail, which looks like an algorithm bug.
     if [ "$CLUSTER" = 1 ] && [ -n "$HOST_COUNTS" ]; then
-        local devsz top
-        devsz=$(rsh "${HOSTS[0]}" "cat /sys/dev/char/250:*/size 2>/dev/null | head -1" 2>/dev/null)
+        local devsz top max_hosts=0 n h
+        for n in $HOST_COUNTS; do
+            [ "$n" -gt "$max_hosts" ] && max_hosts=$n
+        done
         top=$((CXL_BASE_OFFSET + CXL_SLOTS * CXL_STEP))
-        if [ -n "$devsz" ] && [ "$top" -gt "$devsz" ]; then
-            log "FATAL: CXL window runs past the device."
-            log "  base $(printf 0x%x "$CXL_BASE_OFFSET") + $CXL_SLOTS slots x $(printf 0x%x "$CXL_STEP")"
-            log "  = $((top / 1024 / 1024 / 1024)) GiB, device is $((devsz / 1024 / 1024 / 1024)) GiB."
-            log "  Lower CXL_BASE_OFFSET or CXL_SLOTS."
-            exit 1
+        if [ "$WITH_IP_CXL" = 1 ]; then
+            local ip_top=$((IP_CXL_OFFSET + 1024 * 1024 * 1024))
+            [ "$ip_top" -gt "$top" ] && top=$ip_top
         fi
+        for h in "${HOSTS[@]:0:$max_hosts}"; do
+            devsz=$(rsh "$h" \
+                'test -c /dev/dax0.0 && cat /sys/dev/char/*/size 2>/dev/null | head -1' \
+                2>/dev/null)
+            if [ -z "$devsz" ]; then
+                log "FATAL: /dev/dax0.0 is unavailable on $h; restore the DAX device before running CXL variants."
+                exit 1
+            fi
+            if [ "$top" -gt "$devsz" ]; then
+                log "FATAL: CXL window runs past the device on $h."
+                log "  base $(printf 0x%x "$CXL_BASE_OFFSET") + $CXL_SLOTS slots x $(printf 0x%x "$CXL_STEP")"
+                log "  = $((top / 1024 / 1024 / 1024)) GiB, device is $((devsz / 1024 / 1024 / 1024)) GiB."
+                log "  Lower CXL_BASE_OFFSET or CXL_SLOTS."
+                exit 1
+            fi
+        done
     fi
 
     csv_init
 
     local algo
-    for algo in $ALGOS; do
-        hr; log "== $algo =="
-        case "$algo" in
-        bfs) bench_graph bfs --source 0 ;;
-        sssp) bench_graph sssp --source 0 ;;
-        pagerank) bench_graph pagerank --iters "${PR_ITERS:-20}" ;;
-        triangle) bench_graph triangle ;;
-        sort) bench_sort ;;
-        kmeans) bench_kmeans ;;
-        matmul) bench_matmul ;;
-        stencil) bench_stencil ;;
-        minisat) [ "$WITH_MPI" = 1 ] && bench_minisat || log "[skip] minisat (set WITH_MPI=1)" ;;
-        *) log "unknown algorithm: $algo" ;;
-        esac
-    done
+    if [ "$IP_CXL_ONLY" != 1 ]; then
+        for algo in $ALGOS; do
+            hr; log "== $algo =="
+            case "$algo" in
+            bfs) bench_graph bfs --source 0 ;;
+            sssp) bench_graph sssp --source 0 ;;
+            pagerank) bench_graph pagerank --iters "${PR_ITERS:-20}" ;;
+            triangle) bench_graph triangle ;;
+            sort) bench_sort ;;
+            kmeans) bench_kmeans ;;
+            matmul) bench_matmul ;;
+            stencil) bench_stencil ;;
+            minisat) [ "$WITH_MPI" = 1 ] && bench_minisat || log "[skip] minisat (set WITH_MPI=1)" ;;
+            *) log "unknown algorithm: $algo" ;;
+            esac
+        done
+    fi
+
+    if [ "$WITH_IP_CXL" = 1 ]; then
+        hr; log "== IP over CXL (TUN + MPI/TCP) =="
+        if [ "$PLAN_ONLY" = 1 ]; then
+            bench_ip_cxl
+        elif [ "$CLUSTER" != 1 ]; then
+            log "FATAL: IP-over-CXL requires cluster mode"
+            exit 1
+        else
+            if ! IP_CXL_OFFSET="$IP_CXL_OFFSET" IP_CXL_MAPSIZE="$IP_CXL_MAPSIZE" \
+                    bash "$SCRIPT_DIR/ip_cxl.sh" up "$NHOSTS_AVAIL"; then
+                log "FATAL: could not configure IP-over-CXL TUN interfaces"
+                log "Run IP_CXL_INTERACTIVE=1 scripts/ip_cxl.sh up $NHOSTS_AVAIL once, then rerun."
+                exit 1
+            fi
+            trap 'bash "$SCRIPT_DIR/ip_cxl.sh" down "$NHOSTS_AVAIL" >/dev/null 2>&1 || true' \
+                EXIT INT TERM
+            bench_ip_cxl
+            bash "$SCRIPT_DIR/ip_cxl.sh" down "$NHOSTS_AVAIL" >/dev/null 2>&1 || true
+            trap - EXIT INT TERM
+        fi
+    fi
 
     [ "$PLAN_ONLY" = 1 ] && return 0
     cp "$CSV" "$RESULTS_DIR/bench.csv"

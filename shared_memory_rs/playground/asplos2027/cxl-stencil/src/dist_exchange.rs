@@ -9,7 +9,9 @@ use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::cxl::cxl_init;
-use shm_cxl::utils::timestamps::SpinCounter;
+use shm_cxl::utils::timestamps::{
+    SpinCounter, get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
+};
 
 use crate::idx;
 pub struct RowPartition {
@@ -333,6 +335,7 @@ pub fn run_dist_exchange_timed(
     // Start only after all hosts have completed local initialization.
     barrier_wait_all();
 
+    reset_bench_metrics();
     let t = Instant::now();
 
     for _ in 0..steps {
@@ -350,6 +353,8 @@ pub fn run_dist_exchange_timed(
     barrier_wait_all();
 
     let kernel = t.elapsed();
+    let kernel_metrics = get_bench_metrics();
+    print_bench_metrics_value(kernel_metrics);
 
     (
         gather_result(&mut persist.ipc, rows, cols, myid, nhosts, &part, &old),

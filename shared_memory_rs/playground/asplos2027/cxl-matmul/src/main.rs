@@ -96,7 +96,9 @@ fn main() {
             }
         }
     }
-    print_bench_metrics();
+    if mode != "dist" {
+        print_bench_metrics();
+    }
 }
 
 fn print_matrix(c: &[f64], rows: usize, cols: usize) {

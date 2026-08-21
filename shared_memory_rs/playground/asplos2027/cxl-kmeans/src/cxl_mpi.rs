@@ -8,6 +8,9 @@ use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id};
 use shm_cxl::cxl::cxl_init;
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
+use shm_cxl::utils::timestamps::{
+    get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
+};
 
 pub fn run_synthetic_kmeans_cxl(
     n_points: usize,
@@ -63,6 +66,7 @@ pub fn run_kmeans_cxl(
     barrier_wait_all();
     // Clock starts once every host has attached, and stops when the iteration
     // loop ends -- CXL attach, seeding and result collection are excluded.
+    reset_bench_metrics();
     let kernel_start = Instant::now();
 
     let mut local_centers = vec![0.0; cfg.k * dim];
@@ -118,6 +122,8 @@ pub fn run_kmeans_cxl(
     }
 
     let kernel_elapsed = kernel_start.elapsed();
+    let kernel_metrics = get_bench_metrics();
+    print_bench_metrics_value(kernel_metrics);
 
     let mut centers = vec![0.0; cfg.k * dim];
     let mut counts_u64 = vec![0u64; cfg.k];

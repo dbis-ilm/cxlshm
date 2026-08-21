@@ -6,7 +6,6 @@ use shm_cxl::core::{
 use shm_cxl::cxl::CXLSharedState;
 use shm_cxl::cxl_write_sync;
 use shm_cxl::mutex::CXLMutexImpl;
-use shm_cxl::mutex::common::TreesLock;
 use shm_cxl::utils::timestamps::CxlMetricTimer;
 use std::alloc::Layout;
 use std::sync::Mutex;
@@ -24,6 +23,11 @@ pub fn alloc_cachelines<A: Allocator>(alloc: &A, cls: usize) -> *mut Cacheline {
 pub fn alloc_u64_region<A: Allocator>(alloc: &A, len_u64: usize) -> *mut Cacheline {
     alloc_cachelines(alloc, len_u64.div_ceil(8).max(1))
 }
+
+// Stay comfortably below the bitmap allocator's 64-block single-allocation
+// limit. Large edge arrays are exposed as one logical array through a shared
+// segment table.
+const SEGMENT_U64S: usize = 4 * 1024 * 1024;
 
 /// A u64 view over a region of CXL shared memory. Single-element `get`/`set` go
 /// through the library's cacheline read/write primitives; bulk access reads and
@@ -154,6 +158,79 @@ impl ShmU64Array {
     #[inline]
     pub fn store_f64_local(&self, i: usize, x: f64) {
         self.store_local(i, x.to_bits());
+    }
+}
+
+pub struct ShmSegmentedU64Array {
+    segments: Vec<ShmU64Array>,
+    len: usize,
+    segment_len: usize,
+}
+
+unsafe impl Send for ShmSegmentedU64Array {}
+unsafe impl Sync for ShmSegmentedU64Array {}
+
+impl ShmSegmentedU64Array {
+    /// Allocate and populate a segmented logical array. The returned offset
+    /// points to a CXL-resident table used by attaching peers.
+    pub fn create<A: Allocator>(alloc: &A, values: &[u64]) -> (Self, u64) {
+        let segment_count = values.len().max(1).div_ceil(SEGMENT_U64S);
+        let table = ShmU64Array::from_cl(alloc_u64_region(alloc, 3 + segment_count));
+        let mut segments = Vec::with_capacity(segment_count);
+        for segment_index in 0..segment_count {
+            let begin = segment_index * SEGMENT_U64S;
+            let end = (begin + SEGMENT_U64S).min(values.len());
+            let segment = ShmU64Array::from_cl(alloc_u64_region(alloc, (end - begin).max(1)));
+            if begin < end {
+                segment.store_slice_flush(&values[begin..end]);
+            }
+            table.store_local(3 + segment_index, segment.offset());
+            segments.push(segment);
+        }
+        table.store_local(0, values.len() as u64);
+        table.store_local(1, SEGMENT_U64S as u64);
+        table.store_local(2, segment_count as u64);
+        table.flush_range(3 + segment_count);
+        let table_offset = table.offset();
+        (
+            Self {
+                segments,
+                len: values.len(),
+                segment_len: SEGMENT_U64S,
+            },
+            table_offset,
+        )
+    }
+
+    pub fn attach(table_offset: u64) -> Self {
+        let table = ShmU64Array::from_offset(table_offset);
+        table.invalidate_range(3);
+        let len = table.load_local(0) as usize;
+        let segment_len = table.load_local(1) as usize;
+        let segment_count = table.load_local(2) as usize;
+        table.invalidate_range(3 + segment_count);
+        let segments = (0..segment_count)
+            .map(|index| ShmU64Array::from_offset(table.load_local(3 + index)))
+            .collect();
+        Self {
+            segments,
+            len,
+            segment_len,
+        }
+    }
+
+    #[inline]
+    pub fn load_local(&self, index: usize) -> u64 {
+        debug_assert!(index < self.len);
+        self.segments[index / self.segment_len].load_local(index % self.segment_len)
+    }
+
+    pub fn invalidate_all(&self) {
+        for (index, segment) in self.segments.iter().enumerate() {
+            let begin = index * self.segment_len;
+            let len = (self.len - begin).min(self.segment_len);
+            segment.invalidate_range(len.max(1));
+        }
     }
 }
 

@@ -10,7 +10,10 @@ use shm_cxl::core::{
     Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync, range_flush_sync, range_invalidate_sync,
 };
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
-use shm_cxl::utils::timestamps::{CxlMetricTimer, SpinCounter};
+use shm_cxl::utils::timestamps::{
+    CxlMetricTimer, SpinCounter, get_bench_metrics, print_bench_metrics_value,
+    reset_bench_metrics,
+};
 
 const DIST_MAGIC: u64 = 0x5354_454e_4349_4c31;
 
@@ -358,7 +361,6 @@ fn partition_rows(rows: usize, machine_id: u16, nhosts: u16) -> (usize, usize) {
 }
 
 fn update_block_dist(old: &DistGrid, new: &DistGrid, row_begin: usize, row_end: usize) {
-    let _load_timer = CxlMetricTimer::load();
     for i in row_begin..row_end {
         for j in 1..old.cols.saturating_sub(1) {
             let value = 0.2
@@ -435,6 +437,7 @@ pub fn run_dist_timed(
     let myid = get_machine_id();
     let nhosts = get_machine_cnt();
 
+    reset_bench_metrics();
     let t = Instant::now();
 
     if rows >= 3 && cols >= 3 {
@@ -453,6 +456,8 @@ pub fn run_dist_timed(
     }
 
     let kernel = t.elapsed();
+    let kernel_metrics = get_bench_metrics();
+    print_bench_metrics_value(kernel_metrics);
 
     if myid == 1 {
         (Some(old.snapshot_dense()), kernel)
@@ -471,47 +476,52 @@ pub fn run_dist_timed_opt(
     let myid = get_machine_id();
     let nhosts = get_machine_cnt();
 
+    reset_bench_metrics();
     let t = Instant::now();
-                
 
     if rows >= 3 && cols >= 3 {
-        println!("rows {}",rows);
+        println!("rows {}", rows);
         let (row_begin, row_end) = partition_rows(rows, myid, nhosts);
-            
+
         let read_begin = row_begin.saturating_sub(1);
         let read_end = (row_end + 1).min(rows);
-        
-        //println!("rows_begin {}",row_begin);
-        //println!("rows_end {}",row_end);
-        //println!("read_begin {}",read_begin);
-        //println!("read_end {}",read_end);
-        
-        //old.invalidate_rows(read_begin, read_end);
+
+        // A CXL window is deliberately reused by later benchmark cases.  Host
+        // 1 initializes both buffers, but the other hosts can still have cache
+        // lines from the previous user of this window.  Seed their local view
+        // once before relying on the optimized per-iteration halo traffic.
+        // Both buffers matter: after the first swap, the initially-new buffer
+        // becomes the input and its fixed boundary columns are read as well.
+        old.invalidate_rows(read_begin, read_end);
+        new.invalidate_rows(read_begin, read_end);
 
         for _ in 0..steps {
-
-            if read_begin !=0 {
-                old.invalidate_rows(read_begin, read_begin+1);
+            if read_begin != 0 {
+                old.invalidate_rows(read_begin, read_begin + 1);
             }
             if read_end != rows {
-                old.invalidate_rows(row_end, row_end+1);
+                old.invalidate_rows(row_end, row_end + 1);
             }
             update_block_dist(&old, &new, row_begin, row_end);
-            if read_begin !=0 {
-                new.flush_rows(row_begin, row_begin+1);
+            if read_begin != 0 {
+                new.flush_rows(row_begin, row_begin + 1);
             }
             if read_end != rows {
-                new.flush_rows(row_end-1, row_end);
+                new.flush_rows(row_end - 1, row_end);
             }
-
 
             barrier_wait_all();
             std::mem::swap(&mut old, &mut new);
         }
         old.flush_rows(row_begin, row_end);
+        // CXL 2.0 is not coherent: rank 1 must not snapshot the final grid
+        // until every host has published its owned rows.
+        barrier_wait_all();
     }
 
     let kernel = t.elapsed();
+    let kernel_metrics = get_bench_metrics();
+    print_bench_metrics_value(kernel_metrics);
 
     if myid == 1 {
         (Some(old.snapshot_dense()), kernel)

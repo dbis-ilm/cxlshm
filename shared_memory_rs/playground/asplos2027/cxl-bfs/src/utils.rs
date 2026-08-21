@@ -32,9 +32,6 @@ pub struct Cli {
     pub mtx: Option<String>,
 
     #[arg(long)]
-    pub pregel: bool,
-
-    #[arg(long)]
     pub partitioned: bool,
 
     /// Use the rsmpi (MPI) BFS engine. Rank/size come from the MPI launcher, so
@@ -325,7 +322,12 @@ pub fn bfs_host_parallel(csr: &Csr, source: u64, threads: usize) -> Vec<u64> {
                             let rs = csr_ref.row_ptr[node] as usize;
                             let re = csr_ref.row_ptr[node + 1] as usize;
                             cand.clear();
-                            filter_unvisited(dist_ptr, unsafe { col_ptr.add(rs) }, re - rs, &mut cand);
+                            filter_unvisited(
+                                dist_ptr,
+                                unsafe { col_ptr.add(rs) },
+                                re - rs,
+                                &mut cand,
+                            );
 
                             // todo
                             for nb in &cand {
