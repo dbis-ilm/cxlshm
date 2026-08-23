@@ -99,7 +99,7 @@ pub fn run_jacobi_parallel(rows: usize, cols: usize, steps: usize, num_threads: 
     let block_rows = interior_rows.div_ceil(workers);
 
     for _ in 0..steps {
-        new.copy_from_slice(&old);
+        new.copy_from_slice(&old); // ?????
 
         let old_ref: &[f64] = &old;
         let interior = &mut new[cols..(rows - 1) * cols];
@@ -239,22 +239,27 @@ impl DistGrid {
         Cacheline::ptr_to_offset(self.base_cl)
     }
 
+    #[inline(always)]
     fn idx(&self, row: usize, col: usize) -> usize {
         row * self.stride + col
     }
 
+    #[inline(always)]
     fn as_f64_ptr(&self) -> *mut f64 {
         self.base_cl as *mut f64
     }
 
+    #[inline]
     fn row_cl(&self, row: usize) -> *mut Cacheline {
         unsafe { self.base_cl.add(row * self.row_cls) }
     }
 
+    #[inline]
     fn load_local(&self, row: usize, col: usize) -> f64 {
         unsafe { *self.as_f64_ptr().add(self.idx(row, col)) }
     }
 
+    #[inline]
     fn store_local(&self, row: usize, col: usize, value: f64) {
         unsafe {
             *self.as_f64_ptr().add(self.idx(row, col)) = value;
@@ -285,6 +290,22 @@ impl DistGrid {
             return;
         }
         range_invalidate_sync(self.row_cl(row_begin), (row_end - row_begin) * self.row_cls);
+    }
+    
+    #[inline]
+    fn invalidate_row(&self, row: usize) {
+        if row >= self.rows || self.rows == 0 {
+            return;
+        }
+        range_invalidate_sync(self.row_cl(row), self.row_cls);
+    }
+    
+    #[inline]
+    fn flush_row(&self, row: usize) {
+        if row >= self.rows || self.rows == 0 {
+            return;
+        }
+        range_flush_sync(self.row_cl(row), self.row_cls);
     }
 
     fn snapshot_dense(&self) -> Vec<f64> {
@@ -517,6 +538,80 @@ pub fn run_dist_timed_opt(
         // CXL 2.0 is not coherent: rank 1 must not snapshot the final grid
         // until every host has published its owned rows.
         barrier_wait_all();
+    }
+
+    let kernel = t.elapsed();
+    let kernel_metrics = get_bench_metrics();
+    print_bench_metrics_value(kernel_metrics);
+
+    if myid == 1 {
+        (Some(old.snapshot_dense()), kernel)
+    } else {
+        (None, kernel)
+    }
+}
+
+pub fn run_dist_timed_opt_opt(
+    rows: usize,
+    cols: usize,
+    steps: usize,
+    expected_hosts: u16,
+) -> (Option<Vec<f64>>, Duration) {
+    let (_persist, mut old, mut new) = init_or_attach_dist_state(rows, cols, expected_hosts);
+    let myid = get_machine_id();
+    let nhosts = get_machine_cnt();
+
+    reset_bench_metrics();
+    let t = Instant::now();
+
+    if rows >= 3 && cols >= 3 {
+        println!("rows {}", rows);
+        let (row_begin, row_end) = partition_rows(rows, myid, nhosts);
+
+        let read_begin = row_begin.saturating_sub(1);
+        let read_end = (row_end + 1).min(rows);
+
+        // A CXL window is deliberately reused by later benchmark cases.  Host
+        // 1 initializes both buffers, but the other hosts can still have cache
+        // lines from the previous user of this window.  Seed their local view
+        // once before relying on the optimized per-iteration halo traffic.
+        // New will be overwritten so only the untuched borders need invalidation
+        if myid != 1 {
+            old.invalidate_rows(read_begin, read_end);
+            new.invalidate_row(read_begin);
+            new.invalidate_row(read_end);
+        }
+
+        for _ in 0..steps {
+            if read_begin != 0 {
+                old.invalidate_row(read_begin);
+            }
+            if read_end != rows {
+                old.invalidate_row(row_end);
+            }
+            update_block_dist(&old, &new, row_begin+1, row_end-1); //cached part first
+            update_block_dist(&old, &new, row_begin, row_begin+1);
+            update_block_dist(&old, &new, row_end-1, row_end);
+            if read_begin != 0 {
+                new.flush_row(row_begin);
+            }
+            if read_end != rows {
+                new.flush_row(row_end - 1);
+            }
+
+            barrier_wait_all();
+            std::mem::swap(&mut old, &mut new);
+        }
+        if myid != 1 {
+            old.flush_rows(row_begin, row_end);
+            barrier_wait_all();
+        }
+        else
+        {
+            barrier_wait_all();
+            old.invalidate_rows(row_end, rows); // invalidate others; no need to invalidate parts we already have in
+                                                // cache
+        }
     }
 
     let kernel = t.elapsed();
