@@ -3,14 +3,14 @@ use clap::Parser;
 use mpi::{self, traits::{Communicator, CommunicatorCollectives}};
 use shm_cxl::{
     com::barrier::{CXLBarrier, CXLBarrierOptions},
-    core::host::{LEADER_ID, get_machine_id},
+    core::host::{LEADER_ID, get_machine_id, get_machine_cnt},
     utils::{init_n_host_ids, open_test_cxl_dev},
 };
 use std::thread;
 
 #[derive(Clone, Debug, Parser)]
 pub struct Cli {
-    #[arg(short, long, default_value_t = 2)]
+    #[arg(short, long, default_value_t = 0)]
     pub num_hosts: usize,
 
     #[arg(long)]
@@ -46,12 +46,14 @@ fn run_mpi(args: &Cli) -> (u16, Duration, Duration) {
 }
 
 fn run_cxl(args: &Cli) -> (u16, Duration, Duration) {
+    let mut num_hosts=args.num_hosts;
     let start = std::time::Instant::now();
     // -- Init
 
     let (dev, size) = open_test_cxl_dev();
-    let myid = init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
-    let b_otsp = CXLBarrierOptions::from_hosts(args.num_hosts);
+    let myid = init_n_host_ids(dev, num_hosts as u16, None); // wait for 2 seconds
+    num_hosts=get_machine_cnt() as usize;
+    let b_otsp = CXLBarrierOptions::from_hosts(num_hosts);
     let b = if myid == LEADER_ID as u16 {
         CXLBarrier::init(dev, b_otsp)
     } else {
