@@ -354,7 +354,8 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     }
 
     if myhostid == 0 {
-        thread::sleep(time::Duration::from_millis(1)); //wait till all are polling
+        // no longer needed because of sync above
+        //thread::sleep(time::Duration::from_millis(1)); //wait till all are polling
         cxl_write_sync!((start_syncdata, 0, 0xACE0FBA5Eu64));
     } else {
         sync_end = now_nsec() + time_to_stabilize_ns;

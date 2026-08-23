@@ -6,6 +6,7 @@ use shm_cxl::{
     core::host::{LEADER_ID, get_machine_id},
     utils::{init_n_host_ids, open_test_cxl_dev},
 };
+use std::thread;
 
 #[derive(Clone, Debug, Parser)]
 pub struct Cli {
@@ -54,10 +55,14 @@ fn run_cxl(args: &Cli) -> (u16, Duration, Duration) {
     let b = if myid == LEADER_ID as u16 {
         CXLBarrier::init(dev, b_otsp)
     } else {
+        thread::sleep(Duration::from_millis(10));
         CXLBarrier::from_cl(dev, b_otsp).unwrap()
     };
 
+
     let init_end = start.elapsed();
+    
+    b.wait_for_all(); //sync before we start the measurement
 
     let loop_start = std::time::Instant::now();
     // -- Loop
@@ -88,5 +93,5 @@ fn main() {
         _ => panic!("required --variant mpi|cxl"),
     };
 
-    println!("[{}] {:?} {:?} ", res.0, res.1, res.2);
+    println!("[{}] {:?} {:?} {:?} {:?}", res.0, res.1, res.2,args.target, res.2/args.target);
 }
