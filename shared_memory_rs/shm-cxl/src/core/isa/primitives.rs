@@ -53,6 +53,36 @@ pub fn load_and_store_fence() {
     }
 }
 
+/// Copy `len` u64 values into CXL memory with non-temporal stores.
+///
+/// Ordinary stores to write-back memory first fetch the target cacheline for
+/// ownership, so publishing a large buffer costs one read plus one write of the
+/// same bytes over the CXL link. `movnti` writes through the write-combining
+/// buffers instead, halving that traffic and leaving the caches free for the
+/// application's working set.
+///
+/// # Safety
+/// `dst` must be writable for `len` u64 values, must not alias `src`, and both
+/// pointers must be 8-byte aligned. Non-temporal stores are weakly ordered:
+/// the calling thread must execute [`store_fence`] before the written range is
+/// published to other hosts, and any line that may still be cached locally must
+/// be flushed with [`flush`] or [`range_flush`] afterwards.
+#[inline]
+pub unsafe fn stream_copy_u64(dst: *mut u64, src: *const u64, len: usize) {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        for i in 0..len {
+            // `_mm_stream_si64` is baseline SSE2 on x86_64, so no runtime
+            // feature detection is needed on any supported host.
+            std::arch::x86_64::_mm_stream_si64(dst.add(i) as *mut i64, *src.add(i) as i64);
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    unsafe {
+        std::ptr::copy_nonoverlapping(src, dst, len);
+    }
+}
+
 // range variants
 
 pub fn range_flush(ptr: *const Cacheline, len: usize) {

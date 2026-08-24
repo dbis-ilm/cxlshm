@@ -17,9 +17,9 @@ source "$SCRIPT_DIR/common.sh"
 
 action=${1:-check}
 n=${2:-${#HOSTS[@]}}
-IP_CXL_OFFSET=${IP_CXL_OFFSET:-0x800000000} # immediately after the 8-window pool
+IP_CXL_OFFSET=${IP_CXL_OFFSET:-0x1800000000} # 96 GiB, beyond the direct-CXL pool
 IP_CXL_MAPSIZE=${IP_CXL_MAPSIZE:-1G}
-IP_CXL_MTU=${IP_CXL_MTU:-65535}
+IP_CXL_MTU=${IP_CXL_MTU:-65000}
 IP_CXL_INTERACTIVE=${IP_CXL_INTERACTIVE:-0}
 marker=ip-cxl-paper-bench
 
@@ -96,7 +96,13 @@ remove_ephemeral_mpi_key() {
 }
 
 check_all() {
-    local h mid seen=" " launcher
+    local h mid seen=" " launcher expected_offset expected_size
+    expected_offset=$((IP_CXL_OFFSET))
+    case "$IP_CXL_MAPSIZE" in
+    *G | *g) expected_size=$(( ${IP_CXL_MAPSIZE%[Gg]} * 1024 * 1024 * 1024 )) ;;
+    *M | *m) expected_size=$(( ${IP_CXL_MAPSIZE%[Mm]} * 1024 * 1024 )) ;;
+    *) expected_size=$((IP_CXL_MAPSIZE)) ;;
+    esac
     for h in "${sel[@]}"; do
         mid=$(mid_for "$h" || true)
         [ -n "$mid" ] || { echo "$h: no TUN machine_id" >&2; return 1; }
@@ -104,7 +110,10 @@ check_all() {
         seen="$seen$mid "
         rsh "$h" "test -c /dev/dax0.0; pgrep -x tun >/dev/null; \
             test -S \$HOME/$REMOTE_DIR/tun.metrics.sock; \
-            ip -4 -brief addr show cxl | grep -q '10.0.0.$mid/24'"
+            ip -4 -brief addr show cxl | grep -q '10.0.0.$mid/24'; \
+            ip -o link show cxl | grep -q 'mtu $IP_CXL_MTU'; \
+            grep -q 'len=$expected_size,offset=$expected_offset' \
+              \$HOME/$REMOTE_DIR/ip-cxl-tun.log"
         echo "$h: machine_id=$mid ip=10.0.0.$mid"
     done
     launcher=$(launcher_for) || return 1

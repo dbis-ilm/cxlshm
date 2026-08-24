@@ -1,7 +1,7 @@
-use crate::core::Cacheline;
 use crate::com::barrier::{CXLBarrier, CXLBarrierOptions};
 use crate::com::ipc::{CXLIpc, CXLIpcOptions};
 use crate::com::pipe::{NamedPipeOptions, NamedPipes};
+use crate::core::Cacheline;
 use crate::cxl::CXLSharedState;
 use crate::cxl::cxl_typed_from_cl_sync;
 use crate::cxl::{cxl_new_sized_obj, cxl_typed_get_size_cl};

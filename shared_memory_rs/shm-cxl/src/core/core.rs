@@ -1,4 +1,3 @@
-
 pub const CACHELINE_SIZE: usize = 64;
 
 /// Should be created from a pointer created from mmap.
@@ -13,11 +12,14 @@ pub struct Cacheline {
 
 impl Cacheline {
     pub fn from_b0(b0: u64) -> Self {
-        Cacheline { d: [b0,0,0,0,0,0,0,0]
+        Cacheline {
+            d: [b0, 0, 0, 0, 0, 0, 0, 0],
         }
     }
     pub fn empty() -> Self {
-        Cacheline { d: [0,0,0,0,0,0,0,0] }
+        Cacheline {
+            d: [0, 0, 0, 0, 0, 0, 0, 0],
+        }
     }
 
     pub fn print_hex(c: *mut Cacheline) {

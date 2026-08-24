@@ -90,7 +90,7 @@ impl CXLBitMapAlloc {
     }
 
     pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
-        cxl_typed_from_cl_sync(base_cl, |meta|{
+        cxl_typed_from_cl_sync(base_cl, |meta| {
             let block_size = meta.d[BLOCK_SIZE_IDX] as usize;
             let memory_size = meta.d[MEM_SIZE_IDX] as usize;
 

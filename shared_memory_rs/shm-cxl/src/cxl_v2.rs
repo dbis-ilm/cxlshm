@@ -169,7 +169,7 @@ pub fn create_shared_memory_segment(
     let machine_id = if options.num_hosts == 1 {
         1
     } else {
-        init_n_host_ids(base_cl, options.num_hosts as u16, Some(5000))
+        init_n_host_ids(base_cl, options.num_hosts as u16, Some(30_000))
     };
     let context = RuntimeContext {
         mem_offset: 0, // TODO

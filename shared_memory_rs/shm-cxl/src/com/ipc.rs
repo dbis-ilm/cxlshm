@@ -438,6 +438,47 @@ impl CXLIpc {
         Ok(None)
     }
 
+    /// Block until a slice arrives from one specific peer, or `timeout`
+    /// elapses. A dedicated bridge worker can use this instead of repeatedly
+    /// scanning every peer ring, which keeps receive latency independent of
+    /// the number of hosts.
+    pub fn await_slice_from(
+        &mut self,
+        target_peer: PeerMachineID,
+        timeout: Option<Duration>,
+    ) -> Result<(PeerID, RBSlice)> {
+        if target_peer == host::MACHINE_ID_INVALID {
+            return Err(anyhow!("await_slice_from: invalid machine id"));
+        }
+        if target_peer as usize > self.n_hosts {
+            return Err(anyhow!(
+                "await_slice_from: peer={target_peer} out of range (n_hosts={})",
+                self.n_hosts
+            ));
+        }
+        if CXLIpc::is_this_machine(target_peer) {
+            return Err(anyhow!("await_slice_from: cannot receive from self"));
+        }
+
+        let reader = self.peer_to_reader(target_peer);
+        let start = Instant::now();
+        let mut spins = SpinCounter::new();
+        loop {
+            match reader.try_pop_slice() {
+                Ok(slice) => return Ok((PeerID::from_machine_id(target_peer), slice)),
+                Err(RingError::Empty) => {
+                    if let Some(limit) = timeout
+                        && start.elapsed() >= limit
+                    {
+                        return Err(anyhow!("await_slice_from: timeout"));
+                    }
+                    spins.wait();
+                }
+                Err(error) => return Err(anyhow!("await_slice_from: {error:?}")),
+            }
+        }
+    }
+
     pub fn await_any_slice(&mut self, timeout: Option<Duration>) -> Result<(PeerID, RBSlice)> {
         trace!("CXLIpc::try_pop_any_slice(timeout={timeout:?})");
         let start = Instant::now();

@@ -12,18 +12,16 @@ use crate::core::{
     range_invalidate, store_fence,
 };
 use crate::cxl::{CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync};
+use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::{debug, trace};
 use std::alloc::Layout;
 use std::sync::Arc;
-use crate::cxl_v2::CXLSizedObject;
-
 
 // ------------------------------------------------------
 // CXLRBParams
 // ------------------------------------------------------
-
 
 pub const DEFAULT_RING_CAPACITY: usize = 128;
 pub const DEFAULT_SLOT_SIZE: usize = 1;
@@ -51,18 +49,16 @@ impl CXLRBParams {
     }
 }
 
-impl CXLSizedObject  for CXLRBParams {
+impl CXLSizedObject for CXLRBParams {
     fn required_cachelines(&self) -> usize {
         // Meta + Head_idx + Tail_idx + (capacity * slot size)
         3 + (self.capacity * self.slot_size_cl)
     }
 }
 
-
 // ------------------------------------------------------
 // CXLRingBuffer
 // ------------------------------------------------------
-
 
 // TODO if i would be better at rust i could find out how i could use [u8] instead of this thing...
 pub struct RBSlice {
@@ -381,9 +377,9 @@ impl CXLSharedState for CXLRingBuffer {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::allocator::os::OSAlloc;
     use crate::core::Cacheline;
     use crate::core::set_global_offset;
-    use crate::allocator::os::OSAlloc;
     use crate::cxl_write_sync;
     use crate::utils::open_test_cxl_dev;
     use std::thread;
@@ -624,7 +620,7 @@ mod test {
             );
         });
         let con = thread::spawn(move || {
-            let mut rb = CXLRingBuffer::from_cl_sync(mem_ptr as *mut Cacheline,config).unwrap();
+            let mut rb = CXLRingBuffer::from_cl_sync(mem_ptr as *mut Cacheline, config).unwrap();
             let mut stalled = 0;
             let start = SystemTime::now();
             for _i in 0..target {

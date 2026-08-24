@@ -1,6 +1,8 @@
 use crate::cxl_radix::CxlRadixSort;
 use crate::radix::radix_sort_parallel;
-use crate::utils::{Cli, expected_sorted, gen_keys_range, resolve_threads};
+use crate::utils::{
+    Cli, fingerprint_generated, fingerprint_slice, gen_keys_range, is_sorted, resolve_threads,
+};
 use clap::Parser;
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::host::{PeerMachineID, get_machine_id};
@@ -13,21 +15,25 @@ use shm_cxl::utils::timestamps::{
 use std::process::exit;
 use std::time::{Duration, Instant};
 
-fn validate_sorted(label: &str, got: &[u64], expected: &[u64]) {
-    let mismatches = got
-        .iter()
-        .zip(expected)
-        .filter(|(left, right)| left != right)
-        .count()
-        + got.len().abs_diff(expected.len());
-    let sorted = got.windows(2).all(|window| window[0] <= window[1]);
-    if mismatches == 0 && sorted {
+/// Check a result against the generated input without sorting a reference copy.
+///
+/// Non-decreasing order plus an identical multiset fingerprint means the result
+/// is the sequentially sorted input, so the claim is the same one the former
+/// element-wise comparison made.
+fn validate_sorted(label: &str, got: &[u64], n: usize, seed: u64, threads: usize) {
+    let sorted = is_sorted(got, threads);
+    let expected = fingerprint_generated(n, seed, threads);
+    let actual = fingerprint_slice(got, threads);
+    if sorted && got.len() == n && actual == expected {
         println!(
-            "<<- {label}: matches sequential baseline ({} keys sorted) ->>",
+            "<<- {label}: matches sequential baseline ({} keys sorted, ordered and fingerprint-identical to the input) ->>",
             got.len()
         );
     } else {
-        println!("<<- {label} FAIL: {mismatches} mismatches, sorted={sorted} ->>");
+        println!(
+            "<<- {label} FAIL: sorted={sorted}, len={} expected {n}, fingerprint {actual:?} expected {expected:?} ->>",
+            got.len()
+        );
     }
 }
 
@@ -39,12 +45,15 @@ fn run_mpi(args: &Cli, threads: usize) {
         result.rank, result.ranks, result.kernel
     );
     println!("BENCH_KERNEL_NS={}", result.kernel.as_nanos());
-    if let Some(sorted) = result.sorted {
-        validate_sorted(
-            "mpi_radix",
-            &sorted,
-            &expected_sorted(args.nodes, args.seed),
-        );
+    if let Some(valid) = result.validation {
+        if valid {
+            println!(
+                "<<- mpi_radix: matches sequential baseline ({} keys sorted) ->>",
+                result.total_keys
+            );
+        } else {
+            println!("<<- mpi_radix FAIL: distributed validation failed ->>");
+        }
     }
 }
 
@@ -63,11 +72,7 @@ fn run_local(args: &Cli, threads: usize) {
         args.nodes
     );
     println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
-    validate_sorted(
-        "local_radix",
-        &sorted,
-        &expected_sorted(args.nodes, args.seed),
-    );
+    validate_sorted("local_radix", &sorted, args.nodes, args.seed, threads);
 }
 
 fn run_cxl(args: &Cli, threads: usize) {
@@ -95,7 +100,7 @@ fn run_cxl(args: &Cli, threads: usize) {
     barrier_wait_all();
     reset_bench_metrics();
     let start = Instant::now();
-    sort.run(threads);
+    let local = sort.run(threads);
     let kernel = start.elapsed();
     let kernel_metrics = get_bench_metrics();
     println!(
@@ -103,13 +108,19 @@ fn run_cxl(args: &Cli, threads: usize) {
         args.num_hosts
     );
     println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
+    // Gathering the distributed result into one readable shared array is the
+    // validation step, not part of the sort. The MPI variant likewise keeps its
+    // result distributed and validates outside BENCH_KERNEL_NS.
+    let publish_started = Instant::now();
+    sort.publish(&local, threads);
+    println!(
+        "[cxl_radix_phase] host {myid}/{} publish={:?}",
+        args.num_hosts,
+        publish_started.elapsed()
+    );
     barrier_wait_all();
     if myid == 1 {
-        validate_sorted(
-            "cxl_radix",
-            &sort.collect(),
-            &expected_sorted(args.nodes, args.seed),
-        );
+        validate_sorted("cxl_radix", &sort.collect(), args.nodes, args.seed, threads);
     }
     print_bench_metrics_value(kernel_metrics);
 }

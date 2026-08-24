@@ -1,7 +1,7 @@
-pub mod opts;
 pub mod ipc;
-pub mod pipe;
 pub mod mpi;
+pub mod opts;
+pub mod pipe;
 
 pub use opts::ComOptions;
 

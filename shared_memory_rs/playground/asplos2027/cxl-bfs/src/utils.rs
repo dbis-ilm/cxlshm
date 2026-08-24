@@ -295,6 +295,29 @@ pub fn bfs_host_parallel(csr: &Csr, source: u64, threads: usize) -> Vec<u64> {
 
     let mut cur = vec![source];
     while !cur.is_empty() {
+        let edges: usize = cur
+            .iter()
+            .map(|&node| (csr.row_ptr[node as usize + 1] - csr.row_ptr[node as usize]) as usize)
+            .sum();
+        let active_threads = threads.max(1).min(edges / 32768 + 1).min(cur.len());
+        if active_threads == 1 {
+            let mut next = Vec::new();
+            for &node in &cur {
+                let node = node as usize;
+                let nd = dist[node].load(Ordering::Relaxed) + 1;
+                for &nb in &csr.col_idx[csr.row_ptr[node] as usize..csr.row_ptr[node + 1] as usize]
+                {
+                    if dist[nb as usize]
+                        .compare_exchange(UNVISITED, nd, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok()
+                    {
+                        next.push(nb);
+                    }
+                }
+            }
+            cur = next;
+            continue;
+        }
         let cursor = AtomicUsize::new(0);
         let next: Mutex<Vec<u64>> = Mutex::new(Vec::new());
         let cur_ref = &cur;
@@ -304,7 +327,7 @@ pub fn bfs_host_parallel(csr: &Csr, source: u64, threads: usize) -> Vec<u64> {
         let cursor_ref = &cursor;
 
         std::thread::scope(|s| {
-            for _ in 0..threads.max(1) {
+            for _ in 0..active_threads {
                 s.spawn(move || {
                     let dist_ptr = dist_ref.as_ptr() as *const u64;
                     let col_ptr = csr_ref.col_idx.as_ptr();

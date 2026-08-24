@@ -1,5 +1,5 @@
-use std::cell::OnceCell;
 use gethostname::gethostname;
+use std::cell::OnceCell;
 use std::sync::OnceLock;
 
 thread_local! {
@@ -12,24 +12,23 @@ thread_local! {
 /// A cell that contains the hostname
 static CELL_HOSTNAME: OnceLock<String> = OnceLock::new();
 
-
 pub fn get_hostname() -> String {
     let hn = CELL_HOSTNAME.get_or_init(|| {
         let hn = gethostname();
         hn.to_str().unwrap().trim().to_owned()
     });
 
-    hn.to_string()//.as_ref()
+    hn.to_string() //.as_ref()
 }
 
 // overwrite hostname
 pub fn set_hostname_override(hn: String) {
-    CELL_HOSTNAME.set(hn).expect("Hostname has to be not set already when doing override.");
+    CELL_HOSTNAME
+        .set(hn)
+        .expect("Hostname has to be not set already when doing override.");
 }
 
-
-pub fn get_machine_cnt() -> u16
-{
+pub fn get_machine_cnt() -> u16 {
     let mut r = 0;
     CELL_CNT.with(|cell| {
         r = *cell.get().expect("machine_cnt has to be set before usage");
@@ -41,14 +40,15 @@ pub fn set_machine_cnt(cnt: u16) {
     CELL_CNT.with(|cell| cell.set(cnt).unwrap());
 }
 
-
 /// Used to retrieve the cluster node id.
 ///
 /// Can be set via set_machine_id to any value.
 pub fn get_machine_id() -> u16 {
     let mut r = 0;
     CELL_ID.with(|cell| {
-        r = *cell.get().expect("my_machine_id has to be set before usage");
+        r = *cell
+            .get()
+            .expect("my_machine_id has to be set before usage");
     });
     r
 }
@@ -127,7 +127,6 @@ impl PeerID {
         !self.eq(other)
     }
 }
-
 
 #[cfg(test)]
 mod test {

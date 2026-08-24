@@ -1,9 +1,9 @@
-pub mod structs;
 pub mod core;
-pub mod isa;
 pub mod host;
+pub mod isa;
+pub mod structs;
 
 // Reexport
 pub use core::*;
-pub use structs::*;
 pub use isa::*;
+pub use structs::*;

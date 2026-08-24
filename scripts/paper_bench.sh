@@ -26,7 +26,8 @@
 #
 # Knobs (environment)
 #   MODE=auto|local|cluster   auto: cluster if the CXL hosts answer, else local
-#   PROFILE=small|full        small: laptop/CI sized inputs; full: paper sized
+#   PROFILE=small|extended|full
+#                             extended: small inputs plus two larger datasets
 #   ALGOS="bfs sssp ..."      subset of algorithms to run
 #   HOST_COUNTS="2 3"         multi-host configurations to sweep
 #   REPEATS=3                 repetitions per configuration
@@ -35,10 +36,14 @@
 #   MAX_POINTS=0              cap on k-means input rows (0 = whole file)
 #   NUM_DATASETS=2            datasets per algorithm (1 = first slot only)
 #   WITH_MPI=0                also run the MPI baselines (needs mpirun + rsmpi)
+#   MPI_CROSS_HOST=0          0: pack ordinary MPI ranks; 1: one rank per host
 #   WITH_IP_CXL=0             run cross-host MPI over the CXL-backed TUN device
 #   IP_CXL_ONLY=0             skip direct/local cases and run only the TUN phase
 #   STOP_ON_DAX_FAILURE=0     abort immediately if DAX disappears or SIGBUSes
 #   BFS_MPI_ONLY=0            for BFS, run only the MPI Pregel rank sweep
+#   NATIVE_CXL_BUILD=1        build the direct-CXL binaries natively on the
+#                             launcher instead of cross-building against musl,
+#                             so they use the same libc as the MPI variants
 #
 # Cluster mode reuses the host list, SSH setup and CXL window from common.sh.
 # ============================================================================
@@ -59,6 +64,8 @@ WITH_IP_CXL=${WITH_IP_CXL:-0}
 IP_CXL_ONLY=${IP_CXL_ONLY:-0}
 STOP_ON_DAX_FAILURE=${STOP_ON_DAX_FAILURE:-0}
 BFS_MPI_ONLY=${BFS_MPI_ONLY:-0}
+NATIVE_CXL_BUILD=${NATIVE_CXL_BUILD:-1}
+NATIVE_DEPLOYED=""
 MPI_RANKS=1 # set per MPI benchmark case
 NUM_DATASETS=${NUM_DATASETS:-2} # datasets per algorithm (1 = first slot only)
 SKIP_REASON="" # set by a bench_ function to force-skip the next run_case
@@ -89,6 +96,7 @@ LOG_DIR="$RESULTS_DIR/logs"
 # ---------------------------------------------------------------------------
 SUITESPARSE=https://sparse.tamu.edu/MM
 SATLIB=https://www.cs.ubc.ca/~hoos/SATLIB/Benchmarks/SAT
+DIMACS=https://archive.dimacs.rutgers.edu/pub/challenge/sat/benchmarks/cnf
 UCI=https://archive.ics.uci.edu/static/public
 
 dataset_spec() {
@@ -96,16 +104,21 @@ dataset_spec() {
     # -- graphs (GAP Benchmark Suite style: one high-diameter, one power-law) --
     road_usa)       echo "road_usa|$SUITESPARSE/DIMACS10/road_usa.tar.gz|tar.gz|road_usa.mtx|road_usa.mtx" ;;
     com-Orkut)      echo "com-Orkut|$SUITESPARSE/SNAP/com-Orkut.tar.gz|tar.gz|com-Orkut.mtx|com-Orkut.mtx" ;;
+    soc-LiveJournal1) echo "soc-LiveJournal1|$SUITESPARSE/SNAP/soc-LiveJournal1.tar.gz|tar.gz|soc-LiveJournal1.mtx|soc-LiveJournal1.mtx" ;;
+    sx-stackoverflow) echo "sx-stackoverflow|$SUITESPARSE/SNAP/sx-stackoverflow.tar.gz|tar.gz|sx-stackoverflow.mtx|sx-stackoverflow.mtx" ;;
     belgium_osm)    echo "belgium_osm|$SUITESPARSE/DIMACS10/belgium_osm.tar.gz|tar.gz|belgium_osm.mtx|belgium_osm.mtx" ;;
     as-Skitter)     echo "as-Skitter|$SUITESPARSE/SNAP/as-Skitter.tar.gz|tar.gz|as-Skitter.mtx|as-Skitter.mtx" ;;
     # -- SAT (SATLIB: one uniform-random, one structured) --
     satlib-uf250)   echo "satlib-uf250|$SATLIB/RND3SAT/uf250-1065.tar.gz|tar.gz|uf250-01.cnf|uf250-01.cnf" ;;
     satlib-flat200) echo "satlib-flat200|$SATLIB/GCP/flat200-479.tar.gz|tar.gz|flat200-1.cnf|flat200-1.cnf" ;;
     satlib-par16)   echo "satlib-par16|$SATLIB/DIMACS/PARITY/parity.tar.gz|tar.gz|par16-1.cnf|par16-1.cnf" ;;
+    dimacs-ii16b1)  echo "dimacs-ii16b1|$DIMACS/ii16b1.cnf.Z|compress|ii16b1.cnf|ii16b1.cnf" ;;
+    dimacs-ssa7552) echo "dimacs-ssa7552|$DIMACS/ssa7552-038.cnf.Z|compress|ssa7552-038.cnf|ssa7552-038.cnf" ;;
     # -- k-means (UCI) --
     uci-covtype)    echo "uci-covtype|$UCI/31/covertype.zip|zip|covtype.data.gz|covtype.data" ;;
     uci-census1990) echo "uci-census1990|$UCI/116/us+census+data+1990.zip|zip|USCensus1990.data.txt|census1990.data" ;;
     uci-higgs)      echo "uci-higgs|$UCI/280/higgs.zip|zip|HIGGS.csv.gz|HIGGS.csv" ;;
+    uci-susy)       echo "uci-susy|$UCI/279/susy.zip|zip|SUSY.csv.gz|SUSY.csv" ;;
     *) return 1 ;;
     esac
 }
@@ -119,17 +132,25 @@ datasets_for() {
 _datasets_for() {
     case "$1:$PROFILE" in
     bfs:small | sssp:small | pagerank:small | triangle:small) echo "belgium_osm as-Skitter" ;;
+    bfs:extended) echo "belgium_osm as-Skitter sx-stackoverflow soc-LiveJournal1" ;;
     bfs:full | sssp:full | pagerank:full | triangle:full)     echo "road_usa com-Orkut" ;;
     minisat:small) echo "satlib-uf250 satlib-flat200" ;;
+    minisat:extended) echo "satlib-uf250 satlib-flat200 dimacs-ii16b1 dimacs-ssa7552" ;;
     minisat:full)  echo "satlib-par16 satlib-flat200" ;;
     kmeans:small)  echo "uci-covtype uci-census1990" ;;
+    kmeans:extended) echo "uci-covtype uci-census1990 uci-susy uci-higgs" ;;
     kmeans:full)   echo "uci-covtype uci-higgs" ;;
     # generated instances, nothing to download
     sort:small)    echo "keys-2p22 keys-2p24" ;;
+    sort:extended) echo "keys-2p22 keys-2p24 keys-2p26 keys-2p28" ;;
     sort:full)     echo "keys-2p26 keys-2p28" ;;
     matmul:small)  echo "hpl-n1024 hpl-n2048" ;;
+    matmul:extended) echo "hpl-n1024 hpl-n2048 hpl-n2304 hpl-n2560" ;;
     matmul:full)   echo "hpl-n4096 hpl-n8192" ;;
-    stencil:small) echo "jacobi-2k-50 jacobi-4k-100" ;;
+    # Full 2x2 stencil sweep.  This supports controlled contrasts where only
+    # the grid size or only the iteration count changes between compared rows.
+    stencil:small) echo "jacobi-2k-50 jacobi-2k-100 jacobi-4k-50 jacobi-4k-100" ;;
+    stencil:extended) echo "jacobi-2k-50 jacobi-2k-100 jacobi-4k-50 jacobi-4k-100" ;;
     stencil:full)  echo "jacobi-8k-100 jacobi-16k-200" ;;
     *) echo "" ;;
     esac
@@ -144,9 +165,13 @@ generated_params() {
     keys-2p28) echo "268435456" ;;
     hpl-n1024) echo "1024" ;;
     hpl-n2048) echo "2048" ;;
+    hpl-n2304) echo "2304" ;;
+    hpl-n2560) echo "2560" ;;
     hpl-n4096) echo "4096" ;;
     hpl-n8192) echo "8192" ;;
     jacobi-2k-50)   echo "2048 2048 50" ;;
+    jacobi-2k-100)  echo "2048 2048 100" ;;
+    jacobi-4k-50)   echo "4096 4096 50" ;;
     jacobi-4k-100)  echo "4096 4096 100" ;;
     jacobi-8k-100)  echo "8192 8192 100" ;;
     jacobi-16k-200) echo "16384 16384 200" ;;
@@ -161,6 +186,7 @@ kmeans_args() {
     uci-covtype)    echo "--input $2 --input-cols 54 -k 7 --max-iters 50 $cap" ;;
     uci-census1990) echo "--input $2 --skip-rows 1 --skip-cols 1 -k 10 --max-iters 30 $cap" ;;
     uci-higgs)      echo "--input $2 --skip-cols 1 --input-cols 28 -k 10 --max-iters 20 $cap" ;;
+    uci-susy)       echo "--input $2 --skip-cols 1 --input-cols 18 -k 2 --max-iters 20 $cap" ;;
     esac
 }
 
@@ -240,10 +266,17 @@ CXL_BASE_OFFSET=${CXL_BASE_OFFSET:-0x600000000}
 # buffers at 2^24 keys). One GiB leaves more than 2.5x allocator headroom while
 # keeping the mapped region small. Eight windows are deliberately reused; CXL
 # initialization must reset persistent metadata correctly between runs.
+# Sizing: the direct-CXL sort needs one shared array of about `keys * 8` bytes
+# plus the runtime structures -- 32 MiB at 2^22, 128 MiB at 2^24, 512 MiB at
+# 2^26 and 2 GiB at 2^28. Each of the maps below leaves ample spare and no more.
+# Most cases retain the small 1 GiB map. The two larger radix datasets select
+# 2/8 GiB per case below; slots are spaced by the maximum so live mappings can
+# never overlap. Even the largest map covers only 1/32 of the 256 GiB device.
 CXL_MAPSIZE=${CXL_MAPSIZE:-1G}
-CXL_STEP=${CXL_STEP:-0x40000000}
+CXL_MAX_MAPSIZE_BYTES=${CXL_MAX_MAPSIZE_BYTES:-8589934592}
+CXL_STEP=${CXL_STEP:-0x200000000}
 CXL_SLOTS=${CXL_SLOTS:-8}
-IP_CXL_OFFSET=${IP_CXL_OFFSET:-0x800000000}
+IP_CXL_OFFSET=${IP_CXL_OFFSET:-0x1800000000}
 IP_CXL_MAPSIZE=${IP_CXL_MAPSIZE:-1G}
 
 mkdir -p "$DATA_DIR" "$RESULTS_DIR" "$LOG_DIR"
@@ -271,7 +304,10 @@ fetch_one() { # <dataset_key>, stages into $DATA_DIR (always local to this shell
 
     mkdir -p "$dir/raw"
     log "[data] $name: downloading $url"
-    if ! curl -fsSL --retry 3 --retry-delay 5 -o "$dir/raw/archive" "$url"; then
+    # Large UCI/SuiteSparse transfers occasionally close early. Curl retries
+    # the complete object because some UCI endpoints do not support ranges.
+    if ! curl -fL --retry 8 --retry-all-errors --retry-delay 5 \
+        -o "$dir/raw/archive" "$url"; then
         log "[data] $name: DOWNLOAD FAILED"
         return 1
     fi
@@ -299,6 +335,10 @@ PY
         fi
         ;;
     gz) mv "$dir/raw/archive" "$dir/raw/payload.gz" && gunzip -f "$dir/raw/payload.gz" ;;
+    compress)
+        mv "$dir/raw/archive" "$dir/raw/payload.Z" &&
+            gzip -dc "$dir/raw/payload.Z" >"$dir/raw/$canonical"
+        ;;
     plain) mv "$dir/raw/archive" "$dir/raw/$canonical" ;;
     esac
 
@@ -342,14 +382,20 @@ stage_fetch() {
     done
     if [ "$CLUSTER" = 1 ]; then
         log "== staging datasets on ${HOSTS[*]} =="
-        local h pids=()
+        # Fetch once, then copy the canonical payloads with resumable rsync.
+        # This avoids three fragile multi-GiB downloads from UCI. Completed
+        # destinations are skipped by size/mtime on subsequent staging runs.
+        local h pids=() ds
         for h in "${HOSTS[@]}"; do
             (
-                rsh "$h" "mkdir -p \$HOME/$REMOTE_DIR" &&
-                    rcp "$SELF_PATH" "$h" "$REMOTE_DIR/paper_bench.sh" &&
-                    rsh "$h" "cd \$HOME/$REMOTE_DIR && MODE=local PROFILE=$PROFILE ALGOS='$ALGOS' \
-                        DATA_DIR=\$HOME/$REMOTE_DIR/data RESULTS_DIR=\$HOME/$REMOTE_DIR/results \
-                        bash paper_bench.sh fetch" 2>&1 | sed "s/^/[$h] /"
+                rsh "$h" "mkdir -p \$HOME/$REMOTE_DIR/data" || exit
+                for ds in $(needed_datasets); do
+                    rsync -az --partial -e "ssh -o BatchMode=yes -o ConnectTimeout=20" \
+                        "$DATA_DIR/$ds/" \
+                        "$USER_NAME@$(fqdn "$h"):$REMOTE_DIR/data/$ds/" || exit
+                    rsh "$h" "rm -rf \$HOME/$REMOTE_DIR/data/$ds/raw"
+                    echo "[$h] [data] $ds: staged"
+                done
             ) &
             pids+=($!)
         done
@@ -363,6 +409,37 @@ stage_fetch() {
 # ---------------------------------------------------------------------------
 BUILT_OK=""
 BUILD_FAILED=""
+BUILD_SRC_SYNCED=0
+
+# The benchmark hosts run identical Ubuntu 24.04 / glibc 2.39 images, so one
+# native build on the launcher is valid on all of them.
+ensure_build_src_synced() {
+    [ "$BUILD_SRC_SYNCED" = 1 ] && return 0
+    rsync -az -e "ssh -o BatchMode=yes -o ConnectTimeout=20" \
+        --exclude target --exclude .git --exclude .context \
+        "$RS_ROOT/" "$USER_NAME@$(fqdn "${HOSTS[0]}"):$REMOTE_DIR/build-src/" \
+        >"$LOG_DIR/build.src-sync.log" 2>&1 || return 1
+    BUILD_SRC_SYNCED=1
+}
+
+# Build one crate natively on the launcher and deploy the result everywhere.
+#
+# The musl cross-build is convenient but its allocator makes the memory-bound
+# kernels roughly 3.8x slower than the same code built against glibc, which
+# would show up as a CXL-versus-MPI difference even though both run the same
+# compute. Every distributed variant is therefore built with the same toolchain.
+build_native_and_deploy() {
+    local crate="$1" builder="${HOSTS[0]}" local_bin="$LOG_DIR/$crate.native" h
+    ensure_build_src_synced || return 1
+    rsh "$builder" "cd \$HOME/$REMOTE_DIR/build-src && cargo build -p $crate --release" \
+        >"$LOG_DIR/build.$crate.native.log" 2>&1 || return 1
+    scp "${SSH_OPTS[@]}" \
+        "$USER_NAME@$(fqdn "$builder"):$REMOTE_DIR/build-src/target/release/$crate" \
+        "$local_bin" >>"$LOG_DIR/build.$crate.native.log" 2>&1 || return 1
+    for h in "${HOSTS[@]}"; do
+        rcp "$local_bin" "$h" "$REMOTE_DIR/$crate" || return 1
+    done
+}
 
 stage_build() {
     hr; log "== build (cluster=$CLUSTER) =="
@@ -377,6 +454,15 @@ stage_build() {
         if [ "$CLUSTER" = 1 ] && [ "$algo" = minisat ]; then
             log "[build] $crate deferred to native MPI build"
             continue
+        fi
+        if [ "$CLUSTER" = 1 ] && [ "$NATIVE_CXL_BUILD" = 1 ]; then
+            log "[build] $crate natively on ${HOSTS[0]}"
+            if build_native_and_deploy "$crate"; then
+                BUILT_OK="$BUILT_OK $algo"
+                NATIVE_DEPLOYED="$NATIVE_DEPLOYED $algo"
+                continue
+            fi
+            log "[build] $crate native build FAILED (see $LOG_DIR/build.$crate.native.log); falling back to the musl cross-build"
         fi
         if [ "$CLUSTER" = 1 ]; then
             cargo_cmd=(cargo zigbuild -p "$crate" --release --target "$TARGET_TRIPLE")
@@ -396,6 +482,7 @@ stage_build() {
         log "== deploying binaries to ${HOSTS[*]} =="
         local h
         for algo in $BUILT_OK; do
+            case " $NATIVE_DEPLOYED " in *" $algo "*) continue ;; esac
             crate=$(crate_for "$algo")
             bin="$RS_ROOT/target/$TARGET_TRIPLE/release/$crate"
             [ -f "$bin" ] || continue
@@ -407,11 +494,30 @@ stage_build() {
         # IP-over-CXL uses a long-lived TUN bridge in a dedicated 1 GiB DAX
         # window. Build and deploy it separately from the algorithm list.
         if [ "$WITH_IP_CXL" = 1 ]; then
-            local tun_bin="$RS_ROOT/target/$TARGET_TRIPLE/release/tun"
-            log "[build] tun (IP over CXL)"
-            if (cd "$RS_ROOT" && RUSTFLAGS="-C target-feature=+crt-static" \
+            # The bridge moves every IP-over-CXL byte, so it is built with the
+            # same toolchain as the kernels it carries.
+            local tun_bin="$RS_ROOT/target/$TARGET_TRIPLE/release/tun" tun_built=0
+            if [ "$NATIVE_CXL_BUILD" = 1 ]; then
+                log "[build] tun (IP over CXL) natively on ${HOSTS[0]}"
+                if ensure_build_src_synced &&
+                    rsh "${HOSTS[0]}" "cd \$HOME/$REMOTE_DIR/build-src && cargo build -p tun --release" \
+                        >"$LOG_DIR/build.tun.native.log" 2>&1 &&
+                    scp "${SSH_OPTS[@]}" \
+                        "$USER_NAME@$(fqdn "${HOSTS[0]}"):$REMOTE_DIR/build-src/target/release/tun" \
+                        "$LOG_DIR/tun.native" >>"$LOG_DIR/build.tun.native.log" 2>&1; then
+                    tun_bin="$LOG_DIR/tun.native"
+                    tun_built=1
+                else
+                    log "[build] tun native build FAILED (see $LOG_DIR/build.tun.native.log); falling back to the musl cross-build"
+                fi
+            fi
+            if [ "$tun_built" != 1 ]; then
+                log "[build] tun (IP over CXL)"
+                (cd "$RS_ROOT" && RUSTFLAGS="-C target-feature=+crt-static" \
                     cargo zigbuild -p tun --release --target "$TARGET_TRIPLE" \
-                    >"$LOG_DIR/build.tun.log" 2>&1); then
+                    >"$LOG_DIR/build.tun.log" 2>&1) && tun_built=1
+            fi
+            if [ "$tun_built" = 1 ]; then
                 for h in "${HOSTS[@]}"; do
                     rcp "$tun_bin" "$h" "$REMOTE_DIR/tun" ||
                         log "[deploy] tun -> $h FAILED"
@@ -628,6 +734,30 @@ next_offset() {
     OFFSET_IDX=$((OFFSET_IDX + 1))
 }
 
+size_to_bytes() {
+    case "$1" in
+    *G | *g) echo $(( ${1%[Gg]} * 1024 * 1024 * 1024 )) ;;
+    *M | *m) echo $(( ${1%[Mm]} * 1024 * 1024 )) ;;
+    *K | *k) echo $(( ${1%[Kk]} * 1024 )) ;;
+    *) echo $(( $1 )) ;;
+    esac
+}
+
+# Return a conservative mapping for each benchmark case. Radix sort uses one
+# segmented exchange array, but the larger inputs retain 2/8 GiB mappings to
+# leave allocator-word and metadata headroom. Other extended cases stay below
+# the normal 1 GiB map.
+cxl_mapsize_for_case() {
+    local algo="$1" dataset="$2" required=$((1024 * 1024 * 1024)) configured
+    case "$algo:$dataset" in
+    sort:keys-2p26) required=$((2 * 1024 * 1024 * 1024)) ;;
+    sort:keys-2p28) required=$((8 * 1024 * 1024 * 1024)) ;;
+    esac
+    configured=$(size_to_bytes "$CXL_MAPSIZE")
+    [ "$configured" -gt "$required" ] && required=$configured
+    echo "$required"
+}
+
 # launch_local <log> <cmd...> -> echoes "<wall_ns> <rc>"
 launch_local() {
     local logf="$1"; shift
@@ -640,16 +770,17 @@ launch_local() {
     echo "$((t1 - t0)) $rc"
 }
 
-# launch_cluster <label> <nhosts> <offset> <cmdline> -> echoes "<wall_ns> <rc>"
+# launch_cluster <label> <nhosts> <offset> <mapsize> <cmdline>
+# -> echoes "<wall_ns> <rc>"
 # Every host runs the same command line against the same CXL window; the run's
 # wall time is the slowest host, which is what an end-to-end number has to be.
 launch_cluster() {
-    local label="$1" n="$2" offset="$3" cmdline="$4"
+    local label="$1" n="$2" offset="$3" mapsize="$4" cmdline="$5"
     local sel=("${HOSTS[@]:0:$n}") h pids=() rc=0 wall=0 hw
 
     for h in "${sel[@]}"; do
         (
-            rsh "$h" "cd $REMOTE_DIR && export CXL_MAPOFFSET=$offset CXL_MAPSIZE=$CXL_MAPSIZE; \
+            rsh "$h" "cd $REMOTE_DIR && export CXL_MAPOFFSET=$offset CXL_MAPSIZE=$mapsize; \
                 t0=\$(date +%s%N); timeout $RUN_TIMEOUT $cmdline; rc=\$?; t1=\$(date +%s%N); \
                 echo \"BENCH_RC=\$rc\"; echo \"BENCH_WALL_NS=\$((t1-t0))\"" \
                 >"$LOG_DIR/${label}.${h}.log" 2>&1
@@ -677,11 +808,21 @@ launch_cluster() {
 # exit; the bridge snapshot is printed by the rank as normal BENCH_CXL fields.
 launch_ip_cxl() {
     local label="$1" ranks="$2" cmdline="$3"
-    local launcher hostlist="localhost" i check_output logf t0 t1 rc
+    local launcher hostlist="localhost" i check_output logf t0 t1 rc collective_opts=""
     check_output=$(bash "$SCRIPT_DIR/ip_cxl.sh" check "$NHOSTS_AVAIL" 2>/dev/null)
     launcher=$(echo "$check_output" | awk -F= '/^IP_CXL_LAUNCHER=/{print $2; exit}')
     [ -n "$launcher" ] || { log "FATAL: IP-over-CXL TUN is not ready"; echo "0 255"; return; }
     for i in $(seq 2 "$ranks"); do hostlist="$hostlist,10.0.0.$i"; done
+    # Open MPI's default small-message collective selection regresses sharply
+    # at three ranks on the high-diameter BFS input. The ring Allgather and
+    # basic-linear Alltoallv keep the 3+-host TUN path stable and were neutral
+    # or faster on the larger BFS datasets. Leave two-rank and non-BFS cases
+    # unchanged so this is a scoped, measured transport choice.
+    if [ "$ranks" -ge 3 ] && echo "$label" | grep -q '^bfs\.'; then
+        collective_opts="--mca coll_tuned_use_dynamic_rules 1 \
+          --mca coll_tuned_allgather_algorithm 4 \
+          --mca coll_tuned_alltoallv_algorithm 1"
+    fi
     logf="$LOG_DIR/${label}.${launcher}.log"
     t0=$(now_ns)
     rsh "$launcher" "cd \$HOME/$REMOTE_DIR && \
@@ -692,11 +833,45 @@ launch_ip_cxl() {
           --bind-to none --mca plm_rsh_agent \$HOME/$REMOTE_DIR/ip_cxl_ssh.sh \
           --mca oob_tcp_if_include cxl --mca pml ob1 \
           --mca btl self,tcp --mca btl_tcp_if_include cxl \
+          $collective_opts \
           -x BENCH_IP_CXL -x IP_CXL_METRICS_SOCKET \
           --wdir \$HOME/$REMOTE_DIR $cmdline" >"$logf" 2>&1
     rc=$?
     t1=$(now_ns)
     echo "$((t1 - t0)) $rc"
+}
+
+MPI_SSH_MARKER="cxl-paper-bench-mpi"
+
+setup_mpi_ssh() {
+    local launcher="${HOSTS[0]}" pub h
+    rsh "$launcher" "mkdir -p \$HOME/$REMOTE_DIR/.mpi-bench && chmod 700 \$HOME/$REMOTE_DIR/.mpi-bench; \
+        rm -f \$HOME/$REMOTE_DIR/.mpi-bench/id_ed25519 \$HOME/$REMOTE_DIR/.mpi-bench/id_ed25519.pub; \
+        ssh-keygen -q -t ed25519 -N '' -C '$MPI_SSH_MARKER' \
+          -f \$HOME/$REMOTE_DIR/.mpi-bench/id_ed25519" || return 1
+    pub=$(rsh "$launcher" "cat \$HOME/$REMOTE_DIR/.mpi-bench/id_ed25519.pub") || return 1
+    for h in "${HOSTS[@]}"; do
+        rsh "$h" "touch \$HOME/.ssh/authorized_keys && chmod 600 \$HOME/.ssh/authorized_keys; \
+            grep -v ' $MPI_SSH_MARKER\$' \$HOME/.ssh/authorized_keys \
+              > \$HOME/$REMOTE_DIR/authorized_keys.mpi-clean || true; \
+            cp \$HOME/$REMOTE_DIR/authorized_keys.mpi-clean \$HOME/.ssh/authorized_keys; \
+            rm -f \$HOME/$REMOTE_DIR/authorized_keys.mpi-clean; \
+            printf '%s\\n' '$pub' >> \$HOME/.ssh/authorized_keys" || return 1
+    done
+    rcp "$SCRIPT_DIR/ip_cxl_ssh.sh" "$launcher" "$REMOTE_DIR/ip_cxl_ssh.sh" || return 1
+    rsh "$launcher" "chmod +x \$HOME/$REMOTE_DIR/ip_cxl_ssh.sh"
+}
+
+cleanup_mpi_ssh() {
+    local h
+    for h in "${HOSTS[@]}"; do
+        rsh "$h" "if [ -f \$HOME/.ssh/authorized_keys ]; then \
+            grep -v ' $MPI_SSH_MARKER\$' \$HOME/.ssh/authorized_keys \
+              > \$HOME/$REMOTE_DIR/authorized_keys.mpi-clean || true; \
+            cp \$HOME/$REMOTE_DIR/authorized_keys.mpi-clean \$HOME/.ssh/authorized_keys; \
+            rm -f \$HOME/$REMOTE_DIR/authorized_keys.mpi-clean; fi" || true
+    done
+    rsh "${HOSTS[0]}" "rm -rf \$HOME/$REMOTE_DIR/.mpi-bench" || true
 }
 
 dax_devices_healthy() {
@@ -713,11 +888,18 @@ dax_failure_in_logs() {
         "$LOG_DIR/${label}."*.log 2>/dev/null
 }
 
+cxl_allocation_failure_in_logs() {
+    local label="$1"
+    grep -Eiq 'AllocError|out of memory|memory allocation of .* failed|allocation[^:]*:.*(fail|error)|current version cant alloc' \
+        "$LOG_DIR/${label}."*.log 2>/dev/null
+}
+
 # run_case <algo> <variant> <class> <dataset> <ds_kind> <ds_detail> <hosts> <bin> <args...>
 run_case() {
     local algo="$1" variant="$2" class="$3" ds="$4" dskind="$5" dsdetail="$6" hosts="$7" bin="$8"
     shift 8
-    local args="$*"
+    local args="$*" case_mapsize
+    case_mapsize=$(cxl_mapsize_for_case "$algo" "$ds")
 
     # skips -------------------------------------------------------------
     # `dsdetail` is the dataset path for file-backed datasets, so a missing
@@ -762,20 +944,41 @@ run_case() {
             # when the ranks are packed onto a single machine.
             if [ "$CLUSTER" = 1 ]; then
                 logf="$LOG_DIR/${label}.${HOSTS[0]}.log"
-                local mpi_where=""
+                # Open MPI's default binding policy depends on the rank count:
+                # up to two ranks it binds each to a single core, above that to
+                # a socket. A threaded kernel then sees one core and runs its
+                # whole compute serially, which shows up as a transport
+                # difference it is not. Every launch therefore states its
+                # placement explicitly. Packed ranks share one machine and get
+                # one core each; one rank per node gets that node's cores.
+                local mpi_where="" mpi_agent="" mpi_collectives=""
+                local mpi_mapping="--map-by core --bind-to core"
                 if [ "$hosts" -ge 2 ]; then
                     # Open MPI shortens hostnames for its ssh launch, and the
                     # short names do not resolve here, so address peers by IP.
                     local hostlist="" h ip
                     for h in "${HOSTS[@]:0:$hosts}"; do
                         ip=$(getent hosts "$(fqdn "$h")" 2>/dev/null | awk '{print $1; exit}')
+                        if [ -z "$ip" ] && command -v dig >/dev/null 2>&1; then
+                            ip=$(dig +short "$(fqdn "$h")" 2>/dev/null | awk 'NF {print; exit}')
+                        fi
                         hostlist="$hostlist,${ip:-$(fqdn "$h")}"
                     done
                     mpi_where="-H ${hostlist#,}"
+                    mpi_agent="--mca plm_rsh_agent \$HOME/$REMOTE_DIR/ip_cxl_ssh.sh"
+                    mpi_mapping="--map-by ppr:1:node --bind-to none"
+                    if [ "$algo" = bfs ]; then
+                        if [ "$MPI_RANKS" -ge 3 ]; then
+                            mpi_collectives="--mca coll_tuned_use_dynamic_rules 1 \
+                              --mca coll_tuned_allgather_algorithm 4 \
+                              --mca coll_tuned_alltoallv_algorithm 1"
+                        fi
+                    fi
                 fi
                 NEXT_OFFSET=$(printf "0x%x" "$CXL_BASE_OFFSET")
-                res=$(launch_cluster "$label" 1 "$NEXT_OFFSET" \
-                    "mpirun -np $MPI_RANKS $mpi_where $bin $args")
+                res=$(launch_cluster "$label" 1 "$NEXT_OFFSET" "$case_mapsize" \
+                    "env IP_CXL_KEY=\$HOME/$REMOTE_DIR/.mpi-bench/id_ed25519 \
+                     mpirun -np $MPI_RANKS $mpi_where $mpi_mapping $mpi_collectives $mpi_agent $bin $args")
             else
                 logf="$LOG_DIR/${label}.local.log"
                 # shellcheck disable=SC2086
@@ -792,7 +995,7 @@ run_case() {
             else
                 NEXT_OFFSET=$(printf "0x%x" "$CXL_BASE_OFFSET")
             fi
-            res=$(launch_cluster "$label" "$n" "$NEXT_OFFSET" "$bin $args")
+            res=$(launch_cluster "$label" "$n" "$NEXT_OFFSET" "$case_mapsize" "$bin $args")
         else
             logf="$LOG_DIR/${label}.local.log"
             # shellcheck disable=SC2086
@@ -829,6 +1032,11 @@ run_case() {
             if [ "$rc" != 0 ] && dax_failure_in_logs "$label"; then
                 log "FATAL: $label reported a DAX/SIGBUS failure; stopping immediately for operator repair"
                 exit 86
+            fi
+            if [ "$rc" != 0 ] && cxl_allocation_failure_in_logs "$label"; then
+                log "FATAL: $label exhausted its configured CXL allocation; stopping before another case touches DAX"
+                log "Check cxl_mapsize_for_case and allocator-safe segmentation for this dataset."
+                exit 87
             fi
         fi
     done
@@ -976,9 +1184,9 @@ bench_minisat() {
         log "[skip] minisat: no mpirun on this machine"
         BUILD_FAILED="$BUILD_FAILED minisat"
     fi
-    # MPI_CROSS_HOST=0 packs all ranks onto one machine. The CXL testbed has no
-    # key-based SSH between the hosts, so Open MPI cannot start remote daemons
-    # there; the rank sweep still exercises the cube-and-conquer split.
+    # MPI_CROSS_HOST=0 packs all ranks onto one machine. With
+    # MPI_CROSS_HOST=1, stage_run installs and later removes a marked ephemeral
+    # key so Open MPI can start one rank on each selected benchmark host.
     for ds in $(datasets_for minisat); do
         path=$(dataset_path "$ds")
         local ranks machines
@@ -989,7 +1197,8 @@ bench_minisat() {
             else
                 machines=1
             fi
-            run_case minisat "mpi_np$ranks" mpi "$ds" file "$path" "$machines" "$bin" "$path"
+            run_case minisat "mpi_np$ranks" mpi "$ds" file "$path" "$machines" "$bin" \
+                --core "$path"
         done
     done
 }
@@ -1033,7 +1242,8 @@ bench_ip_cxl() {
                 for n in $HOST_COUNTS; do
                     [ "$n" -lt 2 ] && continue
                     MPI_RANKS=$n
-                    run_case minisat "ip_cxl_np$n" ip_cxl "$ds" file "$path" "$n" "$bin" "$path"
+                    run_case minisat "ip_cxl_np$n" ip_cxl "$ds" file "$path" "$n" "$bin" \
+                        --core "$path"
                 done
             done
             ;;
@@ -1053,13 +1263,23 @@ stage_run() {
     # The CXL window must fit the device: mapping past the end only shows up as
     # a SIGBUS once the run touches the tail, which looks like an algorithm bug.
     if [ "$CLUSTER" = 1 ] && [ -n "$HOST_COUNTS" ]; then
-        local devsz top max_hosts=0 n h
+        local devsz top max_hosts=0 n h max_map step_bytes ip_size
         for n in $HOST_COUNTS; do
             [ "$n" -gt "$max_hosts" ] && max_hosts=$n
         done
-        top=$((CXL_BASE_OFFSET + CXL_SLOTS * CXL_STEP))
+        max_map=$CXL_MAX_MAPSIZE_BYTES
+        n=$(size_to_bytes "$CXL_MAPSIZE")
+        [ "$n" -gt "$max_map" ] && max_map=$n
+        step_bytes=$((CXL_STEP))
+        if [ "$step_bytes" -lt "$max_map" ]; then
+            log "FATAL: CXL_STEP ($step_bytes bytes) is smaller than the largest per-case mapping ($max_map bytes)."
+            log "Increase CXL_STEP so benchmark windows cannot overlap."
+            exit 1
+        fi
+        top=$((CXL_BASE_OFFSET + (CXL_SLOTS - 1) * step_bytes + max_map))
         if [ "$WITH_IP_CXL" = 1 ]; then
-            local ip_top=$((IP_CXL_OFFSET + 1024 * 1024 * 1024))
+            ip_size=$(size_to_bytes "$IP_CXL_MAPSIZE")
+            local ip_top=$((IP_CXL_OFFSET + ip_size))
             [ "$ip_top" -gt "$top" ] && top=$ip_top
         fi
         for h in "${HOSTS[@]:0:$max_hosts}"; do
@@ -1072,7 +1292,7 @@ stage_run() {
             fi
             if [ "$top" -gt "$devsz" ]; then
                 log "FATAL: CXL window runs past the device on $h."
-                log "  base $(printf 0x%x "$CXL_BASE_OFFSET") + $CXL_SLOTS slots x $(printf 0x%x "$CXL_STEP")"
+                log "  base $(printf 0x%x "$CXL_BASE_OFFSET") + $CXL_SLOTS slots spaced by $(printf 0x%x "$CXL_STEP"), max map $max_map bytes"
                 log "  = $((top / 1024 / 1024 / 1024)) GiB, device is $((devsz / 1024 / 1024 / 1024)) GiB."
                 log "  Lower CXL_BASE_OFFSET or CXL_SLOTS."
                 exit 1
@@ -1083,6 +1303,18 @@ stage_run() {
     csv_init
 
     local algo
+    local mpi_ssh_ready=0
+    if [ "$PLAN_ONLY" != 1 ] && [ "$CLUSTER" = 1 ] && [ "$WITH_MPI" = 1 ] && \
+            [ "${MPI_CROSS_HOST:-0}" = 1 ] && [ "$IP_CXL_ONLY" != 1 ]; then
+        log "== configuring ephemeral cross-host MPI credentials =="
+        if ! setup_mpi_ssh; then
+            cleanup_mpi_ssh
+            log "FATAL: could not configure cross-host MPI SSH"
+            exit 1
+        fi
+        mpi_ssh_ready=1
+        trap 'cleanup_mpi_ssh' EXIT INT TERM
+    fi
     if [ "$IP_CXL_ONLY" != 1 ]; then
         for algo in $ALGOS; do
             hr; log "== $algo =="
@@ -1099,6 +1331,10 @@ stage_run() {
             *) log "unknown algorithm: $algo" ;;
             esac
         done
+    fi
+    if [ "$mpi_ssh_ready" = 1 ]; then
+        cleanup_mpi_ssh
+        trap - EXIT INT TERM
     fi
 
     if [ "$WITH_IP_CXL" = 1 ]; then

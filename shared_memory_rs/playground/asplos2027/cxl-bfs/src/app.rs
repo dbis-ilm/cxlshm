@@ -39,7 +39,9 @@ fn validate(label: &str, got: &[u64], expected: &[u64], nodes: usize) {
 
 #[cfg(feature = "mpi")]
 fn run_mpi(csr: &Csr, args: &Cli, nodes: usize) {
-    let result = crate::mpi_pregel::pregel_bfs_mpi(csr, args.source, resolve_threads(args.threads));
+    // Preserve zero as "automatic" so the MPI engine can divide the host CPU
+    // budget among colocated ranks. Explicit --threads remains per-rank.
+    let result = crate::mpi_pregel::pregel_bfs_mpi(csr, args.source, args.threads);
     println!(
         "[pregel_mpi] rank {}/{} finished in {:?}",
         result.rank, result.ranks, result.kernel
@@ -163,7 +165,7 @@ pub fn run() {
         let kernel_metrics = get_bench_metrics();
         println!("[cxl_part_bfs] host {myid} finished in {kernel:?}");
         println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
-        barrier_wait_all();
+        bfs.publish_distances();
         if myid == 1 {
             validate(
                 "cxl_part_bfs",

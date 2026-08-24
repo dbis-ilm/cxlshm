@@ -1,11 +1,11 @@
+use crate::allocator::opts::{CXLAllocVariant::BitMap, CXLAllocVariant::None};
+use crate::allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc};
 use crate::core::Cacheline;
-use crate::allocator::{CXL_ALLOC_MIN_SIZE,CXLBitMapAlloc};
-use crate::allocator::opts::{CXLAllocVariant::BitMap,CXLAllocVariant::None};
 use crate::cxl::CXLSharedState;
 use crate::cxl::cxl_new_sized_obj;
 use crate::cxl::cxl_typed_get_size_cl;
-use crate::cxl_v2::{CXLSizedObject, RuntimeContext};
 use crate::cxl_v2::SharedMemSegmentOptions;
+use crate::cxl_v2::{CXLSizedObject, RuntimeContext};
 
 // ------------------------------------------------------
 // MemOptions

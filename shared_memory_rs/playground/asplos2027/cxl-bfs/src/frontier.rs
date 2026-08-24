@@ -1,4 +1,5 @@
-use crate::primitives::{HostSharedLock, ShmU64Array};
+use crate::primitives::{HostSharedLock, ShmSegmentedU64Array, ShmU64Array};
+use shm_cxl::utils::timestamps::SpinCounter;
 use std::sync::Arc;
 
 const LEVEL: usize = 0;
@@ -13,13 +14,13 @@ pub struct FrontierSegment {
     pub len: usize,
 }
 
-/// Double-buffered shared frontier. Each host publishes one aligned segment,
-/// while a synchronized cursor dynamically distributes the combined frontier.
-/// The graph and frontier are shared; segment metadata only prevents hosts from
-/// writing the same non-coherent cacheline.
+/// Double-buffered shared frontier. Each host publishes one aligned segment;
+/// workers deterministically divide the combined frontier without touching a
+/// shared cursor. Segment metadata prevents hosts from writing the same
+/// non-coherent cacheline.
 pub struct SharedFrontier {
     ctrl: ShmU64Array,
-    buffers: [ShmU64Array; 2],
+    buffers: [ShmSegmentedU64Array; 2],
     claim_lock: Arc<HostSharedLock>,
     n: usize,
     nhosts: usize,
@@ -35,8 +36,8 @@ impl SharedFrontier {
 
     pub fn new(
         ctrl: ShmU64Array,
-        a: ShmU64Array,
-        b: ShmU64Array,
+        a: ShmSegmentedU64Array,
+        b: ShmSegmentedU64Array,
         claim_lock: Arc<HostSharedLock>,
         n: usize,
         nhosts: usize,
@@ -87,11 +88,11 @@ impl SharedFrontier {
         (level, segments, total)
     }
 
-    pub fn current(&self, level: u64) -> &ShmU64Array {
+    pub fn current(&self, level: u64) -> &ShmSegmentedU64Array {
         &self.buffers[level as usize & 1]
     }
 
-    pub fn next(&self, level: u64) -> &ShmU64Array {
+    pub fn next(&self, level: u64) -> &ShmSegmentedU64Array {
         &self.buffers[1 - (level as usize & 1)]
     }
 
@@ -139,5 +140,16 @@ impl SharedFrontier {
         self.ctrl.set(CURSOR, 0);
         self.ctrl.set(NEXT_ALLOC, 0);
         self.ctrl.set(LEVEL, level + 1);
+    }
+
+    /// Wait for host 1 to publish the next level after the publish barrier.
+    /// A second reusable barrier is unnecessary here: the first barrier has
+    /// already made every host's segment visible, and LEVEL is the epoch that
+    /// releases readers onto that immutable snapshot.
+    pub fn wait_for_level(&self, expected: u64) {
+        let mut spins = SpinCounter::new();
+        while self.ctrl.get(LEVEL) != expected {
+            spins.wait();
+        }
     }
 }

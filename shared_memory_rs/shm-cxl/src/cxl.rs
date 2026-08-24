@@ -465,14 +465,20 @@ pub fn cxl_init(expected_hosts: u16) -> PersistantDataStructs {
 
     let (dev, size) = crate::utils::open_test_cxl_dev();
 
-    crate::utils::init_n_host_ids(dev, expected_hosts as u16, Some(5000));
+    crate::utils::init_n_host_ids(dev, expected_hosts as u16, Some(30_000));
 
     let persist: PersistantDataStructs;
     let this_machine_id = get_machine_id();
     if this_machine_id == 1 {
         persist = PersistantDataStructs::init(dev, size);
     } else {
-        // Doenst work yet without this timeout
+        // Not the synchronisation: `from_cl_sync` blocks on the header's
+        // "init finished" marker, which `PersistantDataStructs::init` writes
+        // only after the barrier, IPC, pipes and allocator are all up, and
+        // which `init_n_host_ids` has already zeroed on every host before any
+        // host leaves discovery. So a marker seen here always belongs to this
+        // run. The short stagger only keeps the peers off the link while the
+        // leader does its initialising writes.
         std::thread::sleep(std::time::Duration::from_millis(50));
         persist = PersistantDataStructs::from_cl_sync(dev);
     }

@@ -148,17 +148,32 @@ fn expand_parallel(
 }
 
 /// Pregel-style level-synchronous BFS over rsmpi. Each superstep expands the
-/// rank's active vertices in parallel, exchanges owner-bucketed messages with
-/// Alltoallv, and uses Allreduce for global termination.
+/// rank's active vertices in parallel, gathers the message-count matrix for
+/// termination, and exchanges owner-bucketed messages with Alltoallv.
 pub fn pregel_bfs_mpi(csr: &Csr, source: u64, requested_threads: usize) -> MpiPregelResult {
     let universe = mpi::initialize().expect("MPI initialize failed");
     let world = universe.world();
     let rank = world.rank() as usize;
     let ranks = world.size() as usize;
+    let local_world = world.split_shared(rank as i32);
+    let local_ranks = local_world.size().max(1) as usize;
+    let available_threads = std::thread::available_parallelism()
+        .map(|parallelism| parallelism.get())
+        .unwrap_or(1);
+    let threads = if requested_threads == 0 {
+        available_threads.div_ceil(local_ranks).max(1)
+    } else {
+        requested_threads.max(1)
+    };
     let n = csr.row_ptr.len() - 1;
     let ownership = Ownership::new(csr, ranks);
     if rank == 0 {
-        println!("[pregel_mpi] ownership={}", ownership.name());
+        println!(
+            "[pregel_mpi] ownership={} threads_per_rank={} local_ranks={}",
+            ownership.name(),
+            threads,
+            local_ranks
+        );
     }
 
     let mut distances = vec![UNVISITED; n];
@@ -178,8 +193,7 @@ pub fn pregel_bfs_mpi(csr: &Csr, source: u64, requested_threads: usize) -> MpiPr
     let start = Instant::now();
     let mut level = 0u64;
     loop {
-        let mut outgoing =
-            expand_parallel(csr, &active, &ownership, ranks, requested_threads, &sent);
+        let mut outgoing = expand_parallel(csr, &active, &ownership, ranks, threads, &sent);
 
         let mut local = std::mem::take(&mut outgoing[rank]);
         local.retain(|&vertex| {
@@ -190,29 +204,40 @@ pub fn pregel_bfs_mpi(csr: &Csr, source: u64, requested_threads: usize) -> MpiPr
                 false
             }
         });
-        let local_activity = local.len() as u64
-            + outgoing
-                .iter()
-                .map(|messages| messages.len() as u64)
-                .sum::<u64>();
-        let mut global_activity = 0u64;
-        world.all_reduce_into(
-            &local_activity,
-            &mut global_activity,
-            SystemOperation::sum(),
-        );
-        if global_activity == 0 {
-            break;
-        }
-
         let send_counts: Vec<Count> = outgoing
             .iter()
             .map(|messages| Count::try_from(messages.len()).expect("MPI send count overflow"))
             .collect();
+        // One Allgather replaces the old Allreduce(activity) +
+        // Alltoall(send_counts) pair. Every rank sees the complete count
+        // matrix, so it can both detect termination and derive its receive
+        // counts. The diagonal carries local-only activity for termination;
+        // self messages have already been handled above and are not sent.
+        let mut activity_counts = send_counts.clone();
+        activity_counts[rank] =
+            Count::try_from(local.len()).expect("MPI local activity count overflow");
+        let mut count_matrix = vec![0 as Count; ranks * ranks];
+        world.all_gather_into(&activity_counts[..], &mut count_matrix[..]);
+        if count_matrix.iter().all(|&count| count == 0) {
+            break;
+        }
+        let has_remote_messages = (0..ranks).any(|source| {
+            (0..ranks).any(|destination| {
+                source != destination && count_matrix[source * ranks + destination] != 0
+            })
+        });
+        if !has_remote_messages {
+            active = local;
+            level += 1;
+            continue;
+        }
+
         let send_displacements = displacements(&send_counts);
         let send_buffer: Vec<u64> = outgoing.into_iter().flatten().collect();
-        let mut receive_counts = vec![0 as Count; ranks];
-        world.all_to_all_into(&send_counts[..], &mut receive_counts[..]);
+        let mut receive_counts: Vec<Count> = (0..ranks)
+            .map(|source| count_matrix[source * ranks + rank])
+            .collect();
+        receive_counts[rank] = 0;
         let receive_displacements = displacements(&receive_counts);
         let receive_len: usize = receive_counts.iter().map(|&count| count as usize).sum();
         let mut receive_buffer = vec![0u64; receive_len];

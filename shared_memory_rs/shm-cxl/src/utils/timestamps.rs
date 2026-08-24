@@ -227,14 +227,13 @@ impl Drop for IpCxlMetricsGuard {
 }
 
 fn ip_cxl_control(command: &str) -> String {
-    try_ip_cxl_control(command).unwrap_or_else(|error| {
-        panic!("IP-over-CXL metrics {command} failed: {error}")
-    })
+    try_ip_cxl_control(command)
+        .unwrap_or_else(|error| panic!("IP-over-CXL metrics {command} failed: {error}"))
 }
 
 fn try_ip_cxl_control(command: &str) -> std::io::Result<String> {
-    let socket = std::env::var("IP_CXL_METRICS_SOCKET")
-        .unwrap_or_else(|_| "tun.metrics.sock".to_string());
+    let socket =
+        std::env::var("IP_CXL_METRICS_SOCKET").unwrap_or_else(|_| "tun.metrics.sock".to_string());
     let mut stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;

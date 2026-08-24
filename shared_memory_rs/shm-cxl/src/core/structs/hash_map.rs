@@ -1,5 +1,6 @@
 use crate::core::{
-    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync, invalidate, load_and_store_fence, range_invalidate, range_invalidate_sync,
+    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync, invalidate,
+    load_and_store_fence, range_invalidate, range_invalidate_sync,
 };
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
@@ -288,7 +289,7 @@ where
                 .invalidate(),
             };
             // If we checked the last
-            if i % 8  == 7 && encountered_empty_bucket {
+            if i % 8 == 7 && encountered_empty_bucket {
                 invalidate(Cacheline::ptr_from_offset(bucket_offset));
                 // Reset for next bucket cacheline
                 encountered_empty_bucket = false;
@@ -503,7 +504,10 @@ where
     }
 
     pub fn invalidate(&self) {
-        range_invalidate(self.get_data_start(), (self.elem_counter.div_ceil(4)) as usize);
+        range_invalidate(
+            self.get_data_start(),
+            (self.elem_counter.div_ceil(4)) as usize,
+        );
     }
 
     /// This function caches read values from CXL shared memory.

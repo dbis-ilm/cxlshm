@@ -1,8 +1,8 @@
 use crate::allocator::common::CXL_ALLOC_MIN_SIZE;
 use crate::core::host::{MAX_HOSTS, PeerID};
-use crate::mutex::CXLMutexImpl;
 use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::CXLSharedState;
+use crate::mutex::CXLMutexImpl;
 use crate::utils::align_down_mut;
 use crate::utils::align_up_mut;
 
@@ -86,7 +86,7 @@ impl<'a> CXLAlloc<'a> {
 
         // Lock
         let cl_tpl = next_cl;
-        let lock_cachelines = 32;//;CXLMutexImpl::calc_size(MAX_HOSTS);
+        let lock_cachelines = 32; //;CXLMutexImpl::calc_size(MAX_HOSTS);
         next_cl = unsafe { next_cl.add(lock_cachelines) };
 
         // Cast all required pointers for metadata management
@@ -324,8 +324,8 @@ unsafe impl<'a> Allocator for CXLAlloc<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::allocator::os::OSAlloc;
     use crate::allocator::memory_management::{ExternalMemProvider, Flags, MemoryManager};
+    use crate::allocator::os::OSAlloc;
     use crate::utils::{DEFAULT_DEVDAX_MEM_SIZE, DEFAULT_DEVDAX_PATH, open_cxl_daxdev};
     use allocator_api2::alloc::{Allocator, Layout};
     use llfree::{Alloc, TREE_FRAMES, frame::Frame};

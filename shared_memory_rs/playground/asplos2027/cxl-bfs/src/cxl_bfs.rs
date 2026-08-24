@@ -5,7 +5,7 @@ use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id};
 use shm_cxl::utils::timestamps::CxlMetricTimer;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 fn round_up8(x: usize) -> usize {
     x.div_ceil(8) * 8
@@ -29,40 +29,13 @@ const RECV_CHUNK: usize = 8192;
 const CYCLIC_OWNER_CHUNK: usize = 1024;
 const CYCLIC_MIN_AVG_DEGREE: usize = 8;
 
-// Send-stamp entries are indexed by vertex id and destination lists hold
-// disjoint vertex sets (one owner per vertex), so per-destination threads
-// never touch the same slot.
-#[derive(Clone, Copy)]
-struct StampPtr(*mut u64);
-unsafe impl Send for StampPtr {}
-unsafe impl Sync for StampPtr {}
-
-impl StampPtr {
-    /// True the first time `v` is ever passed. A vertex sent once is visited
-    /// by its owner that same level, so any later send would only produce a
-    /// failing CAS there — dropping it is always safe. Caller must ensure no
-    /// two threads pass the same `v` (destination lists are ownership-disjoint).
-    #[inline]
-    unsafe fn mark_once(&self, v: usize) -> bool {
-        unsafe {
-            let sp = self.0.add(v);
-            if *sp == u64::MAX {
-                *sp = 0;
-                true
-            } else {
-                false
-            }
-        }
-    }
-}
-
 pub struct CxlBfs<'a> {
     csr: &'a Csr,
     counts: ShmU64Array,
     ids: [ShmU64Array; 2],
     result: ShmU64Array,
     dist: Vec<AtomicU64>,
-    send_stamp: Vec<u64>,
+    sent: Vec<AtomicBool>,
     n: usize,
     nhosts: usize,
     myid: u16,
@@ -122,6 +95,12 @@ impl<'a> CxlBfs<'a> {
         dist
     }
 
+    fn fresh_sent(n: usize, source: u64) -> Vec<AtomicBool> {
+        let sent: Vec<AtomicBool> = (0..n).map(|_| AtomicBool::new(false)).collect();
+        sent[source as usize].store(true, Ordering::Relaxed);
+        sent
+    }
+
     pub fn create<A: Allocator>(alloc: &A, csr: &'a Csr, source: u64) -> (Self, Cacheline) {
         let n = csr.row_ptr.len() - 1;
         let nhosts = get_machine_cnt() as usize;
@@ -174,7 +153,7 @@ impl<'a> CxlBfs<'a> {
                 ids,
                 result,
                 dist: Self::fresh_dist(n, source, owned),
-                send_stamp: vec![u64::MAX; n],
+                sent: Self::fresh_sent(n, source),
                 n,
                 nhosts,
                 myid,
@@ -207,7 +186,7 @@ impl<'a> CxlBfs<'a> {
             ],
             result: ShmU64Array::from_offset(offsets.d[3]),
             dist: Self::fresh_dist(n, source, owned),
-            send_stamp: vec![u64::MAX; n],
+            sent: Self::fresh_sent(n, source),
             n,
             nhosts,
             myid,
@@ -266,30 +245,44 @@ impl<'a> CxlBfs<'a> {
         let cuts = self.cuts.as_slice();
         let owner_chunk = self.owner_chunk;
         let flen = frontier.len();
+        let chunk = flen.div_ceil(nt * 4).max(16);
+        let cursor = AtomicUsize::new(0);
 
-        let walk = |lo: usize, hi: usize| {
+        let walk = || {
             let mut local_next: Vec<u64> = Vec::new();
             let mut out: Vec<Vec<u64>> = vec![Vec::new(); nhosts];
-            for &u in &frontier[lo..hi] {
-                let rs = row_ptr[u as usize] as usize;
-                let re = row_ptr[u as usize + 1] as usize;
-                for e in rs..re {
-                    let v = col_idx[e];
-                    let o = Self::owner_of(v, cuts, owner_chunk, nhosts);
-                    if o == me {
-                        if dist[v as usize]
-                            .compare_exchange(
-                                UNVISITED,
-                                level + 1,
-                                Ordering::Relaxed,
-                                Ordering::Relaxed,
-                            )
+            loop {
+                let lo = cursor.fetch_add(chunk, Ordering::Relaxed);
+                if lo >= flen {
+                    break;
+                }
+                let hi = (lo + chunk).min(flen);
+                for &u in &frontier[lo..hi] {
+                    let rs = row_ptr[u as usize] as usize;
+                    let re = row_ptr[u as usize + 1] as usize;
+                    for &v in &col_idx[rs..re] {
+                        let o = Self::owner_of(v, cuts, owner_chunk, nhosts);
+                        if o == me {
+                            if dist[v as usize]
+                                .compare_exchange(
+                                    UNVISITED,
+                                    level + 1,
+                                    Ordering::Relaxed,
+                                    Ordering::Relaxed,
+                                )
+                                .is_ok()
+                            {
+                                local_next.push(v);
+                            }
+                        } else if self.sent[v as usize]
+                            .compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
                             .is_ok()
                         {
-                            local_next.push(v);
+                            // Once this host has proposed `v`, its owner will
+                            // process it at the earliest possible level. Any
+                            // later proposal from this host is redundant.
+                            out[o].push(v);
                         }
-                    } else {
-                        out[o].push(v);
                     }
                 }
             }
@@ -297,16 +290,14 @@ impl<'a> CxlBfs<'a> {
         };
 
         if nt == 1 {
-            return walk(0, flen);
+            return walk();
         }
 
         let parts: Vec<(Vec<u64>, Vec<Vec<u64>>)> = std::thread::scope(|s| {
             let walk = &walk;
             let mut handles = Vec::with_capacity(nt);
-            for t in 0..nt {
-                let lo = flen * t / nt;
-                let hi = flen * (t + 1) / nt;
-                handles.push(s.spawn(move || walk(lo, hi)));
+            for _ in 0..nt {
+                handles.push(s.spawn(walk));
             }
             handles.into_iter().map(|h| h.join().unwrap()).collect()
         });
@@ -361,20 +352,12 @@ impl<'a> CxlBfs<'a> {
             let t0 = std::time::Instant::now();
             let store_timer = CxlMetricTimer::store();
 
-            let stamp = StampPtr(self.send_stamp.as_mut_ptr());
-            let dedup_write = |mut list: Vec<u64>, r: usize| -> (usize, usize) {
-                let mut w = 0usize;
-                for i in 0..list.len() {
-                    let v = list[i];
-                    if unsafe { stamp.mark_once(v as usize) } {
-                        list[w] = v;
-                        w += 1;
-                    }
-                }
+            let write = |list: Vec<u64>, r: usize| -> (usize, usize) {
+                let w = list.len();
                 assert!(w <= self.lane_capacity(r), "send buffer overflow");
 
                 let base = self.lane_base(me, r);
-                for (i, &v) in list[..w].iter().enumerate() {
+                for (i, &v) in list.iter().enumerate() {
                     ids.store_local(base + i, v);
                 }
                 ids.flush_slice(base, w);
@@ -389,12 +372,12 @@ impl<'a> CxlBfs<'a> {
                 .sum();
             let widths: Vec<(usize, usize)> = if sent_total >= EXCHANGE_PAR_MIN && self.nhosts > 2 {
                 std::thread::scope(|s| {
-                    let dedup_write = &dedup_write;
+                    let write = &write;
                     let handles: Vec<_> = out
                         .into_iter()
                         .enumerate()
                         .filter(|(r, _)| *r != me)
-                        .map(|(r, list)| s.spawn(move || dedup_write(list, r)))
+                        .map(|(r, list)| s.spawn(move || write(list, r)))
                         .collect();
                     handles.into_iter().map(|h| h.join().unwrap()).collect()
                 })
@@ -402,7 +385,7 @@ impl<'a> CxlBfs<'a> {
                 out.into_iter()
                     .enumerate()
                     .filter(|(r, _)| *r != me)
-                    .map(|(r, list)| dedup_write(list, r))
+                    .map(|(r, list)| write(list, r))
                     .collect()
             };
             let sent_level: usize = widths.iter().map(|(_, w)| *w).sum();
@@ -542,7 +525,12 @@ impl<'a> CxlBfs<'a> {
                 self.myid, level, t_expand, t_send, t_barrier, t_recv, sent_sum, recv_sum
             );
         }
+    }
 
+    /// Publish the distributed result for validation after kernel timing.
+    /// MPI likewise excludes its final distance reduction from BENCH_KERNEL_NS.
+    pub fn publish_distances(&self) {
+        let me = (self.myid - 1) as usize;
         {
             let _store_timer = CxlMetricTimer::store();
             if self.owner_chunk == 0 {

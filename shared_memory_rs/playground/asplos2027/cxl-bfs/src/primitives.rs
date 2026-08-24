@@ -171,6 +171,34 @@ unsafe impl Send for ShmSegmentedU64Array {}
 unsafe impl Sync for ShmSegmentedU64Array {}
 
 impl ShmSegmentedU64Array {
+    /// Allocate an uninitialized segmented logical array and publish its
+    /// segment table. Callers initialize/flush only the ranges they use.
+    pub fn create_uninit<A: Allocator>(alloc: &A, len: usize) -> (Self, u64) {
+        let segment_count = len.max(1).div_ceil(SEGMENT_U64S);
+        let table = ShmU64Array::from_cl(alloc_u64_region(alloc, 3 + segment_count));
+        let mut segments = Vec::with_capacity(segment_count);
+        for segment_index in 0..segment_count {
+            let begin = segment_index * SEGMENT_U64S;
+            let segment_len = (len.saturating_sub(begin)).min(SEGMENT_U64S).max(1);
+            let segment = ShmU64Array::from_cl(alloc_u64_region(alloc, segment_len));
+            table.store_local(3 + segment_index, segment.offset());
+            segments.push(segment);
+        }
+        table.store_local(0, len as u64);
+        table.store_local(1, SEGMENT_U64S as u64);
+        table.store_local(2, segment_count as u64);
+        table.flush_range(3 + segment_count);
+        let table_offset = table.offset();
+        (
+            Self {
+                segments,
+                len,
+                segment_len: SEGMENT_U64S,
+            },
+            table_offset,
+        )
+    }
+
     /// Allocate and populate a segmented logical array. The returned offset
     /// points to a CXL-resident table used by attaching peers.
     pub fn create<A: Allocator>(alloc: &A, values: &[u64]) -> (Self, u64) {
@@ -223,6 +251,41 @@ impl ShmSegmentedU64Array {
     pub fn load_local(&self, index: usize) -> u64 {
         debug_assert!(index < self.len);
         self.segments[index / self.segment_len].load_local(index % self.segment_len)
+    }
+
+    #[inline]
+    pub fn store_local(&self, index: usize, value: u64) {
+        debug_assert!(index < self.len);
+        self.segments[index / self.segment_len].store_local(index % self.segment_len, value);
+    }
+
+    fn for_each_slice(
+        &self,
+        start: usize,
+        len: usize,
+        mut apply: impl FnMut(&ShmU64Array, usize, usize),
+    ) {
+        let mut logical = start;
+        let end = start.saturating_add(len).min(self.len);
+        while logical < end {
+            let segment_index = logical / self.segment_len;
+            let offset = logical % self.segment_len;
+            let width = (end - logical).min(self.segment_len - offset);
+            apply(&self.segments[segment_index], offset, width);
+            logical += width;
+        }
+    }
+
+    pub fn flush_slice(&self, start: usize, len: usize) {
+        self.for_each_slice(start, len, |segment, offset, width| {
+            segment.flush_slice(offset, width)
+        });
+    }
+
+    pub fn invalidate_slice(&self, start: usize, len: usize) {
+        self.for_each_slice(start, len, |segment, offset, width| {
+            segment.invalidate_slice(offset, width)
+        });
     }
 
     pub fn invalidate_all(&self) {

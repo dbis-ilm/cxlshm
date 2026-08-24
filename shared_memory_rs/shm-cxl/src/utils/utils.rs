@@ -210,6 +210,11 @@ pub fn now_sec() -> u64 {
 
 ///Uses CXL shared memory to coordinate IDs with another host using the same function
 pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Option<u16>) -> u16 {
+    const DEFAULT_SINGLE_HOST_TIMEOUT_MS: u16 = 1_000;
+    const DEFAULT_MULTI_HOST_TIMEOUT_MS: u16 = 30_000;
+    const DISCOVERY_ACK: u64 = 0xACCE_5510_ACCE_5510;
+    const DISCOVERY_RELEASE: u64 = 0x0000_000A_CE0F_BA5E;
+    const DISCOVERY_RELEASE_ACK: u64 = 0xACCE_5511_ACCE_5511;
     //let machine_id_str = mid::get("mySecretKey").unwrap();
     //println!("My machine_id_str: {machine_id_str}");
     //let mut myid = Cacheline::empty();
@@ -244,8 +249,8 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     }
 
     let time_to_stabilize_ns = (timeout_ms.unwrap_or(match wait_num {
-        0 => 1000,
-        _ => 5,
+        0 => DEFAULT_SINGLE_HOST_TIMEOUT_MS,
+        _ => DEFAULT_MULTI_HOST_TIMEOUT_MS,
     }) as u128)
         * 1000
         * 1000;
@@ -334,7 +339,6 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     // acknowledgement, a fast host 0 can publish the release word while a
     // slower peer is still waiting for every slot to equal `hostcnt`; that peer
     // then spins forever because slot 0 can never match again.
-    const DISCOVERY_ACK: u64 = 0xACCE_5510_ACCE_5510;
     cxl_write_sync!((field[myhostid as usize], 0, DISCOVERY_ACK));
     sync_end = now_nsec() + time_to_stabilize_ns;
     loop {
@@ -355,15 +359,37 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
 
     if myhostid == 0 {
         thread::sleep(time::Duration::from_millis(1)); //wait till all are polling
-        cxl_write_sync!((start_syncdata, 0, 0xACE0FBA5Eu64));
+        cxl_write_sync!((start_syncdata, 0, DISCOVERY_RELEASE));
     } else {
         sync_end = now_nsec() + time_to_stabilize_ns;
-        while cxl_read_cacheline_sync(start_syncdata).d[0] != 0xACE0FBA5Eu64 {
+        while cxl_read_cacheline_sync(start_syncdata).d[0] != DISCOVERY_RELEASE {
             if now_nsec() > sync_end {
                 panic!("timed out waiting for CXL discovery release");
             }
             std::hint::spin_loop();
         }
+    }
+
+    // The discovery words share the beginning of the mapped region with the
+    // persistent CXL header.  Do not let host 0 reuse that storage until every
+    // peer has actually observed the release word; otherwise a fast host 0 can
+    // erase it during initialization and leave a slower peer spinning forever.
+    cxl_write_sync!((field[myhostid as usize], 0, DISCOVERY_RELEASE_ACK));
+    sync_end = now_nsec() + time_to_stabilize_ns;
+    loop {
+        let mut cnt = 0;
+        for i in 0..hostcnt as usize {
+            if cxl_read_cacheline_sync(field[i]).d[0] == DISCOVERY_RELEASE_ACK {
+                cnt += 1;
+            }
+        }
+        if cnt == hostcnt {
+            break;
+        }
+        if now_nsec() > sync_end {
+            panic!("timed out waiting for CXL discovery release acknowledgements");
+        }
+        std::hint::spin_loop();
     }
 
     set_machine_cnt(hostcnt as u16);

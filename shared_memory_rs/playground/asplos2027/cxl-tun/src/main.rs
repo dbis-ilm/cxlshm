@@ -158,9 +158,10 @@ fn configure_tun(name: &str, machine_id: u16, mtu: i32) -> io::Result<()> {
 fn set_safe_mapping_defaults() {
     // sudo commonly strips caller-defined environment variables. Never let a
     // privileged no-argument launch fall back to mapping the complete DAX
-    // device: reserve the one GiB window immediately after the benchmark pool.
+    // device. This compiled fallback must match scripts/ip_cxl.sh because the
+    // restricted sudo rule intentionally accepts no command-line arguments.
     if std::env::var_os("CXL_MAPOFFSET").is_none() {
-        unsafe { std::env::set_var("CXL_MAPOFFSET", "0x800000000") };
+        unsafe { std::env::set_var("CXL_MAPOFFSET", "0x1800000000") };
     }
     if std::env::var_os("CXL_MAPSIZE").is_none() {
         unsafe { std::env::set_var("CXL_MAPSIZE", "1G") };
@@ -235,7 +236,7 @@ fn main() {
     set_safe_mapping_defaults();
     let (dev, _size) = shm_cxl::utils::open_test_cxl_dev();
     set_global_offset(dev as u64);
-    shm_cxl::utils::init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
+    shm_cxl::utils::init_n_host_ids(dev, args.num_hosts as u16, Some(30_000));
     let machine_id = get_machine_id();
     let num_hosts = args.num_hosts as u16;
     configure_tun("cxl", machine_id, args.mtu).expect("failed to configure cxl TUN interface");
@@ -367,41 +368,45 @@ fn main() {
         });
         threads.push(tx);
 
-        // -- CXL to Host
-
-        let mut tun_writer = unsafe { File::from_raw_fd(libc::dup(tun.as_raw_fd())) };
-
+        // -- CXL to Host. Each source has its own SPSC ring, so receive from
+        // those rings in parallel instead of making one worker scan all peers.
+        // This avoids an O(hosts) polling path for every small MPI packet.
         let rx_bytes_obs: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
         let rx_packets_obs: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
 
-        let rx_bytes = rx_bytes_obs.clone();
-        let rx_packets = rx_packets_obs.clone();
-
-        let rx = std::thread::spawn(move || {
-            set_machine_id(machine_id);
-            let mut ipc = CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, ipc_opts).unwrap();
-
-            info!("[{instance_id}] CXL to Host ready.");
-
-            loop {
-                // Publish the polling spin counter at a bounded cadence. A
-                // never-ending await would retain all idle spins until the
-                // next packet and make a before/after benchmark snapshot
-                // inherit spins from an earlier run.
-                match ipc.await_any_slice(Some(Duration::from_millis(1))) {
-                    Ok(packet) => {
-                        let buf = packet.1.as_slice();
-
-                        tun_writer.write_all(buf).unwrap();
-
-                        rx_bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
-                        rx_packets.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(_timeout) => {}
-                }
+        for source_id in 1..=num_hosts {
+            if source_id == machine_id {
+                continue;
             }
-        });
-        threads.push(rx);
+            let mut tun_writer = unsafe { File::from_raw_fd(libc::dup(tun.as_raw_fd())) };
+            let rx_bytes = rx_bytes_obs.clone();
+            let rx_packets = rx_packets_obs.clone();
+            let rx = std::thread::spawn(move || {
+                set_machine_id(machine_id);
+                let mut ipc = CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, ipc_opts).unwrap();
+
+                info!("[{instance_id}] CXL to Host from peer {source_id} ready.");
+
+                loop {
+                    // Publish the polling spin counter at a bounded cadence. A
+                    // never-ending await would retain all idle spins until the
+                    // next packet and make a before/after benchmark snapshot
+                    // inherit spins from an earlier run.
+                    match ipc.await_slice_from(source_id, Some(Duration::from_millis(1))) {
+                        Ok(packet) => {
+                            let buf = packet.1.as_slice();
+
+                            tun_writer.write_all(buf).unwrap();
+
+                            rx_bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                            rx_packets.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(_timeout) => {}
+                    }
+                }
+            });
+            threads.push(rx);
+        }
 
         let obs = thread::spawn(move || {
             let mut last_tx_bytes = 0;
