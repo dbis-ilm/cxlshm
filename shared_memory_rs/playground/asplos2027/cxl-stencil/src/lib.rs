@@ -1,4 +1,6 @@
 pub mod dist_exchange;
+pub mod mpi_exchange;
+pub mod stencil_core;
 
 use std::alloc::Layout;
 use std::time::{Duration, Instant};
@@ -11,8 +13,7 @@ use shm_cxl::core::{
 };
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
 use shm_cxl::utils::timestamps::{
-    CxlMetricTimer, SpinCounter, get_bench_metrics, print_bench_metrics_value,
-    reset_bench_metrics,
+    CxlMetricTimer, SpinCounter, get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
 };
 
 const DIST_MAGIC: u64 = 0x5354_454e_4349_4c31;
@@ -291,7 +292,7 @@ impl DistGrid {
         }
         range_invalidate_sync(self.row_cl(row_begin), (row_end - row_begin) * self.row_cls);
     }
-    
+
     #[inline]
     fn invalidate_row(&self, row: usize) {
         if row >= self.rows || self.rows == 0 {
@@ -299,7 +300,7 @@ impl DistGrid {
         }
         range_invalidate_sync(self.row_cl(row), self.row_cls);
     }
-    
+
     #[inline]
     fn flush_row(&self, row: usize) {
         if row >= self.rows || self.rows == 0 {
@@ -589,9 +590,9 @@ pub fn run_dist_timed_opt_opt(
             if read_end != rows {
                 old.invalidate_row(row_end);
             }
-            update_block_dist(&old, &new, row_begin+1, row_end-1); //cached part first
-            update_block_dist(&old, &new, row_begin, row_begin+1);
-            update_block_dist(&old, &new, row_end-1, row_end);
+            update_block_dist(&old, &new, row_begin + 1, row_end - 1); //cached part first
+            update_block_dist(&old, &new, row_begin, row_begin + 1);
+            update_block_dist(&old, &new, row_end - 1, row_end);
             if read_begin != 0 {
                 new.flush_row(row_begin);
             }
@@ -605,12 +606,10 @@ pub fn run_dist_timed_opt_opt(
         if myid != 1 {
             old.flush_rows(row_begin, row_end);
             barrier_wait_all();
-        }
-        else
-        {
+        } else {
             barrier_wait_all();
             old.invalidate_rows(row_end, rows); // invalidate others; no need to invalidate parts we already have in
-                                                // cache
+            // cache
         }
     }
 

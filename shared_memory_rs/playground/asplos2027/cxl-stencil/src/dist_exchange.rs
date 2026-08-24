@@ -13,131 +13,7 @@ use shm_cxl::utils::timestamps::{
     SpinCounter, get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
 };
 
-use crate::idx;
-pub struct RowPartition {
-    pub row_begin: usize,  // global inclusive
-    pub row_end: usize,    // global exclusive
-    pub local_rows: usize, // row_end - row_begin
-    pub up_peer: Option<PeerMachineID>,
-    pub down_peer: Option<PeerMachineID>,
-}
-
-impl RowPartition {
-    pub fn new(rows: usize, myid: u16, nhosts: u16) -> Self {
-        assert!(nhosts > 0);
-        assert!(myid >= 1 && myid <= nhosts);
-
-        let interior_rows = rows.saturating_sub(2);
-        let part = (myid - 1) as usize;
-        let workers = nhosts as usize;
-
-        let row_begin = 1 + part * interior_rows / workers;
-        let row_end = 1 + (part + 1) * interior_rows / workers;
-        let local_rows = row_end.saturating_sub(row_begin);
-
-        let up_peer = if row_begin > 1 { Some(myid - 1) } else { None };
-
-        let down_peer = if row_end < rows.saturating_sub(1) {
-            Some(myid + 1)
-        } else {
-            None
-        };
-
-        RowPartition {
-            row_begin,
-            row_end,
-            local_rows,
-            up_peer,
-            down_peer,
-        }
-    }
-
-    pub fn owns_global_row(&self, global_row: usize) -> bool {
-        self.row_begin <= global_row && global_row < self.row_end
-    }
-
-    pub fn global_to_local(&self, global_row: usize) -> usize {
-        assert!(self.owns_global_row(global_row));
-        (global_row - self.row_begin) + 1
-    }
-}
-
-// The second piece is LocalGrid. Its only job is to provide a convenient local
-// array interface for "owned rows + top/bottom halo".
-// This can live in src/dist_exchange.rs right after RowPartition.
-
-// local row 0              = top halo
-// local row 1..local_rows  = owned rows
-// local row local_rows+1   = bottom halo
-struct LocalGrid {
-    buf: Vec<f64>,
-    local_rows: usize,
-    cols: usize,
-}
-
-impl LocalGrid {
-    pub fn new(local_rows: usize, cols: usize) -> Self {
-        LocalGrid {
-            buf: vec![0.0; (local_rows + 2) * cols],
-            local_rows,
-            cols,
-        }
-    }
-
-    pub fn idx(&self, local_rows: usize, col: usize) -> usize {
-        local_rows * self.cols + col
-    }
-
-    pub fn row(&self, local_row: usize) -> &[f64] {
-        let start = self.idx(local_row, 0);
-        let end = start + self.cols;
-        &self.buf[start..end]
-    }
-
-    pub fn row_mut(&mut self, local_row: usize) -> &mut [f64] {
-        let start = self.idx(local_row, 0);
-        let end = start + self.cols;
-        &mut self.buf[start..end]
-    }
-    // Get the top halo.
-    pub fn top_halo_mut(&mut self) -> &mut [f64] {
-        self.row_mut(0)
-    }
-
-    pub fn bottom_halo_mut(&mut self) -> &mut [f64] {
-        self.row_mut(self.local_rows + 1)
-    }
-
-    pub fn first_owned_row(&self) -> &[f64] {
-        self.row(1)
-    }
-
-    // Kept for symmetry with the read accessors; the current exchange only
-    // writes halo rows.
-    #[allow(dead_code)]
-    pub fn first_owned_row_mut(&mut self) -> &mut [f64] {
-        self.row_mut(1)
-    }
-
-    pub fn last_owned_row(&self) -> &[f64] {
-        self.row(self.local_rows)
-    }
-
-    // Kept for symmetry with the read accessors; the current exchange only
-    // writes halo rows.
-    #[allow(dead_code)]
-    pub fn last_owned_row_mut(&mut self) -> &mut [f64] {
-        self.row_mut(self.local_rows)
-    }
-
-    pub fn local_rows(&self) -> usize {
-        self.local_rows
-    }
-
-    pub fn cols(&self) -> usize {
-        self.cols
-    }
-}
+use crate::stencil_core::{LocalGrid, RowPartition, idx, init_local_grids, update_local_block};
 
 fn row_chunk_count(cols: usize) -> usize {
     cols.div_ceil(8)
@@ -210,56 +86,60 @@ fn exchange_halos(ipc: &mut CXLIpc, part: &RowPartition, old: &mut LocalGrid) {
     // send first owned row upward
     // receive bottom halo from below
     if let Some(peer) = part.up_peer {
+        let peer = peer as PeerMachineID + 1;
         send_row(ipc, peer, old.first_owned_row());
     }
 
     if let Some(peer) = part.down_peer {
+        let peer = peer as PeerMachineID + 1;
         recv_row(ipc, peer, old.bottom_halo_mut());
     }
     // Phase B:
     // send last owned row downward
     // receive top halo from above
     if let Some(peer) = part.down_peer {
+        let peer = peer as PeerMachineID + 1;
         send_row(ipc, peer, old.last_owned_row());
     }
 
     if let Some(peer) = part.up_peer {
+        let peer = peer as PeerMachineID + 1;
         recv_row(ipc, peer, old.top_halo_mut());
     }
 }
 
-fn init_local_grids(rows: usize, cols: usize, part: &RowPartition) -> (LocalGrid, LocalGrid) {
-    let mut old = LocalGrid::new(part.local_rows, cols);
-    let mut new = LocalGrid::new(part.local_rows, cols);
+// fn init_local_grids(rows: usize, cols: usize, part: &RowPartition) -> (LocalGrid, LocalGrid) {
+//     let mut old = LocalGrid::new(part.local_rows, cols);
+//     let mut new = LocalGrid::new(part.local_rows, cols);
 
-    let center_row = rows / 2;
-    let center_col = cols / 2;
+//     let center_row = rows / 2;
+//     let center_col = cols / 2;
 
-    if part.owns_global_row(center_row) {
-        let local_i = part.global_to_local(center_row);
-        old.row_mut(local_i)[center_col] = 100.0;
-        new.row_mut(local_i)[center_col] = 100.0;
-    }
+//     if part.owns_global_row(center_row) {
+//         let local_i = part.global_to_local(center_row);
+//         old.row_mut(local_i)[center_col] = 100.0;
+//         new.row_mut(local_i)[center_col] = 100.0;
+//     }
 
-    (old, new)
-}
+//     (old, new)
+// }
 
-fn update_local_block(old: &LocalGrid, new: &mut LocalGrid) {
-    for local_i in 1..=old.local_rows() {
-        let top = old.row(local_i - 1);
-        let mid = old.row(local_i);
-        let bottom = old.row(local_i + 1);
+// fn update_local_block(old: &LocalGrid, new: &mut LocalGrid) {
+//     for local_i in 1..=old.local_rows() {
+//         let top = old.row(local_i - 1);
+//         let mid = old.row(local_i);
+//         let bottom = old.row(local_i + 1);
 
-        let dst = new.row_mut(local_i);
+//         let dst = new.row_mut(local_i);
 
-        // Copy the whole row first, so boundary columns naturally stay unchanged.
-        dst.copy_from_slice(mid);
+//         // Copy the whole row first, so boundary columns naturally stay unchanged.
+//         dst.copy_from_slice(mid);
 
-        for j in 1..old.cols().saturating_sub(1) {
-            dst[j] = 0.2 * (mid[j] + top[j] + bottom[j] + mid[j - 1] + mid[j + 1]);
-        }
-    }
-}
+//         for j in 1..old.cols().saturating_sub(1) {
+//             dst[j] = 0.2 * (mid[j] + top[j] + bottom[j] + mid[j - 1] + mid[j + 1]);
+//         }
+//     }
+// }
 
 fn gather_result(
     ipc: &mut CXLIpc,
@@ -282,8 +162,9 @@ fn gather_result(
         }
 
         // Then receive owned rows from the other hosts.
-        for peer in 2..=nhosts {
-            let peer_part = RowPartition::new(rows, peer, nhosts);
+        for peer_idx in 1..nhosts as usize {
+            let peer = peer_idx as PeerMachineID + 1;
+            let peer_part = RowPartition::new(rows, peer_idx, nhosts as usize);
 
             for global_row in peer_part.row_begin..peer_part.row_end {
                 let start = idx(global_row, 0, cols);
@@ -329,7 +210,7 @@ pub fn run_dist_exchange_timed(
     let myid = get_machine_id();
     let nhosts = get_machine_cnt();
 
-    let part = RowPartition::new(rows, myid, nhosts);
+    let part = RowPartition::new(rows, (myid - 1) as usize, nhosts as usize);
 
     let (mut old, mut new) = init_local_grids(rows, cols, &part);
     // Start only after all hosts have completed local initialization.
