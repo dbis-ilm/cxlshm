@@ -45,7 +45,10 @@ fn main() {
             let start = time::SystemTime::now();
             match load_mtx(path, threads) {
                 Ok(csr) => {
-                    println!("Loaded {path} in {:?} ({threads} threads)", start.elapsed().unwrap());
+                    println!(
+                        "Loaded {path} in {:?} ({threads} threads)",
+                        start.elapsed().unwrap()
+                    );
                     csr
                 }
                 Err(e) => {
@@ -66,7 +69,10 @@ fn main() {
             .net_rank
             .or_else(|| infer_rank(&peers))
             .expect("could not determine rank (set --net-rank or match hostname to --net-peers)");
-        println!("-- net pagerank init (rank {rank}/{} peers) --", peers.len());
+        println!(
+            "-- net pagerank init (rank {rank}/{} peers) --",
+            peers.len()
+        );
         let mut comm = NetComm::connect(&peers, rank);
         let start = time::SystemTime::now();
         let got = net_pagerank(&mut comm, &csr, args.iters, args.damping);
@@ -91,7 +97,10 @@ fn main() {
     }
 
     if args.num_hosts == 1 {
-        println!("Host-local parallel PageRank ({threads} threads, {} iters)", args.iters);
+        println!(
+            "Host-local parallel PageRank ({threads} threads, {} iters)",
+            args.iters
+        );
         let start = time::SystemTime::now();
         let got = pagerank_host_parallel(&csr, args.iters, args.damping, threads);
         let kernel = start.elapsed().unwrap();
@@ -108,7 +117,10 @@ fn main() {
 
     let send_offsets = |persist: &mut PersistantDataStructs, offsets| {
         for h in 2..=args.num_hosts {
-            persist.ipc.try_send_to(h as PeerMachineID, &offsets).unwrap();
+            persist
+                .ipc
+                .try_send_to(h as PeerMachineID, &offsets)
+                .unwrap();
         }
     };
     // Host 1 copies the whole input into CXL memory before publishing the

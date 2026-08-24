@@ -1,21 +1,21 @@
-use std::time::Instant;
 use crate::cxl_shared::SharedKMeansState;
 use crate::{
     DistributedKMeansResult, KMeansConfig, SplitMix64, assign_accumulate, init_random_centers,
     partition_range, synthetic_blobs, update_centers_distributed, validate_input,
 };
-use shm_cxl::core::{Cacheline};
 use shm_cxl::com::ipc::CXLIpc;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
+use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::cxl::cxl_init;
-use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::utils::timestamps::{
     get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
 };
+use std::time::Instant;
 
 const ROOT_MACHINE_ID: PeerMachineID = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq )]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u64)]
 enum IpcMsgKind {
     Bootstrap = 1,
@@ -29,7 +29,7 @@ impl IpcMsgKind {
             1 => Some(IpcMsgKind::Bootstrap),
             2 => Some(IpcMsgKind::PartialReady),
             3 => Some(IpcMsgKind::IterDone),
-            _ => None, 
+            _ => None,
         }
     }
 }
@@ -73,9 +73,9 @@ impl IpcMsg {
     /// - `arg0 = iter`
     /// - `arg1 = sender machine id
     fn partial_ready(iter: usize, sender: PeerMachineID) -> Self {
-        IpcMsg { 
-            kind: IpcMsgKind::PartialReady, 
-            arg0: iter as u64, 
+        IpcMsg {
+            kind: IpcMsgKind::PartialReady,
+            arg0: iter as u64,
             arg1: sender as u64,
         }
     }
@@ -92,10 +92,10 @@ impl IpcMsg {
     // - `arg0 = iter`
     // - `arg1 = converged`, encoded as `1` for true and `0` for false
     fn iter_done(iter: usize, converged: bool) -> Self {
-        IpcMsg { 
-            kind: IpcMsgKind::IterDone, 
-            arg0: iter as u64, 
-            arg1:  u64::from(converged),
+        IpcMsg {
+            kind: IpcMsgKind::IterDone,
+            arg0: iter as u64,
+            arg1: u64::from(converged),
         }
     }
 
@@ -105,10 +105,10 @@ impl IpcMsg {
         }
     }
 
-    fn decode(cl:Cacheline) -> Option<Self> {
-        Some(IpcMsg { 
+    fn decode(cl: Cacheline) -> Option<Self> {
+        Some(IpcMsg {
             kind: IpcMsgKind::from_u64(cl.d[0])?,
-            arg0: cl.d[1], 
+            arg0: cl.d[1],
             arg1: cl.d[2],
         })
     }
@@ -134,7 +134,10 @@ fn wait_for_worker_partials(ipc: &mut CXLIpc, nhosts: usize, iter: usize) {
         let (_peer, raw) = ipc.await_any_msg(None).unwrap();
         let msg = IpcMsg::decode(raw).expect("worker message must be decodable");
         assert_eq!(msg.kind, IpcMsgKind::PartialReady);
-        assert_eq!(msg.arg0 as usize, iter, "received stale or future iteration");
+        assert_eq!(
+            msg.arg0 as usize, iter,
+            "received stale or future iteration"
+        );
 
         let sender = msg.arg1 as PeerMachineID;
         assert_ne!(sender, ROOT_MACHINE_ID, "root must not report PartialReady");
@@ -162,11 +165,13 @@ fn wait_for_iter_done(ipc: &mut CXLIpc, iter: usize) -> bool {
     assert_eq!(peer.machine_id, ROOT_MACHINE_ID);
     let msg = IpcMsg::decode(raw).expect("iter-done message must be decodable");
     assert_eq!(msg.kind, IpcMsgKind::IterDone);
-    assert_eq!(msg.arg0 as usize, iter, "received stale or future iteration");
+    assert_eq!(
+        msg.arg0 as usize, iter,
+        "received stale or future iteration"
+    );
     msg.arg1 != 0
 }
 
-    
 pub fn run_synthetic_kmeans_cxl_ipc(
     n_points: usize,
     dim: usize,
@@ -179,12 +184,11 @@ pub fn run_synthetic_kmeans_cxl_ipc(
     run_kmeans_cxl_ipc(&points, dim, cfg, expected_hosts)
 }
 
-
 pub fn run_kmeans_cxl_ipc(
     points: &[f64],
     dim: usize,
     cfg: &KMeansConfig,
-    expected_hosts: u16
+    expected_hosts: u16,
 ) -> DistributedKMeansResult {
     validate_input(points, dim, cfg);
     assert!(expected_hosts >= 2, "CXL mode requires at least 2 hosts");
@@ -199,13 +203,13 @@ pub fn run_kmeans_cxl_ipc(
     let host_idx = machine_id - 1;
 
     let (start, end) = partition_range(n_points, host_idx, nhosts);
-    let local_points = &points[start * dim..end*dim];
+    let local_points = &points[start * dim..end * dim];
     let mut local_labels = vec![usize::MAX; end - start];
 
     // root
     let shared = if machine_id == ROOT_MACHINE_ID as usize {
         let shared = SharedKMeansState::create(&persist.alloc.as_ref(), cfg.k, dim, nhosts);
-        let mut rng =  SplitMix64::new(cfg.seed);
+        let mut rng = SplitMix64::new(cfg.seed);
         let centers = init_random_centers(points, n_points, dim, cfg.k, &mut rng);
         shared.initialize(&centers);
 
@@ -218,7 +222,7 @@ pub fn run_kmeans_cxl_ipc(
         shared
     } else {
         // worker
-         let offset = recv_bootstrap(&mut persist.ipc);
+        let offset = recv_bootstrap(&mut persist.ipc);
         SharedKMeansState::attach(offset, cfg.k, dim, nhosts)
     };
 
@@ -257,13 +261,13 @@ pub fn run_kmeans_cxl_ipc(
 
             let (global_changed, global_inertia) =
                 shared.accumulate_partials(&mut global_sums, &mut global_counts);
-            
+
             let max_shift_sq = update_centers_distributed(
-                &mut local_centers, 
-                &global_sums, 
-                &global_counts, 
-                dim, 
-                cfg.k
+                &mut local_centers,
+                &global_sums,
+                &global_counts,
+                dim,
+                cfg.k,
             );
 
             let converged = global_changed == 0 || max_shift_sq <= tol_sq;
@@ -271,26 +275,29 @@ pub fn run_kmeans_cxl_ipc(
 
             shared.store_global_counts(&global_counts);
             shared.store_global_inertia(global_inertia);
-            
+
             shared.store_control((iter + 1) as u64, converged);
 
             let done = IpcMsg::iter_done(iter, converged);
 
-             for peer in 2..=expected_hosts {
+            for peer in 2..=expected_hosts {
                 send_msg(&mut persist.ipc, peer, done);
             }
 
             if converged {
                 break;
             }
- 
         } else {
-            send_msg(&mut persist.ipc, ROOT_MACHINE_ID, IpcMsg::partial_ready(iter, machine_id as PeerMachineID));
+            send_msg(
+                &mut persist.ipc,
+                ROOT_MACHINE_ID,
+                IpcMsg::partial_ready(iter, machine_id as PeerMachineID),
+            );
             if wait_for_iter_done(&mut persist.ipc, iter) {
                 break;
             }
         }
-    };
+    }
 
     let kernel_elapsed = kernel_start.elapsed();
     let kernel_metrics = get_bench_metrics();
@@ -311,9 +318,7 @@ pub fn run_kmeans_cxl_ipc(
         converged,
         kernel_elapsed,
     }
-
 }
-
 
 #[cfg(test)]
 mod test {

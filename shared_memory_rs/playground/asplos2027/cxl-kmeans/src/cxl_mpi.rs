@@ -1,16 +1,16 @@
-use std::time::Instant;
 use crate::cxl_shared::SharedKMeansState;
 use crate::{
     DistributedKMeansResult, KMeansConfig, SplitMix64, assign_accumulate, init_random_centers,
     partition_range, synthetic_blobs, update_centers_distributed, validate_input,
 };
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id};
 use shm_cxl::cxl::cxl_init;
-use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::utils::timestamps::{
     get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
 };
+use std::time::Instant;
 
 pub fn run_synthetic_kmeans_cxl(
     n_points: usize,

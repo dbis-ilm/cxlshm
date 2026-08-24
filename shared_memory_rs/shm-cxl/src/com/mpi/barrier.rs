@@ -152,7 +152,7 @@ impl CXLBarrier {
     /// Blocks until `nhosts` have entered this barrier.
     pub fn wait_for(&self, nhosts: u16) {
         let g = self.generation.fetch_add(1, Ordering::Relaxed) + 1; // This breaks when
-                                                                     // nhost!=hosts in the system!
+        // nhost!=hosts in the system!
         if self.cached_idx == 0 {
             // I'm the coordinator
             if nhosts == 1 {
@@ -184,15 +184,17 @@ impl CXLBarrier {
                 spins.wait();
             }
             */
-            let mut waitbits=0u64;
+            let mut waitbits = 0u64;
             for idx in 1..nhosts as usize {
-                waitbits |= 1<<idx;
+                waitbits |= 1 << idx;
             }
 
             loop {
                 for idx in 1..nhosts as usize {
-                    if ((waitbits & (1<<idx))>0) && (cxl_read_cacheline_sync(unsafe { self.start_cl().add(idx) }).d[0] == g) {
-                        waitbits &= !(1<<idx);
+                    if ((waitbits & (1 << idx)) > 0)
+                        && (cxl_read_cacheline_sync(unsafe { self.start_cl().add(idx) }).d[0] == g)
+                    {
+                        waitbits &= !(1 << idx);
                     }
                 }
                 if waitbits == 0 {
@@ -200,7 +202,7 @@ impl CXLBarrier {
                 }
                 spins.wait();
             }
-            
+
             cxl_write_sync!((self.start_cl(), 0, g)); // release all waiting
         } else {
             debug!(

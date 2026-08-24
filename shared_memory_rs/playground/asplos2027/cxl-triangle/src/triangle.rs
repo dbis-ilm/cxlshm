@@ -1,9 +1,9 @@
 use crate::primitives::{ShmU64Array, alloc_cachelines, alloc_u64_region};
 use crate::utils::Csr;
 use shm_cxl::allocator_api2::alloc::Allocator;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id};
-use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const CHUNK: usize = 512;

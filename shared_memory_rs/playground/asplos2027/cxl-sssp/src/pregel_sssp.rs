@@ -1,10 +1,10 @@
 use crate::primitives::{ShmU64Array, UNVISITED, alloc_cachelines, alloc_u64_region};
 use crate::utils::{Csr, edge_weight};
 use shm_cxl::allocator_api2::alloc::Allocator;
-use shm_cxl::core::Cacheline;
 use shm_cxl::com::ipc::CXLIpc;
-use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
+use shm_cxl::core::Cacheline;
+use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 
 const BATCH: usize = 3;
 
@@ -93,7 +93,13 @@ impl PregelSssp {
         (v as usize / self.block).min(self.nhosts - 1)
     }
 
-    fn relax(cl: &Cacheline, dist: &mut [u64], improved: &mut Vec<u64>, stamp: &mut [u64], stampgen: u64) {
+    fn relax(
+        cl: &Cacheline,
+        dist: &mut [u64],
+        improved: &mut Vec<u64>,
+        stamp: &mut [u64],
+        stampgen: u64,
+    ) {
         let count = cl.d[0] as usize;
         for k in 0..count {
             let v = cl.d[1 + 2 * k] as usize;

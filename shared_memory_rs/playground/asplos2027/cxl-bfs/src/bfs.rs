@@ -1,7 +1,7 @@
 use crate::frontier::{FrontierSegment, SharedFrontier};
 use crate::primitives::{
-    HostSharedLock, ShmSegmentedU64Array, ShmU64Array, UNVISITED, alloc_cachelines,
-    alloc_u64_region,
+    FRONTIER_SEGMENT_U64S, HostSharedLock, ShmSegmentedU64Array, ShmU64Array, UNVISITED,
+    alloc_cachelines, alloc_u64_region,
 };
 use crate::utils::Csr;
 use shm_cxl::allocator_api2::alloc::Allocator;
@@ -50,8 +50,16 @@ impl<'a> SharedBfs<'a> {
         let frontier_capacity = round_up8(n.saturating_mul(nhosts) + nhosts * 8).max(8);
 
         let ctrl = ShmU64Array::from_cl(alloc_u64_region(alloc, SharedFrontier::ctrl_len(nhosts)));
-        let (a, a_offset) = ShmSegmentedU64Array::create_uninit(alloc, frontier_capacity);
-        let (b, b_offset) = ShmSegmentedU64Array::create_uninit(alloc, frontier_capacity);
+        let (a, a_offset) = ShmSegmentedU64Array::create_uninit_with(
+            alloc,
+            frontier_capacity,
+            FRONTIER_SEGMENT_U64S,
+        );
+        let (b, b_offset) = ShmSegmentedU64Array::create_uninit_with(
+            alloc,
+            frontier_capacity,
+            FRONTIER_SEGMENT_U64S,
+        );
         let lock_stride = HostSharedLock::required_cachelines(nhosts);
         let claim_base = alloc_cachelines(alloc, lock_stride);
         let claim_lock = Arc::new(HostSharedLock::init_shared(claim_base, nhosts));

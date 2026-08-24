@@ -1,228 +1,19 @@
-use shm_cxl::allocator_api2::alloc::Allocator;
-use shm_cxl::core::{
-    Cacheline, load_and_store_fence, range_flush, range_flush_sync, range_invalidate,
-    range_invalidate_sync, store_fence, stream_copy_u64,
+//! Bulk transfer engine over the shared CXL arrays.
+//!
+//! The array views and allocation helpers themselves are library types now and
+//! are re-exported here so call sites keep their existing paths. What stays
+//! local to the sort is the batched, multi-threaded copy engine built on top of
+//! them: it is the only consumer of `Transfer`, and it encodes decisions -- the
+//! chunk size, the non-temporal store path, the invalidate-then-copy read path
+//! -- that are specific to moving whole buckets between hosts.
+
+pub use shm_cxl::core::structs::shm_array::{
+    ShmSegmentedU64Array, ShmU64Array, alloc_cachelines, alloc_u64_region,
 };
-use std::alloc::Layout;
 
-pub fn alloc_cachelines<A: Allocator>(alloc: &A, cls: usize) -> *mut Cacheline {
-    let mem = alloc
-        .allocate(Layout::from_size_align(cls.max(1) * 64, 64).unwrap())
-        .unwrap();
-    mem.as_ptr() as *mut Cacheline
-}
-
-pub fn alloc_u64_region<A: Allocator>(alloc: &A, len_u64: usize) -> *mut Cacheline {
-    alloc_cachelines(alloc, len_u64.div_ceil(8).max(1))
-}
-
-// The bitmap allocator tracks 64 of its 2 MiB blocks per bitmap word. Using
-// one complete word per segment avoids the allocator's cross-word path while
-// remaining exactly within its 128 MiB single-allocation limit.
-const SEGMENT_U64S: usize = 16 * 1024 * 1024;
-
-/// A u64 view over a CXL region. Callers divide writes into cacheline-aligned,
-/// host-owned ranges and explicitly flush/invalidate at synchronization points.
-pub struct ShmU64Array {
-    base: *mut u64,
-}
-
-unsafe impl Send for ShmU64Array {}
-unsafe impl Sync for ShmU64Array {}
-
-impl ShmU64Array {
-    pub fn from_cl(base_cl: *mut Cacheline) -> Self {
-        ShmU64Array {
-            base: base_cl as *mut u64,
-        }
-    }
-
-    pub fn from_offset(offset: u64) -> Self {
-        ShmU64Array::from_cl(Cacheline::ptr_from_offset(offset))
-    }
-
-    pub fn offset(&self) -> u64 {
-        Cacheline::ptr_to_offset(self.base as *mut Cacheline)
-    }
-
-    #[inline]
-    pub fn load_local(&self, i: usize) -> u64 {
-        unsafe { *self.base.add(i) }
-    }
-
-    #[inline]
-    pub fn store_local(&self, i: usize, v: u64) {
-        unsafe { *self.base.add(i) = v }
-    }
-
-    #[inline]
-    pub fn ptr_at(&self, i: usize) -> *mut u64 {
-        unsafe { self.base.add(i) }
-    }
-
-    pub fn invalidate_range(&self, len: usize) {
-        range_invalidate_sync(self.base as *const Cacheline, len.div_ceil(8));
-    }
-
-    #[inline]
-    fn cacheline_span(start: usize, len: usize) -> (usize, usize) {
-        if len == 0 {
-            return (0, 0);
-        }
-        let first = start / 8;
-        let last = (start + len - 1) / 8;
-        (first, last - first + 1)
-    }
-
-    /// Flush only the cachelines covering `[start, start+len)`.
-    pub fn flush_slice(&self, start: usize, len: usize) {
-        let (first, cls) = Self::cacheline_span(start, len);
-        if cls == 0 {
-            return;
-        }
-        range_flush_sync(unsafe { (self.base as *const Cacheline).add(first) }, cls);
-    }
-
-    /// Invalidate only the cachelines covering `[start, start+len)`.
-    pub fn invalidate_slice(&self, start: usize, len: usize) {
-        let (first, cls) = Self::cacheline_span(start, len);
-        if cls == 0 {
-            return;
-        }
-        range_invalidate_sync(unsafe { (self.base as *const Cacheline).add(first) }, cls);
-    }
-}
-
-/// A logical u64 array split into allocator-safe CXL allocations.
-///
-/// The segment length is a power of two so that element addressing needs a
-/// shift and a mask rather than a 64-bit division. Bulk phases avoid the
-/// per-element path entirely by copying whole [`contiguous_pieces`] ranges.
-///
-/// [`contiguous_pieces`]: ShmSegmentedU64Array::contiguous_pieces
-pub struct ShmSegmentedU64Array {
-    segments: Vec<ShmU64Array>,
-    len: usize,
-    segment_len: usize,
-    segment_shift: u32,
-}
-
-unsafe impl Send for ShmSegmentedU64Array {}
-unsafe impl Sync for ShmSegmentedU64Array {}
-
-impl ShmSegmentedU64Array {
-    /// Allocate an uninitialised logical array. The returned offset identifies
-    /// the shared segment table that attaching hosts use.
-    pub fn create<A: Allocator>(alloc: &A, len: usize) -> (Self, u64) {
-        let segment_count = len.max(1).div_ceil(SEGMENT_U64S);
-        let table = ShmU64Array::from_cl(alloc_u64_region(alloc, 3 + segment_count));
-        let mut segments = Vec::with_capacity(segment_count);
-        for segment_index in 0..segment_count {
-            let begin = segment_index * SEGMENT_U64S;
-            let segment_len = (len.saturating_sub(begin)).min(SEGMENT_U64S).max(1);
-            let segment = ShmU64Array::from_cl(alloc_u64_region(alloc, segment_len));
-            table.store_local(3 + segment_index, segment.offset());
-            segments.push(segment);
-        }
-        table.store_local(0, len as u64);
-        table.store_local(1, SEGMENT_U64S as u64);
-        table.store_local(2, segment_count as u64);
-        table.flush_slice(0, 3 + segment_count);
-        let table_offset = table.offset();
-        (
-            Self {
-                segments,
-                len,
-                segment_len: SEGMENT_U64S,
-                segment_shift: SEGMENT_U64S.trailing_zeros(),
-            },
-            table_offset,
-        )
-    }
-
-    pub fn attach(table_offset: u64) -> Self {
-        let table = ShmU64Array::from_offset(table_offset);
-        table.invalidate_range(3);
-        let len = table.load_local(0) as usize;
-        let segment_len = table.load_local(1) as usize;
-        let segment_count = table.load_local(2) as usize;
-        table.invalidate_range(3 + segment_count);
-        let segments = (0..segment_count)
-            .map(|index| ShmU64Array::from_offset(table.load_local(3 + index)))
-            .collect();
-        assert!(
-            segment_len.is_power_of_two(),
-            "segment length must be a power of two"
-        );
-        Self {
-            segments,
-            len,
-            segment_len,
-            segment_shift: segment_len.trailing_zeros(),
-        }
-    }
-
-    #[inline]
-    pub fn load_local(&self, index: usize) -> u64 {
-        debug_assert!(index < self.len);
-        self.segments[index >> self.segment_shift].load_local(index & (self.segment_len - 1))
-    }
-
-    #[inline]
-    pub fn store_local(&self, index: usize, value: u64) {
-        debug_assert!(index < self.len);
-        self.segments[index >> self.segment_shift]
-            .store_local(index & (self.segment_len - 1), value);
-    }
-
-    /// Split `[start, start+len)` into the maximal ranges that are contiguous
-    /// in one CXL allocation, yielding a base pointer and element count each.
-    /// Bulk copy and cache-maintenance phases iterate these instead of
-    /// resolving a segment per element.
-    pub fn contiguous_pieces(
-        &self,
-        start: usize,
-        len: usize,
-    ) -> impl Iterator<Item = (*mut u64, usize)> + '_ {
-        debug_assert!(start.saturating_add(len) <= self.len);
-        let mut cursor = start;
-        let end = start + len;
-        std::iter::from_fn(move || {
-            if cursor >= end {
-                return None;
-            }
-            let segment_index = cursor >> self.segment_shift;
-            let segment_offset = cursor & (self.segment_len - 1);
-            let chunk = (end - cursor).min(self.segment_len - segment_offset);
-            cursor += chunk;
-            Some((self.segments[segment_index].ptr_at(segment_offset), chunk))
-        })
-    }
-
-    pub fn flush_slice(&self, mut start: usize, mut len: usize) {
-        debug_assert!(start.saturating_add(len) <= self.len);
-        while len != 0 {
-            let segment_index = start >> self.segment_shift;
-            let segment_offset = start & (self.segment_len - 1);
-            let chunk = len.min(self.segment_len - segment_offset);
-            self.segments[segment_index].flush_slice(segment_offset, chunk);
-            start += chunk;
-            len -= chunk;
-        }
-    }
-
-    pub fn invalidate_slice(&self, mut start: usize, mut len: usize) {
-        debug_assert!(start.saturating_add(len) <= self.len);
-        while len != 0 {
-            let segment_index = start >> self.segment_shift;
-            let segment_offset = start & (self.segment_len - 1);
-            let chunk = len.min(self.segment_len - segment_offset);
-            self.segments[segment_index].invalidate_slice(segment_offset, chunk);
-            start += chunk;
-            len -= chunk;
-        }
-    }
-}
+use shm_cxl::core::{
+    Cacheline, load_and_store_fence, range_flush, range_invalidate, store_fence, stream_copy_u64,
+};
 
 /// One contiguous move between a host-local buffer and the shared array.
 #[derive(Clone, Copy, Debug)]
@@ -375,7 +166,7 @@ mod tests {
     fn bulk_transfers_round_trip_through_the_shared_array() {
         init_offsets();
         let len = 3 * TRANSFER_CHUNK_U64S + 1_234;
-        let (array, _table) = ShmSegmentedU64Array::create(&Global, len);
+        let (array, _table) = ShmSegmentedU64Array::create_uninit(&Global, len);
         let source: Vec<u64> = (0..len as u64)
             .map(|value| value.wrapping_mul(31))
             .collect();
@@ -407,9 +198,13 @@ mod tests {
     #[test]
     fn contiguous_pieces_cover_the_range_exactly() {
         init_offsets();
-        let (array, _table) = ShmSegmentedU64Array::create(&Global, 4096);
+        let (array, _table) = ShmSegmentedU64Array::create_uninit(&Global, 4096);
         let pieces: Vec<_> = array.contiguous_pieces(7, 1_000).collect();
         assert_eq!(pieces.iter().map(|&(_, len)| len).sum::<usize>(), 1_000);
-        assert_eq!(pieces[0].0, array.segments[0].ptr_at(7));
+        // 4096 elements is a single segment, so the range is one piece and it
+        // starts where a one-element view of the same index starts.
+        assert_eq!(pieces.len(), 1);
+        let head: Vec<_> = array.contiguous_pieces(7, 1).collect();
+        assert_eq!(pieces[0].0, head[0].0);
     }
 }

@@ -1,4 +1,4 @@
-use crate::net::{NetComm, ser_pairs, for_each_pair, deser_u64, ser_u64};
+use crate::net::{NetComm, deser_u64, for_each_pair, ser_pairs, ser_u64};
 use crate::utils::Csr;
 
 fn round_up8(x: usize) -> usize {

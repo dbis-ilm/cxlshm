@@ -71,7 +71,12 @@ impl NetComm {
             write[peer] = Some(s);
         }
 
-        NetComm { rank, nranks: n, read, write }
+        NetComm {
+            rank,
+            nranks: n,
+            read,
+            write,
+        }
     }
 
     // One BSP round: send `out[j]` to peer j, return what each peer sent us.

@@ -1,9 +1,9 @@
 use crate::primitives::{ShmU64Array, UNVISITED, alloc_cachelines, alloc_u64_region};
 use crate::utils::{Csr, edge_weight};
 use shm_cxl::allocator_api2::alloc::Allocator;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id};
-use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn round_up8(x: usize) -> usize {
@@ -137,8 +137,14 @@ impl SharedSssp {
             });
             self.dist.flush_slice(lo, hi - lo);
 
-            self.flags
-                .set(me * 8, if changed.load(Ordering::Relaxed) { 1 } else { 0 });
+            self.flags.set(
+                me * 8,
+                if changed.load(Ordering::Relaxed) {
+                    1
+                } else {
+                    0
+                },
+            );
             barrier_wait_all();
 
             let any = (0..self.nhosts).any(|h| self.flags.get(h * 8) != 0);

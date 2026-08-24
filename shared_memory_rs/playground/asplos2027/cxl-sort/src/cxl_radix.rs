@@ -224,7 +224,8 @@ impl CxlRadixSort {
         let layout = StagingLayout::new(n, nhosts);
         // The staging array is segmented by its wrapper to stay within the
         // bitmap allocator's per-allocation limit.
-        let (staging, staging_table) = ShmSegmentedU64Array::create(alloc, layout.capacity());
+        let (staging, staging_table) =
+            ShmSegmentedU64Array::create_uninit(alloc, layout.capacity());
         let histograms = ShmU64Array::from_cl(alloc_u64_region(alloc, nhosts * round_up8(nhosts)));
 
         let descriptor = Cacheline {

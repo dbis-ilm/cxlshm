@@ -1,9 +1,9 @@
 use crate::primitives::{ShmU64Array, alloc_u64_region, gather_sum_f64};
 use crate::utils::Csr;
 use shm_cxl::allocator_api2::alloc::Allocator;
+use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{get_machine_cnt, get_machine_id};
-use shm_cxl::com::mpi::barrier::barrier_wait_all;
 
 fn round_up8(x: usize) -> usize {
     x.div_ceil(8) * 8
@@ -12,8 +12,8 @@ fn round_up8(x: usize) -> usize {
 // Shared-memory PageRank over CXL
 // in CXL;
 // each iteration is two barrier-separated phases:
-//   1. contrib[owned] = rank[owned] / deg(owned)         
-//   2. rank[owned]    = (1-d)/n + d * SUM contrib[nbrs] 
+//   1. contrib[owned] = rank[owned] / deg(owned)
+//   2. rank[owned]    = (1-d)/n + d * SUM contrib[nbrs]
 pub struct SharedPageRank {
     row_ptr: ShmU64Array,
     col_idx: ShmU64Array,

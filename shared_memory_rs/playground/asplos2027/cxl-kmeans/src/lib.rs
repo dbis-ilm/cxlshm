@@ -1,12 +1,12 @@
-pub mod cxl_mpi;
 pub mod cxl_ipc;
+pub mod cxl_mpi;
 mod cxl_shared;
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 
-pub use cxl_mpi::{run_kmeans_cxl, run_synthetic_kmeans_cxl};
 pub use cxl_ipc::{run_kmeans_cxl_ipc, run_synthetic_kmeans_cxl_ipc};
+pub use cxl_mpi::{run_kmeans_cxl, run_synthetic_kmeans_cxl};
 
 #[derive(Debug, Clone)]
 pub struct KMeansConfig {
@@ -417,7 +417,11 @@ pub fn load_points(
             .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
             .filter(|f| !f.is_empty())
             .skip(skip_cols)
-            .take(if take_cols == 0 { usize::MAX } else { take_cols })
+            .take(if take_cols == 0 {
+                usize::MAX
+            } else {
+                take_cols
+            })
         {
             let value: f64 = field.parse().map_err(|_| {
                 io::Error::new(

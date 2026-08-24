@@ -40,7 +40,10 @@ fn main() {
             let start = time::SystemTime::now();
             match load_mtx(path, threads) {
                 Ok(csr) => {
-                    println!("Loaded {path} in {:?} ({threads} threads)", start.elapsed().unwrap());
+                    println!(
+                        "Loaded {path} in {:?} ({threads} threads)",
+                        start.elapsed().unwrap()
+                    );
                     csr
                 }
                 Err(e) => {
@@ -88,7 +91,10 @@ fn main() {
 
     let send_offsets = |persist: &mut PersistantDataStructs, offsets| {
         for h in 2..=args.num_hosts {
-            persist.ipc.try_send_to(h as PeerMachineID, &offsets).unwrap();
+            persist
+                .ipc
+                .try_send_to(h as PeerMachineID, &offsets)
+                .unwrap();
         }
     };
     // Host 1 copies the whole input into CXL memory before publishing the
