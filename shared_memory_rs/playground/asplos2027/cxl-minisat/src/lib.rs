@@ -32,7 +32,6 @@ pub struct MainOptions {
 
 pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<()> {
     reset_bench_metrics();
-    let start = std::time::Instant::now();
 
     // --- Fabric Init
     //create_mpi_transport();
