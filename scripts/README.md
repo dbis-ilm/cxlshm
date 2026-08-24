@@ -1,20 +1,55 @@
-# CXL benchmark scripts
+# CXL benchmark
 
-## paper_bench.sh — the paper benchmark (all kernels, one CSV)
+This directory holds exactly two files you run:
 
-`paper_bench.sh` is the driver for the ASPLOS'27 evaluation: it downloads the
-configured dataset profile, builds and ships the binaries, runs every
-algorithm x variant x dataset x host-count combination, and writes one tidy CSV.
+| file | purpose |
+|---|---|
+| `paper_bench.sh` | the benchmark. Fetches datasets, builds and ships binaries, runs the whole matrix, writes the CSV. Self-contained -- host list, SSH setup and the IP-over-CXL bridge are all inside it. |
+| `aggregate_runs.py` | turns one or more run CSVs into a plotting CSV plus one `.dat` per algorithm. |
+
+## Running the benchmark
+
+The one-liner, from the repository root:
 
 ```sh
-scripts/paper_bench.sh              # fetch + build + run everything
+scripts/paper_bench.sh
+```
+
+That fetches, builds and runs everything, then prints a summary. To do it in
+stages, or to see what a configuration would run without running it:
+
+```sh
 scripts/paper_bench.sh plan         # print the run matrix, run nothing
 scripts/paper_bench.sh fetch        # only stage datasets (locally and on all hosts)
-scripts/paper_bench.sh run          # only run
+scripts/paper_bench.sh build        # only build and deploy the binaries
+scripts/paper_bench.sh run          # only run (assumes fetch + build are done)
 scripts/paper_bench.sh csv          # re-summarise results/bench.csv
 ```
 
-Output is `results/bench_<stamp>.csv`, copied to `results/bench.csv`. One row per
+Configuration is by environment variable, so a narrower run is a prefix. For
+example, the full Sort matrix on two and three hosts including the MPI and
+IP-over-CXL variants, three repetitions each:
+
+```sh
+ALGOS=sort PROFILE=extended NUM_DATASETS=4 REPEATS=3 HOST_COUNTS="2 3" \
+    WITH_IP_CXL=1 MPI_CROSS_HOST=1 STOP_ON_DAX_FAILURE=1 \
+    scripts/paper_bench.sh
+```
+
+Always run with `STOP_ON_DAX_FAILURE=1` on the shared testbed: it aborts the
+matrix the moment a DAX device disappears instead of grinding through a few
+hundred failing runs. Put the results somewhere of their own with
+`RESULTS_DIR=...` when you do not want to overwrite `results/bench.csv`.
+
+`MODE=auto` (the default) uses the cluster when the CXL hosts answer and falls
+back to local single-host runs otherwise; force it with `MODE=cluster` or
+`MODE=local`. In local mode the multi-host rows are still emitted, with
+`status=skipped_no_cxl`, so the CSV shape does not change.
+
+## Collecting the CSV
+
+Each run writes `results/bench_<stamp>.csv` and copies it to
+`results/bench.csv` (or under `RESULTS_DIR`, if set). One row per
 `(algorithm, variant, dataset, hosts, repeat)`, so a bar plot is a group-by:
 
 ```python
@@ -122,10 +157,15 @@ collective choice on these transports.
 Bring up and validate the bridge with:
 
 ```bash
-scripts/ip_cxl.sh up 3
-scripts/ip_cxl.sh check 3
-scripts/ip_cxl.sh down 3
+scripts/paper_bench.sh ip-cxl up 3
+scripts/paper_bench.sh ip-cxl check 3
+scripts/paper_bench.sh ip-cxl down 3
 ```
+
+`run` brings the bridge up and tears it down on its own, so this is only needed
+when `sudo` wants a password (bring it up once with `IP_CXL_INTERACTIVE=1`), or
+to inspect or clean up afterwards. The two small helpers the bridge needs on the
+remote hosts are written out by the script; there is nothing else to deploy.
 
 The restricted sudo rule executes only the no-argument `tun` binary. The helper
 invokes plain `sudo` (without `-n`), uses privilege to create/configure the
@@ -161,68 +201,12 @@ and adds the TUN variants), `MPI_CROSS_HOST=1` (ordinary MPI uses one rank per
 host; a marked temporary launch key is installed and removed automatically),
 and `IP_CXL_ONLY=1` (rerun only those TUN variants).
 Set `STOP_ON_DAX_FAILURE=1` to abort the matrix immediately if a DAX device
-disappears or a run reports SIGBUS/DAX mapping failure. Host list, SSH setup and the CXL window come from
-`common.sh`; in local mode the multi-host rows are still emitted, with
-`status=skipped_no_cxl`.
+disappears or a run reports SIGBUS/DAX mapping failure. The host list, SSH
+setup and the CXL window are configured at the top of `paper_bench.sh`; override
+the host set for a run with `HOSTS_STR="dbcxla dbcxlc"` when a node is down.
 
 The extended profile uses per-case DAX mappings: normal cases remain at 1 GiB,
 `keys-2p26` uses 2 GiB, and `keys-2p28` uses 8 GiB. Direct-CXL windows are
 spaced 8 GiB apart, and the IP-over-CXL window starts at 96 GiB. The runner
 checks the complete range against every DAX device before starting and stops on
 a missing device, SIGBUS/mmap failure, or CXL allocator exhaustion.
-
-## CXL graphs benchmark scripts (legacy `graphs` binary)
-
-Cross-compile the `graphs` BFS operator, ship it to the CXL hosts, and run a
-multi-host benchmark over `/dev/dax0.0`.
-
-## Hosts
-`dbcxla`, `dbcxlb`, `dbcxlc` (`*.prakinf.tu-ilmenau.de`), user `abaumstark`.
-CXL shared memory is `/dev/dax0.0` (256 GiB on each). All hosts of a single run
-must map the **same** `[CXL_MAPOFFSET, +CXL_MAPSIZE)` window or they will not
-share memory — `run.sh` guarantees this by passing identical env vars.
-The paper benchmark defaults to a 1 GiB window and raises it automatically for
-the larger radix-sort datasets; set `CXL_MAPSIZE` explicitly for other custom
-datasets.
-Stencil includes both the regular `dist` implementation and the optimized
-`dist-opt` implementation as separate CSV variants.
-
-## Workflow
-```sh
-scripts/build.sh        # cross-compile static x86_64 musl binary (cargo-zigbuild + zig)
-scripts/deploy.sh       # scp the binary to every host (~/cxl_graphs/graphs)
-scripts/fetch_graph.sh  # download + bunzip2 road-usa.mtx on every host
-scripts/bench.sh test      # correctness smoke test (BFS + PageRank) on a random graph
-scripts/bench.sh road      # road-usa.mtx BFS sweep
-scripts/bench.sh pagerank  # road-usa.mtx PageRank sweep
-scripts/bench.sh all       # everything, then print a summary
-```
-
-Config (hosts, paths, CXL window) lives in `common.sh`. When a node is down,
-restrict the host set, e.g. `HOSTS_STR="dbcxla dbcxlc" scripts/bench.sh all`
-(configs needing more hosts than available are skipped).
-
-## What gets measured
-For each configuration `run.sh` launches the binary on the first N hosts
-simultaneously (same CXL window, a fresh non-overlapping offset per run) and
-captures per-host logs in `results/<label>.<host>.log`.
-
-`--num-hosts` picks the CXL engine size:
-- `0` sequential baseline (single machine, reference)
-- `1` host-local parallel (threads + SIMD, single machine)
-- `N>=2` shared-memory engine over CXL (BFS: lock-synchronized shared frontier;
-  PageRank: block-partitioned, barrier-synced, no locks)
-- BFS `--mpi` uses the feature-gated rsmpi Pregel binary under `mpirun`.
-- PageRank `N>=2 --pregel` retains its CXL IPC-ring engine with a sender-side
-  combiner (one aggregated message per target vertex).
-
-PageRank knobs: `--iters` (default 20), `--damping` (default 0.85).
-
-`summarize.sh` collapses the logs into one table (`reached`/`matches` for BFS,
-`max_abs_err` vs the sequential baseline for PageRank, and wall time).
-
-## Notes
-- Nodes `dbcxla`/`dbcxlb` in this testbed reset frequently; re-run `deploy.sh`
-  (and `fetch_graph.sh`) after a reboot. `dbcxlc` is stable.
-- Which hosts actually share one CXL pool is verified empirically by the smoke
-  test (a passing multi-host `matches` line proves shared memory + coordination).

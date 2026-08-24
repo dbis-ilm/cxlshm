@@ -23,6 +23,7 @@
 #   scripts/paper_bench.sh run              # only run (assumes fetch+build done)
 #   scripts/paper_bench.sh csv              # re-parse existing logs into a CSV
 #   scripts/paper_bench.sh plan             # print what would run, run nothing
+#   scripts/paper_bench.sh ip-cxl up        # bring the IP-over-CXL bridge up by hand
 #
 # Knobs (environment)
 #   MODE=auto|local|cluster   auto: cluster if the CXL hosts answer, else local
@@ -225,32 +226,260 @@ log() { printf '%s\n' "$*" >&2; }
 hr() { log "-----------------------------------------------------------------"; }
 
 # ---------------------------------------------------------------------------
+# cluster configuration
+#
+# Edit the host list, user and CXL window here. Launch order is discovery
+# order: the first N entries are used for an N-host run.
+# ---------------------------------------------------------------------------
+USER_NAME=${USER_NAME:-abaumstark}
+DOMAIN=${DOMAIN:-prakinf.tu-ilmenau.de}
+REMOTE_DIR=${REMOTE_DIR:-cxl_graphs} # relative to the remote $HOME
+TARGET_TRIPLE=${TARGET_TRIPLE:-x86_64-unknown-linux-musl}
+
+fqdn() { echo "$1.$DOMAIN"; }
+rsh() {
+    local h="$1"
+    shift
+    ssh "${SSH_OPTS[@]}" "$USER_NAME@$(fqdn "$h")" "$@"
+}
+rcp() { scp "${SSH_OPTS[@]}" "$1" "$USER_NAME@$(fqdn "$2"):$3"; }
+
+cluster_config() {
+    if [ -n "${HOSTS_STR:-}" ]; then
+        read -ra HOSTS <<<"$HOSTS_STR"
+    else
+        HOSTS=(dbcxla dbcxlb dbcxlc)
+    fi
+    # Persistent, multiplexed SSH connections: one master per host reused for
+    # every command, so a whole benchmark is a handful of handshakes rather
+    # than hundreds, which trips the servers' connection rate limiting.
+    mkdir -p "$HOME/.ssh/cm"
+    SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=20
+        -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm/%r@%h:%p" -o ControlPersist=900)
+}
+
+# ---------------------------------------------------------------------------
+# IP over CXL
+#
+# The repository's TUN bridge carries IP traffic over the CXL IPC rings. It
+# lives in its own small DAX window, well clear of the algorithm windows, and
+# runs only for the IP-over-CXL benchmark phase. The two remote helpers below
+# are written out on demand so this script stays the only file you need.
+# ---------------------------------------------------------------------------
+IP_CXL_MTU=${IP_CXL_MTU:-65000}
+IP_CXL_INTERACTIVE=${IP_CXL_INTERACTIVE:-0}
+IP_CXL_MARKER=ip-cxl-paper-bench
+
+# Open MPI launch helper, run on the launcher host.
+write_ip_cxl_ssh_helper() {
+    cat >"$1" <<'HELPER'
+#!/usr/bin/env bash
+# Open MPI launch helper for temporary IP-over-CXL benchmark credentials.
+set -euo pipefail
+
+key=${IP_CXL_KEY:-"$HOME/cxl_graphs/.ip-cxl/id_ed25519"}
+exec /usr/bin/ssh -i "$key" \
+    -o BatchMode=yes \
+    -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null \
+    -o ConnectTimeout=20 \
+    "$@"
+HELPER
+}
+
+# Bring the bridge up on one host. The testbed sudo rule permits only the exact
+# no-argument `tun` executable, which drops privilege once the interface is up.
+# The bridge routes by the destination IP's last octet == the host's CXL
+# machine_id, and machine_id comes from CXL discovery rather than host order,
+# so the address is read back from the log instead of assumed.
+write_ip_cxl_up_helper() {
+    cat >"$1" <<'HELPER'
+#!/bin/bash
+set -e
+n="$1"
+[ "$n" = 3 ] || { echo "the sudo-safe no-argument TUN launch requires three hosts"; exit 2; }
+cd "$(dirname "$0")"
+
+pkill -x tun 2>/dev/null || true
+sleep 1
+export CXL_MAPOFFSET="${CXL_MAPOFFSET:-0x600000000}"
+export CXL_MAPSIZE="${CXL_MAPSIZE:-1G}"
+: > ip-cxl-tun.log
+nohup sudo "$HOME/tun" > ip-cxl-tun.log 2>&1 &
+
+mid=""
+for _ in $(seq 1 60); do
+    mid=$(grep -m1 -oE 'machine_id=[0-9]+' ip-cxl-tun.log | cut -d= -f2 || true)
+    [ -n "$mid" ] && break
+    sleep 0.5
+done
+[ -n "$mid" ] || { echo "ERROR: tun never reported machine_id"; tail ip-cxl-tun.log; exit 1; }
+
+echo "MID=${mid}"
+ip -brief addr show cxl
+echo "hybrid transport up: 10.0.0.${mid}/24 on dev cxl"
+HELPER
+}
+
+ip_cxl_mid_for() {
+    rsh "$1" "grep -m1 -oE 'machine_id=[0-9]+' \$HOME/$REMOTE_DIR/ip-cxl-tun.log 2>/dev/null | cut -d= -f2"
+}
+
+ip_cxl_launcher() {
+    local h mid
+    for h in "${IP_CXL_SEL[@]}"; do
+        mid=$(ip_cxl_mid_for "$h" || true)
+        [ "$mid" = 1 ] && {
+            echo "$h"
+            return 0
+        }
+    done
+    return 1
+}
+
+ip_cxl_check() {
+    local h mid seen=" " launcher expected_offset expected_size
+    expected_offset=$((IP_CXL_OFFSET))
+    case "$IP_CXL_MAPSIZE" in
+    *G | *g) expected_size=$((${IP_CXL_MAPSIZE%[Gg]} * 1024 * 1024 * 1024)) ;;
+    *M | *m) expected_size=$((${IP_CXL_MAPSIZE%[Mm]} * 1024 * 1024)) ;;
+    *) expected_size=$((IP_CXL_MAPSIZE)) ;;
+    esac
+    for h in "${IP_CXL_SEL[@]}"; do
+        mid=$(ip_cxl_mid_for "$h" || true)
+        [ -n "$mid" ] || {
+            echo "$h: no TUN machine_id" >&2
+            return 1
+        }
+        case "$seen" in *" $mid "*)
+            echo "duplicate machine_id=$mid" >&2
+            return 1
+            ;;
+        esac
+        seen="$seen$mid "
+        rsh "$h" "test -c /dev/dax0.0; pgrep -x tun >/dev/null; \
+            test -S \$HOME/$REMOTE_DIR/tun.metrics.sock; \
+            ip -4 -brief addr show cxl | grep -q '10.0.0.$mid/24'; \
+            ip -o link show cxl | grep -q 'mtu $IP_CXL_MTU'; \
+            grep -q 'len=$expected_size,offset=$expected_offset' \
+              \$HOME/$REMOTE_DIR/ip-cxl-tun.log"
+        echo "$h: machine_id=$mid ip=10.0.0.$mid"
+    done
+    launcher=$(ip_cxl_launcher) || return 1
+    for mid in $(seq 1 "${#IP_CXL_SEL[@]}"); do
+        rsh "$launcher" "ping -I cxl -c 1 -W 3 10.0.0.$mid >/dev/null"
+    done
+    echo "IP_CXL_LAUNCHER=$launcher"
+}
+
+ip_cxl_install_keys() {
+    local launcher pub h
+    launcher=$(ip_cxl_launcher) || {
+        echo "no TUN host has machine_id=1" >&2
+        return 1
+    }
+    rsh "$launcher" "mkdir -p \$HOME/$REMOTE_DIR/.ip-cxl && chmod 700 \$HOME/$REMOTE_DIR/.ip-cxl; \
+        rm -f \$HOME/$REMOTE_DIR/.ip-cxl/id_ed25519 \$HOME/$REMOTE_DIR/.ip-cxl/id_ed25519.pub; \
+        ssh-keygen -q -t ed25519 -N '' -C '$IP_CXL_MARKER' \
+          -f \$HOME/$REMOTE_DIR/.ip-cxl/id_ed25519"
+    pub=$(rsh "$launcher" "cat \$HOME/$REMOTE_DIR/.ip-cxl/id_ed25519.pub")
+    for h in "${IP_CXL_SEL[@]}"; do
+        rsh "$h" "mkdir -p \$HOME/$REMOTE_DIR/.ip-cxl; \
+            touch \$HOME/.ssh/authorized_keys && chmod 600 \$HOME/.ssh/authorized_keys; \
+            grep -v ' $IP_CXL_MARKER\$' \$HOME/.ssh/authorized_keys \
+              > \$HOME/$REMOTE_DIR/.ip-cxl/authorized_keys.clean || true; \
+            cp \$HOME/$REMOTE_DIR/.ip-cxl/authorized_keys.clean \$HOME/.ssh/authorized_keys; \
+            printf '%s\\n' '$pub' >> \$HOME/.ssh/authorized_keys"
+    done
+    echo "IP_CXL_LAUNCHER=$launcher"
+}
+
+ip_cxl_remove_keys() {
+    local h
+    for h in "${IP_CXL_SEL[@]}"; do
+        rsh "$h" "if [ -f \$HOME/.ssh/authorized_keys ]; then \
+            grep -v ' $IP_CXL_MARKER\$' \$HOME/.ssh/authorized_keys \
+              > \$HOME/$REMOTE_DIR/authorized_keys.ip-cxl-clean || true; \
+            cp \$HOME/$REMOTE_DIR/authorized_keys.ip-cxl-clean \$HOME/.ssh/authorized_keys; \
+            rm -f \$HOME/$REMOTE_DIR/authorized_keys.ip-cxl-clean; fi; \
+            rm -rf \$HOME/$REMOTE_DIR/.ip-cxl" || true
+    done
+}
+
+# ip_cxl_ctl <up|check|keys|down> [num-hosts]
+ip_cxl_ctl() {
+    local action="${1:-check}" n="${2:-${#HOSTS[@]}}" h helper rc=0
+    [ "$n" -ge 2 ] && [ "$n" -le "${#HOSTS[@]}" ] || {
+        echo "IP-over-CXL needs 2..${#HOSTS[@]} hosts (got $n)" >&2
+        return 2
+    }
+    IP_CXL_SEL=("${HOSTS[@]:0:$n}")
+
+    case "$action" in
+    up)
+        helper=$(mktemp -d)
+        write_ip_cxl_up_helper "$helper/hybrid_up.sh"
+        write_ip_cxl_ssh_helper "$helper/ip_cxl_ssh.sh"
+        for h in "${IP_CXL_SEL[@]}"; do
+            rsh "$h" "mkdir -p \$HOME/$REMOTE_DIR"
+            rcp "$helper/hybrid_up.sh" "$h" "$REMOTE_DIR/hybrid_up.sh"
+            rcp "$helper/ip_cxl_ssh.sh" "$h" "$REMOTE_DIR/ip_cxl_ssh.sh"
+        done
+        rm -rf "$helper"
+        local pids=()
+        for h in "${IP_CXL_SEL[@]}"; do
+            (rsh "$h" "cd \$HOME/$REMOTE_DIR && \
+                env CXL_MAPOFFSET=$IP_CXL_OFFSET CXL_MAPSIZE=$IP_CXL_MAPSIZE \
+                CXL_MTU=$IP_CXL_MTU bash hybrid_up.sh $n") &
+            pids+=("$!")
+        done
+        for p in "${pids[@]}"; do wait "$p" || rc=1; done
+        if [ "$rc" != 0 ]; then
+            echo "IP-over-CXL bridge startup failed; inspect $REMOTE_DIR/ip-cxl-tun.log on each host." >&2
+            return 1
+        fi
+        ip_cxl_check
+        ip_cxl_install_keys
+        ;;
+    check) ip_cxl_check ;;
+    keys)
+        ip_cxl_check
+        ip_cxl_install_keys
+        ;;
+    down)
+        ip_cxl_remove_keys
+        for h in "${IP_CXL_SEL[@]}"; do
+            rsh "$h" "pkill -x tun || true; rm -f \$HOME/$REMOTE_DIR/tun.metrics.sock" || true
+        done
+        ;;
+    *)
+        echo "usage: ip_cxl_ctl {up|check|keys|down} [num-hosts]" >&2
+        return 2
+        ;;
+    esac
+}
+
+# ---------------------------------------------------------------------------
 # execution mode
 # ---------------------------------------------------------------------------
 CLUSTER=0
 if [ "$MODE" = cluster ] || [ "$MODE" = auto ]; then
-    if [ -f "$SCRIPT_DIR/common.sh" ]; then
-        _saved_results_dir="$RESULTS_DIR"
-        # shellcheck source=/dev/null
-        source "$SCRIPT_DIR/common.sh"
-        set +e # common.sh turns on -e, which fights per-run error handling
-        RESULTS_DIR="$_saved_results_dir"
-        if [ "$MODE" = cluster ]; then
-            CLUSTER=1
-        elif rsh "${HOSTS[0]}" true >/dev/null 2>&1; then
-            CLUSTER=1
-        fi
+    cluster_config
+    if [ "$MODE" = cluster ]; then
+        CLUSTER=1
+    elif rsh "${HOSTS[0]}" true >/dev/null 2>&1; then
+        CLUSTER=1
     fi
 fi
 [ "$MODE" = local ] && CLUSTER=0
 
 if [ "$CLUSTER" = 1 ]; then
-    # Remote runs `cd $REMOTE_DIR` first (as run.sh does), so binaries and data
-    # are addressed relative to that directory on every host.
+    # Remote runs `cd $REMOTE_DIR` first, so binaries and data are addressed
+    # relative to that directory on every host.
     NHOSTS_AVAIL=${#HOSTS[@]}
     DATA_ROOT="data"
     BIN_ROOT="."
-    TARGET_TRIPLE=${TARGET:-x86_64-unknown-linux-musl}
 else
     NHOSTS_AVAIL=1
     DATA_ROOT="$DATA_DIR"
@@ -809,7 +1038,7 @@ launch_cluster() {
 launch_ip_cxl() {
     local label="$1" ranks="$2" cmdline="$3"
     local launcher hostlist="localhost" i check_output logf t0 t1 rc collective_opts=""
-    check_output=$(bash "$SCRIPT_DIR/ip_cxl.sh" check "$NHOSTS_AVAIL" 2>/dev/null)
+    check_output=$(ip_cxl_ctl check "$NHOSTS_AVAIL" 2>/dev/null)
     launcher=$(echo "$check_output" | awk -F= '/^IP_CXL_LAUNCHER=/{print $2; exit}')
     [ -n "$launcher" ] || { log "FATAL: IP-over-CXL TUN is not ready"; echo "0 255"; return; }
     for i in $(seq 2 "$ranks"); do hostlist="$hostlist,10.0.0.$i"; done
@@ -858,7 +1087,14 @@ setup_mpi_ssh() {
             rm -f \$HOME/$REMOTE_DIR/authorized_keys.mpi-clean; \
             printf '%s\\n' '$pub' >> \$HOME/.ssh/authorized_keys" || return 1
     done
-    rcp "$SCRIPT_DIR/ip_cxl_ssh.sh" "$launcher" "$REMOTE_DIR/ip_cxl_ssh.sh" || return 1
+    local helper_dir
+    helper_dir=$(mktemp -d)
+    write_ip_cxl_ssh_helper "$helper_dir/ip_cxl_ssh.sh"
+    rcp "$helper_dir/ip_cxl_ssh.sh" "$launcher" "$REMOTE_DIR/ip_cxl_ssh.sh" || {
+        rm -rf "$helper_dir"
+        return 1
+    }
+    rm -rf "$helper_dir"
     rsh "$launcher" "chmod +x \$HOME/$REMOTE_DIR/ip_cxl_ssh.sh"
 }
 
@@ -1346,15 +1582,15 @@ stage_run() {
             exit 1
         else
             if ! IP_CXL_OFFSET="$IP_CXL_OFFSET" IP_CXL_MAPSIZE="$IP_CXL_MAPSIZE" \
-                    bash "$SCRIPT_DIR/ip_cxl.sh" up "$NHOSTS_AVAIL"; then
+                    ip_cxl_ctl up "$NHOSTS_AVAIL"; then
                 log "FATAL: could not configure IP-over-CXL TUN interfaces"
-                log "Run IP_CXL_INTERACTIVE=1 scripts/ip_cxl.sh up $NHOSTS_AVAIL once, then rerun."
+                log "Run IP_CXL_INTERACTIVE=1 scripts/paper_bench.sh ip-cxl up once, then rerun."
                 exit 1
             fi
-            trap 'bash "$SCRIPT_DIR/ip_cxl.sh" down "$NHOSTS_AVAIL" >/dev/null 2>&1 || true' \
+            trap 'ip_cxl_ctl down "$NHOSTS_AVAIL" >/dev/null 2>&1 || true' \
                 EXIT INT TERM
             bench_ip_cxl
-            bash "$SCRIPT_DIR/ip_cxl.sh" down "$NHOSTS_AVAIL" >/dev/null 2>&1 || true
+            ip_cxl_ctl down "$NHOSTS_AVAIL" >/dev/null 2>&1 || true
             trap - EXIT INT TERM
         fi
     fi
@@ -1388,8 +1624,15 @@ run) stage_run ;;
 csv) CSV="$RESULTS_DIR/bench.csv"; summary ;;
 plan) PLAN_ONLY=1; stage_run ;;
 all) stage_fetch; stage_build; stage_run ;;
+ip-cxl)
+    # Manual control of the IP-over-CXL bridge. `run` brings it up and tears it
+    # down on its own; this is for bringing it up once interactively when the
+    # sudo rule needs a password, and for inspecting or cleaning up afterwards.
+    cluster_config
+    ip_cxl_ctl "${2:-check}" "${3:-${#HOSTS[@]}}"
+    ;;
 *)
-    log "usage: paper_bench.sh [all|fetch|build|run|plan|csv]"
+    log "usage: paper_bench.sh [all|fetch|build|run|plan|csv|ip-cxl {up|check|keys|down} [hosts]]"
     exit 1
     ;;
 esac
