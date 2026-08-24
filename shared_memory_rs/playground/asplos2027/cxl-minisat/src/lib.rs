@@ -3,12 +3,11 @@ extern crate log;
 use crate::formula::Lit;
 use crate::sat::minisat::budget::Budget;
 use crate::sat::*;
-use mpi::topology::Communicator;
+use crate::util::{all_reduce, on_fabric_id};
 use shm_cxl::utils::timestamps::{
-    IpCxlMetricsGuard, ip_cxl_metrics_requested, print_bench_metrics, print_bench_metrics_value,
-    reset_bench_metrics,
+    ip_cxl_metrics_requested, print_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
+    IpCxlMetricsGuard,
 };
-use std::cmp::max;
 use std::{fs, io, path};
 use time;
 
