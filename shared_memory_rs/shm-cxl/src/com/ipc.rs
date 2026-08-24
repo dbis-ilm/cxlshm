@@ -469,6 +469,48 @@ impl CXLIpc {
             spins.wait();
         }
     }
+
+    pub fn try_pop_any_all_slice(&mut self) -> Result<Option<(PeerID, Vec<RBSlice>)>> {
+        trace!("CXLIpc::try_pop_any_slice()");
+        let n = self.n_hosts as usize;
+        for i in 0..n {
+            let peer = (self.rr_cursor + i) % n;
+            if CXLIpc::is_this_machine((peer + 1) as u16) {
+                continue;
+            }
+            let reader = match self.readers[peer].as_mut() {
+                Some(r) => r,
+                None => continue,
+            };
+            match reader.try_pop_all_slice() {
+                Ok(slice) => {
+                    self.rr_cursor = (peer + 1) % n;
+                    return Ok(Some((PeerID::from_machine_id(peer as u16), slice)));
+                }
+                Err(RingError::Empty) => continue,
+                Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn await_any_all_slice(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Vec<RBSlice>)> {
+        trace!("CXLIpc::await_any_slice_all(timeout={timeout:?})");
+        let start = Instant::now();
+        let mut spins = SpinCounter::new();
+        loop {
+            if let Some(r) = self.try_pop_any_all_slice()? {
+                return Ok(r);
+            }
+
+            if let Some(t) = timeout {
+                if start.elapsed() >= t {
+                    return Err(anyhow!("ipc await: timeout"));
+                }
+            }
+            spins.wait();
+        }
+    }
 }
 
 unsafe impl Send for CXLIpc {}

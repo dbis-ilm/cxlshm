@@ -388,14 +388,15 @@ fn main() {
                 // never-ending await would retain all idle spins until the
                 // next packet and make a before/after benchmark snapshot
                 // inherit spins from an earlier run.
-                match ipc.await_any_slice(Some(Duration::from_millis(1))) {
-                    Ok(packet) => {
-                        let buf = packet.1.as_slice();
+                match ipc.await_any_all_slice(Some(Duration::from_millis(1))) {
+                    Ok(packets) => {
+                        let buf = packets.1.as_slice();
+                        for i in 0..packets.1.len() {
+                            tun_writer.write_all(packets.1[i].as_slice()).unwrap();
 
-                        tun_writer.write_all(buf).unwrap();
-
-                        rx_bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
-                        rx_packets.fetch_add(1, Ordering::Relaxed);
+                            rx_bytes.fetch_add(buf.len() as u64, Ordering::Relaxed);
+                            rx_packets.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                     Err(_timeout) => {}
                 }

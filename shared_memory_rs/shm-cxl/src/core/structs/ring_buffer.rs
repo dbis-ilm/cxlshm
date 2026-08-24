@@ -436,6 +436,48 @@ impl CXLRingBuffer {
 
         Ok(entry)
     }
+
+    /// Pop a slice of size up to `params.slot_size_cl` from the rb if able
+    pub fn try_pop_all_slice(&mut self) -> Result<Vec<RBSlice>, RingError> {
+        //trace!(
+        //    "[{:#}] CXLRingBuffer::try_pop_slice()",
+        //    Cacheline::ptr_to_offset(self.base_cl)
+        //);
+        if self.is_empty() {
+            return Err(RingError::Empty);
+        }
+
+        let elems = self.idx_tail() - self.idx_head();
+        let mut v = Vec::with_capacity(elems);
+
+        for _i in 0..elems {
+            let head_idx = self.idx_head() * self.options.slot_size_cl;
+            let slot_cl = unsafe { self.slots().add(head_idx) };
+            let cl = cxl_read_cacheline_sync(slot_cl);
+            if cl.d[0] != 0x1010 {
+                panic!("Something went wrong. Packet header is broken");
+            }
+            // First CL contains packet information
+            let len = cl.d[1] as usize;
+
+            let data_cl = unsafe { slot_cl.add(1) };
+
+            range_invalidate(data_cl, len.div_ceil(64));
+
+            v.push(RBSlice {
+                ptr: data_cl as *const u8,
+                len,
+            });
+        }
+
+        //debug!("head_idx {head_idx} -> [{}] {:02X?}...", Cacheline::ptr_to_offset(slot_cl), &entry.as_slice()[..8]);
+
+        // Update state
+        self.local_head_counter = self.local_head_counter.wrapping_add(1);
+        cxl_write_flush!((self.head_cl(), self.local_head_counter));
+
+        Ok(v)
+    }
 }
 
 impl CXLSharedState for CXLRingBuffer {
