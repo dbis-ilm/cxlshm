@@ -200,7 +200,7 @@ impl CXLBarrier {
                 }
                 spins.wait();
             }
-            
+
             cxl_write_sync!((self.start_cl(), 0, g)); // release all waiting
         } else {
             debug!(
@@ -230,7 +230,7 @@ impl CXLSharedState for CXLBarrier {
         self.options.required_cachelines()
     }
     fn get_cxl_type_id() -> u64 {
-        0x34567321
+        0xb4331e3
     }
 }
 

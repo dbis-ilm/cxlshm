@@ -3,7 +3,7 @@ use crate::allocator::opts::MemManager;
 use crate::com::ComOptions;
 use crate::com::opts::ComManager;
 use crate::core::host::{LEADER_ID, PeerID};
-use crate::core::{Cacheline, ShmOffset};
+use crate::core::{Cacheline, ShmOffset, set_global_offset};
 use crate::cxl::{CXLSharedState, CXLSharedStateHeader};
 use crate::utils::init_n_host_ids;
 use log::debug;
@@ -67,6 +67,11 @@ impl RuntimeContext {
     #[inline]
     pub fn offset_to_cl(&self, offset: ShmOffset) -> *mut Cacheline {
         unsafe { (self.mem_offset as *mut Cacheline).add(offset as usize) }
+    }
+
+    #[inline]
+    pub fn is_leader(&self) -> bool {
+        self.machine_id.machine_id == LEADER_ID as u16
     }
 }
 
@@ -176,15 +181,14 @@ pub fn create_shared_memory_segment(
         machine_id: PeerID::from_machine_id(machine_id),
         recover_magic: 0, // TODO
     };
+    set_global_offset(base_cl as u64);
 
     // Next is com followed by mem
-    let (header, com) = if machine_id == 1 {
+    let (header, com) = if context.is_leader() {
         // First Element is the header
         let header_cl = base_cl;
         let header = CXLSharedStateHeader::init(header_cl, size, options.num_hosts as u16);
-        let mut next_cl = unsafe { header_cl.add(header.required_cxl_shared_state_cachelines()) };
-
-        // TODO After the header we should put the serialized config here!
+        let next_cl = unsafe { header_cl.add(header.required_cxl_shared_state_cachelines()) };
 
         // Init com
         let com = ComManager::init(next_cl, options, &context);
@@ -198,9 +202,7 @@ pub fn create_shared_memory_segment(
         (header, com)
     } else {
         let header = CXLSharedStateHeader::blocking_from_cl_sync(base_cl);
-        let mut next_cl = unsafe { base_cl.add(header.required_cxl_shared_state_cachelines()) };
-
-        // TODO header should tell us the size of the serialized config
+        let next_cl = unsafe { base_cl.add(header.required_cxl_shared_state_cachelines()) };
 
         // Doenst work yet without this timeout
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -265,7 +267,7 @@ impl CXLSharedState for CXLSharedMemSegment {
         //}
     }
     fn get_cxl_type_id() -> u64 {
-        0x1981
+        0x11211
     }
 }
 

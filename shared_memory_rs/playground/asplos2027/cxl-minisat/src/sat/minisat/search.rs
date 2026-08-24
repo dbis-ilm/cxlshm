@@ -5,9 +5,7 @@ use self::util::*;
 use super::budget::Budget;
 use crate::sat;
 use crate::sat::formula::{assignment::*, clause::*, LBool, Lit, LitMap, Var};
-use mpi::point_to_point::Destination;
-use mpi::point_to_point::Source;
-use mpi::traits::Communicator;
+use crate::util::{broadcast_termination, check_termination, probe_for_clauses, share_clause};
 
 mod backtrack;
 pub mod clause_db;
@@ -193,7 +191,6 @@ pub struct SearchCtx {
     heur: DecisionHeuristic,
     analyze: AnalyzeContext,
     simp: SimplifyGuard,
-    pub comm: mpi::topology::SimpleCommunicator,
 }
 
 impl SearchCtx {
@@ -201,7 +198,6 @@ impl SearchCtx {
         db_set: clause_db::ClauseDBSettings,
         heur_set: DecisionHeuristicSettings,
         ccmin_mode: CCMinMode,
-        comm: mpi::topology::SimpleCommunicator,
     ) -> Self {
         SearchCtx {
             stats: Stats::default(),
@@ -209,7 +205,6 @@ impl SearchCtx {
             heur: DecisionHeuristic::new(heur_set),
             analyze: AnalyzeContext::new(ccmin_mode),
             simp: SimplifyGuard::new(),
-            comm,
         }
     }
 
@@ -308,7 +303,7 @@ impl SearchCtx {
 
         if learnt.bump() {
             info!(
-                "| {:9} | {:7} {:8} {:8} | {:8} {:8} {:6.0} | {:6.3} % |",
+                "| {:9} | {:7} {:8} {:8} | {:8} {:8} {:6.0} | {:6.3} % | {} / {}",
                 self.stats.conflicts,
                 self.heur.dec_vars - bt.assigns.number_of_ground_assigns(),
                 self.db.stats.num_clauses,
@@ -316,7 +311,9 @@ impl SearchCtx {
                 learnt.border() as u64,
                 self.db.stats.num_learnts,
                 (self.db.stats.learnts_literals as f64) / (self.db.stats.num_learnts as f64),
-                progress_estimate(&bt.assigns) * 100.0
+                progress_estimate(&bt.assigns) * 100.0,
+                self.stats.shared_clauses,
+                self.stats.learned_clauses_from_sharing,
             );
         }
 
@@ -335,54 +332,9 @@ impl SearchCtx {
         // We dont care for now
 
         // -- Share
-        let len = clause.len() as i32;
-        let data: Vec<i32> = clause.iter().map(|l| l.0 as i32).collect();
-
-        //Send to peers
-        let rank = self.comm.rank();
-        let size = self.comm.size();
-        for dest in 0..size {
-            if dest != rank {
-                let process = self.comm.process_at_rank(dest);
-                process.send_with_tag(&[len], TAG_CLAUSE);
-                process.send_with_tag(&data[..], TAG_CLAUSE);
-            }
+        if share_clause(clause) {
+            self.stats.shared_clauses += clause.len() as u64;
         }
-
-        self.stats.shared_clauses += clause.len() as u64;
-    }
-
-    pub fn broadcast_termination(&self) {
-        println!("Found SAT -> Broadcast stop");
-        let signal = [1i32];
-        for dest in 0..self.comm.size() {
-            if dest != self.comm.rank() {
-                self.comm
-                    .process_at_rank(dest)
-                    .send_with_tag(&signal, TAG_TERMINATION);
-            }
-        }
-    }
-
-    pub fn check_termination(&self) -> bool {
-        for src in 0..self.comm.size() {
-            if src != self.comm.rank() {
-                if let Some(_) = self
-                    .comm
-                    .process_at_rank(src)
-                    .immediate_probe_with_tag(TAG_TERMINATION)
-                {
-                    let mut signal = [0i32; 1];
-                    self.comm
-                        .process_at_rank(src)
-                        .receive_into_with_tag(&mut signal, TAG_TERMINATION);
-                    if signal[0] == 1 {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
     }
 }
 
@@ -398,12 +350,11 @@ impl Searcher {
         db_set: clause_db::ClauseDBSettings,
         heur_set: DecisionHeuristicSettings,
         ccmin_mode: CCMinMode,
-        comm: mpi::topology::SimpleCommunicator,
     ) -> Self {
         Searcher {
             settings,
             bt: backtrack::BacktrackableFormula::new(),
-            ctx: SearchCtx::new(db_set, heur_set, ccmin_mode, comm),
+            ctx: SearchCtx::new(db_set, heur_set, ccmin_mode),
         }
     }
 
@@ -467,29 +418,9 @@ impl Searcher {
 
     /// Add learned clauses from other peers to our knowledge base
     pub fn maybe_learn_from_peers(&mut self) {
-        let rank = self.ctx.comm.rank();
-        let size = self.ctx.comm.size();
-
-        for src in 0..size {
-            if src != rank {
-                let process = self.ctx.comm.process_at_rank(src);
-
-                let mut rank_lit_buffer = vec![];
-                while let Some(_) = process.immediate_probe_with_tag(TAG_CLAUSE) {
-                    let mut len_buf = [0i32; 1];
-                    process.receive_into_with_tag(&mut len_buf, TAG_CLAUSE);
-                    let len = len_buf[0] as usize;
-
-                    let mut lits_buf = vec![0i32; len];
-                    process.receive_into_with_tag(&mut lits_buf[..], TAG_CLAUSE);
-
-                    lits_buf
-                        .iter()
-                        .for_each(|&i| rank_lit_buffer.push(Lit(i as u32)));
-                }
-                self.add_clause(&rank_lit_buffer);
-                self.ctx.stats.learned_clauses_from_sharing += rank_lit_buffer.len() as u64;
-            }
+        if let Some(clauses) = probe_for_clauses() {
+            self.add_clause(&clauses);
+            self.ctx.stats.learned_clauses_from_sharing += clauses.len() as u64;
         }
     }
 
@@ -530,17 +461,15 @@ impl Searcher {
             match self.search_loop(conflicts_to_go, budget, &mut learnt, assumptions) {
                 LoopRes::Restart => {
                     curr_restarts += 1;
-                    if self.ctx.check_termination() {
-                        println!("Someone else found SAT");
+                    if check_termination() {
                         return SearchRes::UnSAT(self.stats());
                     }
-                    // Gather clauses from other hosts here!
                     self.maybe_learn_from_peers();
                 }
 
                 LoopRes::SAT => {
                     let stats = self.stats();
-                    self.ctx.broadcast_termination();
+                    broadcast_termination();
                     return SearchRes::SAT(self.bt.assigns, stats);
                 }
 

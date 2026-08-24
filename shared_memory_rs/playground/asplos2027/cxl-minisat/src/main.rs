@@ -53,23 +53,6 @@ fn main() {
 
         .get_matches();
 
-    {
-        let mut builder = env_logger::Builder::new();
-        builder.format(|buf, record| writeln!(buf, "{}", record.args()));
-        builder.filter(
-            None,
-            matches
-                .value_of("verb")
-                .map(|v| match v {
-                    "1" => log::LevelFilter::Info,
-                    "2" => log::LevelFilter::Trace,
-                    _ => log::LevelFilter::Off,
-                })
-                .unwrap_or(log::LevelFilter::Info),
-        );
-        builder.init();
-    }
-
     let main = cxl_minisat::MainOptions {
         strict: matches.is_present("strict"),
         pre: !matches.is_present("no-pre"),
