@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use cxl_stencil::dist_exchange::run_dist_exchange_timed;
 use cxl_stencil::{
-    checksum, idx, run_dist_timed, run_dist_timed_opt, run_serial_timed, run_threads_timed,
+    checksum, idx, run_dist_timed, run_dist_timed_opt_opt, run_dist_timed_opt, run_serial_timed, run_threads_timed,
 };
 use shm_cxl::core::host::get_machine_id;
 use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
@@ -45,6 +45,7 @@ fn main() {
         Some("threads") => ("threads", 1),
         Some("dist") => ("dist", 1),
         Some("dist-opt") => ("dist-opt", 1),
+        Some("dist-opt-opt") => ("dist-opt-opt", 1),
         Some("dist-exchange") => ("dist-exchange", 1),
         _ => ("threads", 0),
     };
@@ -134,6 +135,34 @@ fn main() {
                 }
             }
         }
+        "dist-opt-opt" => {
+            let expected_hosts = positional
+                .get(arg_base + 3)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(3);
+            let (result, kernel) = run_dist_timed_opt_opt(rows, cols, steps, expected_hosts);
+            let elapsed = timer.elapsed();
+            let myid = get_machine_id();
+
+            println!(
+                "mode=dist host={myid} rows={rows} cols={cols} steps={steps} hosts={expected_hosts}"
+            );
+            println!("elapsed: {:.3?}", elapsed);
+            println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
+
+            if let Some(grid) = result {
+                let sum = checksum(&grid);
+                if !sum.is_finite() || grid.iter().any(|value| !value.is_finite()) {
+                    eprintln!("FAIL: optimized distributed stencil produced non-finite values");
+                }
+                println!("checksum: {:.6}", sum);
+                println!("center: {:.6}", grid[idx(rows / 2, cols / 2, cols)]);
+
+                if should_print {
+                    print_grid(&grid, rows, cols);
+                }
+            }
+        }
         "dist-exchange" => {
             let expected_hosts = positional
                 .get(arg_base + 3)
@@ -177,7 +206,7 @@ fn main() {
             }
         }
     }
-    if !matches!(mode, "dist" | "dist-opt" | "dist-exchange") {
+    if !matches!(mode, "dist" | "dist-opt" | "dist-opt-opt" | "dist-exchange") {
         print_bench_metrics();
     }
 }

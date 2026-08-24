@@ -17,7 +17,6 @@ use std::io::prelude::*;
 use std::os::fd::IntoRawFd;
 use std::path::Path;
 use std::process;
-use std::thread;
 use std::time;
 
 pub const DEFAULT_DEVDAX_PATH: &str = "/dev/dax0.0";
@@ -358,7 +357,8 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     }
 
     if myhostid == 0 {
-        thread::sleep(time::Duration::from_millis(1)); //wait till all are polling
+        // The acknowledgement loop above is a real rendezvous, so there is no
+        // longer anything to wait out here.
         cxl_write_sync!((start_syncdata, 0, DISCOVERY_RELEASE));
     } else {
         sync_end = now_nsec() + time_to_stabilize_ns;
