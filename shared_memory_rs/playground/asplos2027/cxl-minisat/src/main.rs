@@ -14,6 +14,9 @@ fn main() {
         .version(&crate_version!()[..])
         .about("Minisat reimplementation in Rust; adapated to use MPI and CXL shared memory")
 
+        // Can be either MPI or CXL if used
+        .arg(clap::Arg::with_name("fabric").long("fabric").takes_value(true))
+
         .arg(clap::Arg::with_name("verb").long("verb").takes_value(true).possible_values(&ls012).help("Verbosity level (0=silent, 1=some, 2=more)"))
         .arg(clap::Arg::with_name("core").long("core").help("Use core solver"))
         .arg(clap::Arg::with_name("strict").long("strict").help("Validate DIMACS header during parsing"))
@@ -60,6 +63,7 @@ fn main() {
         in_path: path::PathBuf::from(matches.value_of("input").unwrap()),
         out_path: matches.value_of("output").map(|x| path::PathBuf::from(x)),
         dimacs_path: matches.value_of("dimacs").map(|x| path::PathBuf::from(x)),
+        fabric: matches.value_of("fabric").unwrap_or("None").to_owned(),
     };
 
     let solver = {

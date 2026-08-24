@@ -3,7 +3,7 @@ extern crate log;
 use crate::formula::Lit;
 use crate::sat::minisat::budget::Budget;
 use crate::sat::*;
-use crate::util::{all_reduce, on_fabric_id};
+use crate::util::{all_reduce, create_cxl_transport, create_mpi_transport, on_fabric_id};
 use shm_cxl::utils::timestamps::{
     ip_cxl_metrics_requested, print_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
     IpCxlMetricsGuard,
@@ -20,7 +20,7 @@ pub enum SolverOptions {
     Simp(minisat::SimpSettings),
 }
 
-#[derive(Debug)]
+
 pub struct MainOptions {
     pub strict: bool,
     pub pre: bool,
@@ -28,14 +28,18 @@ pub struct MainOptions {
     pub in_path: path::PathBuf,
     pub out_path: Option<path::PathBuf>,
     pub dimacs_path: Option<path::PathBuf>,
+    pub fabric: String,
 }
 
 pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<()> {
     reset_bench_metrics();
 
     // --- Fabric Init
-    //create_mpi_transport();
-    //create_cxl_transport();
+    match main_opts.fabric.as_str() {
+        "MPI" => create_mpi_transport(),
+        "CXL" => create_cxl_transport(),
+        _ => {}
+    }
 
     // -- Solve
     let local_result = match solver_opts {

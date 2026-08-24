@@ -179,7 +179,6 @@ impl Fabric for TransportVariant {
             }
         }
     }
-
     fn probe_for_clauses(&mut self) -> Option<Vec<Lit>> {
         match self {
             TransportVariant::NoTransport => {
@@ -236,6 +235,7 @@ impl Fabric for TransportVariant {
         }
     }
 
+
     fn check_termination(&self) -> bool {
         let res = match self {
             TransportVariant::NoTransport => false,
@@ -269,7 +269,6 @@ impl Fabric for TransportVariant {
         }
         res
     }
-
     fn broadcast_termination(&self) {
         match self {
             TransportVariant::NoTransport => {
@@ -292,6 +291,7 @@ impl Fabric for TransportVariant {
             }
         }
     }
+
 
     fn all_reduce(&self, local_result: LocalResult) {
         match self {

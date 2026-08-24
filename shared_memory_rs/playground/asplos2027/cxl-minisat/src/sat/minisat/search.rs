@@ -541,6 +541,8 @@ impl Searcher {
                 self.try_garbage_collect();
             }
 
+            // Issue async learning?
+
             match self
                 .ctx
                 .decide(&mut self.bt.assigns, &self.bt.ca, assumptions)

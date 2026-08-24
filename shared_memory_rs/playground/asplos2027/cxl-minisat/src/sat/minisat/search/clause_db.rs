@@ -301,3 +301,14 @@ fn retain_clause(clause: &mut Clause, assigns: &Assignment) {
         }
     }
 }
+
+
+pub fn async_learning(){
+    // Local counter increment
+    // If 10 Do
+    // - State 1
+    // - Issue invalidates
+    //
+    // - State 2
+    // - Fetch new clauses?
+}
