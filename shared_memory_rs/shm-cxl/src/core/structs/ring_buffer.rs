@@ -8,22 +8,20 @@
 //!
 
 use crate::core::{
-    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush, range_flush,
-    range_invalidate, store_fence,
+    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush, invalidate, load_and_store_fence, prefetch_into_l0, range_flush, range_invalidate, range_invalidate_sync, store_fence,
 };
 use crate::cxl::{CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync};
+use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::{debug, trace};
 use std::alloc::Layout;
+use std::slice;
 use std::sync::Arc;
-use crate::cxl_v2::CXLSizedObject;
-
 
 // ------------------------------------------------------
 // CXLRBParams
 // ------------------------------------------------------
-
 
 pub const DEFAULT_RING_CAPACITY: usize = 128;
 pub const DEFAULT_SLOT_SIZE: usize = 1;
@@ -51,18 +49,16 @@ impl CXLRBParams {
     }
 }
 
-impl CXLSizedObject  for CXLRBParams {
+impl CXLSizedObject for CXLRBParams {
     fn required_cachelines(&self) -> usize {
         // Meta + Head_idx + Tail_idx + (capacity * slot size)
         3 + (self.capacity * self.slot_size_cl)
     }
 }
 
-
 // ------------------------------------------------------
 // CXLRingBuffer
 // ------------------------------------------------------
-
 
 // TODO if i would be better at rust i could find out how i could use [u8] instead of this thing...
 pub struct RBSlice {
@@ -107,6 +103,8 @@ pub struct CXLRingBuffer {
     local_head_counter: u64,
 
     pub options: CXLRBParams,
+
+    internal_state: u32,
 }
 
 impl CXLRingBuffer {
@@ -181,6 +179,7 @@ impl CXLRingBuffer {
             local_tail_counter: 0,
             local_head_counter: 0,
             options,
+            internal_state: 0,
         };
         rb.clear_sync();
         rb
@@ -200,6 +199,7 @@ impl CXLRingBuffer {
                 local_tail_counter: 0,
                 local_head_counter: 0,
                 options,
+                internal_state: 0,
             };
             rb.local_head_counter = cxl_read_cacheline_sync(rb.head_cl()).d[0];
             rb.local_tail_counter = cxl_read_cacheline_sync(rb.tail_cl()).d[0];
@@ -207,7 +207,7 @@ impl CXLRingBuffer {
         })
     }
 
-    ///
+    /// Check local state first, then reads from remote state to be sure that its really empty
     pub fn is_empty(&mut self) -> bool {
         if self.local_tail_counter == self.local_head_counter {
             let counter = cxl_read_cacheline_sync(self.tail_cl()).d[0];
@@ -219,7 +219,7 @@ impl CXLRingBuffer {
         false
     }
 
-    ///
+    /// Check local state first, then reads from remote state to be sure that its really full
     pub fn is_full(&mut self) -> bool {
         if (self
             .local_tail_counter
@@ -238,7 +238,7 @@ impl CXLRingBuffer {
         false
     }
 
-    ///
+    /// Add an element into the buffer if there is an empty slot
     pub fn try_push(&mut self, entry: &Cacheline) -> Result<(), RingError> {
         //trace!(
         //  "[{:#}] CXLRingBuffer::try_push()",
@@ -280,6 +280,81 @@ impl CXLRingBuffer {
         cxl_write_flush!((self.head_cl(), self.local_head_counter));
 
         Ok(cl)
+    }
+
+
+    /// EXPERIMENTAL
+    /// Returns all available messages as a single slice.
+    /// Race conditions will happen when writes are still faster
+    pub fn try_pop_all(&mut self) -> Result<&[Cacheline], RingError> {
+        //trace!(
+        //    "[{:#}] CXLRingBuffer::try_pop()",
+        //    Cacheline::ptr_to_offset(self.base_cl)
+        //);
+
+        if self.is_empty() {
+            return Err(RingError::Empty);
+        }
+
+        // Assemble slice
+        let start_slot_cl = unsafe { self.slots().add(self.idx_head()) };
+        let elems = self.idx_tail() - self.idx_head();
+        range_invalidate(start_slot_cl, elems);
+
+        // Update state
+        self.local_head_counter = self.local_head_counter.wrapping_add(elems as u64);
+        cxl_write_flush!((self.head_cl(), self.local_head_counter));
+
+        // This could lead to race conditions for sure but avoids copies...
+        let s = unsafe { slice::from_raw_parts(start_slot_cl, elems) };
+
+        load_and_store_fence();
+
+        Ok(s)
+    }
+
+    /// Experimental
+    /// A different version that goes through an internal state machine instead of doing a blocking read
+    /// Upon reaching pop state copies the available data
+    pub fn try_pop_all_with_state_machine(&mut self) -> Option<Result<&[Cacheline], RingError>> {
+
+        match self.internal_state {
+            // State 1 - issue invalidate
+            0 => {
+                invalidate(self.tail_cl());
+                self.internal_state = 1;
+            }
+            // State 2 - mfence and prefetch
+            1 => {
+                load_and_store_fence();
+                prefetch_into_l0(self.tail_cl());
+                self.internal_state = 2;
+            }
+            // State 3 - Check
+            _ => {
+                self.internal_state = 0;
+                // Empty check
+                if (unsafe{*self.tail_cl()}).d[0] == self.local_head_counter {
+                    return Some(Err(RingError::Empty));
+                }
+
+                let start_slot_cl = unsafe { self.slots().add(self.idx_head()) };
+                let elems = self.idx_tail() - self.idx_head();
+                range_invalidate(start_slot_cl, elems);
+
+                // Update state
+                self.local_head_counter = self.local_head_counter.wrapping_add(elems as u64);
+                cxl_write_flush!((self.head_cl(), self.local_head_counter));
+
+                // This could lead to race conditions for sure but avoids copies...
+                let s = unsafe { slice::from_raw_parts(start_slot_cl, elems) };
+
+                load_and_store_fence();
+
+                return Some(Ok(s))
+            }
+        }
+        None
     }
 
     // -- slice API
@@ -381,9 +456,9 @@ impl CXLSharedState for CXLRingBuffer {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::allocator::os::OSAlloc;
     use crate::core::Cacheline;
     use crate::core::set_global_offset;
-    use crate::allocator::os::OSAlloc;
     use crate::cxl_write_sync;
     use crate::utils::open_test_cxl_dev;
     use std::thread;
@@ -493,6 +568,61 @@ mod test {
 
             assert!(icmp_msg_slice.eq(icmp_msg_slice));
         }
+    }
+
+    #[test]
+    fn base_pop_all() {
+        let _ = env_logger::try_init();
+
+        let os_alloc = OSAlloc::create();
+
+        set_global_offset(0);
+
+        let mut rb = CXLRingBuffer::new(
+            Arc::new(os_alloc),
+            CXLRBParams::default().with_slot_size_cl(1024),
+        );
+
+        rb.try_push(&Cacheline::from_b0(1)).unwrap();
+        rb.try_push(&Cacheline::from_b0(2)).unwrap();
+
+        let element_slice = rb.try_pop_all().unwrap();
+        assert!(element_slice.len() == 2);
+
+        assert!(element_slice[0].d[0] == 1);
+        assert!(element_slice[1].d[0] == 2);
+    }
+
+    #[test]
+    fn base_pop_all_state() {
+        let _ = env_logger::try_init();
+
+        let os_alloc = OSAlloc::create();
+
+        set_global_offset(0);
+
+        let mut rb = CXLRingBuffer::new(
+            Arc::new(os_alloc),
+            CXLRBParams::default().with_slot_size_cl(1024),
+        );
+
+        rb.try_push(&Cacheline::from_b0(1)).unwrap();
+        rb.try_push(&Cacheline::from_b0(2)).unwrap();
+        rb.try_push(&Cacheline::from_b0(3)).unwrap();
+
+        let s0 = rb.try_pop_all_with_state_machine();
+        assert!(s0 == None);
+        let s1 = rb.try_pop_all_with_state_machine();
+        assert!(s1 == None);
+        let element_slice = rb.try_pop_all_with_state_machine().unwrap().unwrap();
+        assert!(element_slice.len() == 3);
+
+        assert!(element_slice[0].d[0] == 1);
+        assert!(element_slice[1].d[0] == 2);
+        assert!(element_slice[2].d[0] == 3);
+
+        let s0_again = rb.try_pop_all_with_state_machine();
+        assert!(s0_again == None);
     }
 
     #[test]
@@ -624,7 +754,7 @@ mod test {
             );
         });
         let con = thread::spawn(move || {
-            let mut rb = CXLRingBuffer::from_cl_sync(mem_ptr as *mut Cacheline,config).unwrap();
+            let mut rb = CXLRingBuffer::from_cl_sync(mem_ptr as *mut Cacheline, config).unwrap();
             let mut stalled = 0;
             let start = SystemTime::now();
             for _i in 0..target {

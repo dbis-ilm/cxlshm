@@ -28,6 +28,18 @@ pub fn invalidate(ptr: *const Cacheline) {
     }
 }
 
+pub fn prefetch_into_l0(ptr:  *const Cacheline){
+    #[cfg(target_arch = "x86_64")]
+    {
+        unsafe {
+            std::arch::asm!(
+                "prefetch0 [{ptr}]",
+                ptr = in(reg) ptr,
+            );
+        }
+    }
+}
+
 // Fence
 // https://stackoverflow.com/a/27608800
 // Might not be usefull at all...
