@@ -447,7 +447,7 @@ impl CXLRingBuffer {
             return Err(RingError::Empty);
         }
 
-        let elems = self.idx_tail() - self.idx_head();
+        let elems = (self.idx_tail() - self.idx_head()) % self.options.slot_size_cl;
         let mut v = Vec::with_capacity(elems);
 
         for _i in 0..elems {
