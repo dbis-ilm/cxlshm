@@ -28,14 +28,11 @@ pub fn invalidate(ptr: *const Cacheline) {
     }
 }
 
-pub fn prefetch_into_l0(ptr:  *const Cacheline){
+pub fn prefetch_into_l0(ptr: *const Cacheline) {
     #[cfg(target_arch = "x86_64")]
     {
         unsafe {
-            std::arch::asm!(
-                "prefetch0 [{ptr}]",
-                ptr = in(reg) ptr,
-            );
+            std::arch::x86_64::_mm_prefetch::<3>(ptr as *const i8)
         }
     }
 }
