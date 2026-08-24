@@ -377,6 +377,32 @@ impl CXLIpc {
         Ok(None)
     }
 
+    pub fn try_pop_all_from_any_with_state_machine(&mut self) -> Result<Option<(PeerID, Vec<Cacheline>)>> {
+        trace!("CXLIpc::try_pop_any()");
+        let n = self.n_hosts as usize;
+        for i in 0..n {
+            let peer = (self.rr_cursor + i) % n;
+            if CXLIpc::is_this_machine((peer + 1) as u16) {
+                continue;
+            }
+            let reader = match self.readers[peer].as_mut() {
+                Some(r) => r,
+                None => continue,
+            };
+            if let Some(res) = reader.try_pop_all_with_state_machine() {
+                match res {
+                    Ok(cl) => {
+                        self.rr_cursor = (peer + 1) % n;
+                        return Ok(Some((PeerID::from_machine_id(peer as u16), cl)));
+                    }
+                    Err(RingError::Empty) => continue,
+                    Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Block until any message arrives, or `timeout` elapses.
     pub fn await_any_msg(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Cacheline)> {
         trace!("CXLIpc::await_any_msg(timeout={timeout:?})");

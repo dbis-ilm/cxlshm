@@ -9,6 +9,8 @@ use shm_cxl::core::CXLRBParams;
 use shm_cxl::core::cxl_read_cacheline_sync;
 use shm_cxl::core::cxl_write_cl_flush;
 use shm_cxl::core::Cacheline;
+use shm_cxl::core::invalidate;
+use shm_cxl::core::prefetch_into_l0;
 use shm_cxl::cxl_v2::create_shared_memory_segment;
 use shm_cxl::cxl_v2::CXLSharedMemSegment;
 use shm_cxl::cxl_v2::SharedMemSegmentOptions;
@@ -88,6 +90,37 @@ pub fn all_reduce(local_result: LocalResult) {
     with_fabric(|f| f.all_reduce(local_result));
 }
 
+pub fn cxl_fast_learn() -> Option<Vec<Lit>> {
+    with_fabric(|f| {
+        match f {
+            TransportVariant::CXL((segment, state)) => {
+                match segment.com.ipc.try_pop_all_from_any_with_state_machine().unwrap() {
+                    None => None,
+                    Some((_, mut res)) => {
+                        let mut buf = vec![];
+                        for i in 0..res.len(){
+                            let u32_view: &mut [u32] = unsafe {
+                                std::slice::from_raw_parts_mut(res[i].d.as_mut_ptr() as *mut u32, 16)
+                            };
+                            for i in 0..16 {
+                                if u32_view[i] != 0 {
+                                    buf.push(Lit(u32_view[i]));
+                                }
+                            }
+                        }
+                        Some(buf)
+                    }
+                }
+
+            }
+            _=>{
+                // Not available on other transports
+                None
+            }
+        }
+    })
+}
+
 pub fn create_mpi_transport() {
     println!("MPI Variant");
     let universe = mpi::initialize().unwrap();
@@ -104,7 +137,7 @@ pub fn create_cxl_transport() {
     let segment = create_shared_memory_segment(dev, size, options);
     let signal_cl = segment.next_free_cl();
     cxl_write_sync!((signal_cl, 0));
-    let cxl_fabric = TransportVariant::CXL(segment);
+    let cxl_fabric = TransportVariant::CXL((segment, State::default()));
     FABRIC.set(Some(cxl_fabric));
 }
 
@@ -116,7 +149,7 @@ trait Fabric {
     fn probe_for_clauses(&mut self) -> Option<Vec<Lit>>;
     // To tell others to stop once we found SAT
     fn broadcast_termination(&self);
-    fn check_termination(&self) -> bool;
+    fn check_termination(&mut self) -> bool;
     // To send all result data to the lead process
     fn all_reduce(&self, local_result: LocalResult);
 }
@@ -124,10 +157,16 @@ trait Fabric {
 const MPI_TAG_CLAUSE: i32 = 1;
 const MPI_TAG_TERMINATION: i32 = 2;
 
+#[derive(Default)]
+struct State {
+    term_state: u8,
+    term_last_val: bool,
+}
+
 enum TransportVariant {
     NoTransport,
     Mpi(Universe),
-    CXL(CXLSharedMemSegment),
+    CXL((CXLSharedMemSegment, State)),
 }
 
 impl Fabric for TransportVariant {
@@ -138,7 +177,7 @@ impl Fabric for TransportVariant {
                 let comm = universe.world();
                 comm.rank() as u32
             }
-            TransportVariant::CXL(segment) => segment.id() as u32,
+            TransportVariant::CXL((segment, state)) => segment.id() as u32,
         }
     }
 
@@ -164,7 +203,7 @@ impl Fabric for TransportVariant {
 
                 return true;
             }
-            TransportVariant::CXL(segment) => {
+            TransportVariant::CXL((segment, state)) => {
                 let mut data = Cacheline::empty();
                 let u32_view: &mut [u32] = unsafe {
                     std::slice::from_raw_parts_mut(data.d.as_mut_ptr() as *mut u32, 16)
@@ -211,20 +250,26 @@ impl Fabric for TransportVariant {
                 }
                 Some(rank_lit_buffer)
             }
-            TransportVariant::CXL(segment) => {
+            TransportVariant::CXL((segment, state)) => {
                 // V1 - recv from all peers?
                 let mut buf = vec![];
                 loop {
-                    let opt_res = segment.com.ipc.try_pop_any().unwrap();
-                    match opt_res {
-                        None => break,
-                        Some((_, mut res)) => {
-                            let u32_view: &mut [u32] = unsafe {
-                                std::slice::from_raw_parts_mut(res.d.as_mut_ptr() as *mut u32, 16)
-                            };
-                            for i in 0..16 {
-                                if u32_view[i] != 0 {
-                                    buf.push(Lit(u32_view[i]));
+                    match segment.com.ipc.try_pop_any() {
+                        Err(_e) => {
+                            return None;
+                        }
+                        Ok(opt_res)=>{
+                            match opt_res {
+                                None => break,
+                                Some((_, mut res)) => {
+                                    let u32_view: &mut [u32] = unsafe {
+                                        std::slice::from_raw_parts_mut(res.d.as_mut_ptr() as *mut u32, 16)
+                                    };
+                                    for i in 0..16 {
+                                        if u32_view[i] != 0 {
+                                            buf.push(Lit(u32_view[i]));
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -236,7 +281,7 @@ impl Fabric for TransportVariant {
     }
 
 
-    fn check_termination(&self) -> bool {
+    fn check_termination(&mut self) -> bool {
         let res = match self {
             TransportVariant::NoTransport => false,
             TransportVariant::Mpi(universe) => {
@@ -258,10 +303,30 @@ impl Fabric for TransportVariant {
                 }
                 false
             }
-            TransportVariant::CXL(segment) => {
+            TransportVariant::CXL((segment, state)) => {
                 let signal_cl = segment.next_free_cl();
-                let signal = cxl_read_cacheline_sync(signal_cl);
-                signal.d[0] == 1
+
+                match state.term_state {
+                    0 => {
+                        state.term_state = 1;
+                        state.term_last_val =
+                        cxl_read_cacheline_sync(signal_cl).d[0] == 1;
+                    }
+                    1 => {
+                        invalidate(signal_cl);
+                        state.term_state = 2;
+                    }
+                    2 => {
+                        prefetch_into_l0(signal_cl);
+                        state.term_state = 3;
+                    }
+                    3=>{
+                        state.term_last_val = unsafe {*signal_cl}.d[0] == 1;
+                        state.term_state = 1;
+                    }
+                    _=>{}
+                };
+                state.term_last_val
             }
         };
         if res == true {
@@ -285,7 +350,7 @@ impl Fabric for TransportVariant {
                     }
                 }
             }
-            TransportVariant::CXL(segment) => {
+            TransportVariant::CXL((segment, state)) => {
                 let signal_cl = segment.next_free_cl();
                 cxl_write_cl_flush(signal_cl, &Cacheline::from_b0(1));
             }
@@ -323,7 +388,7 @@ impl Fabric for TransportVariant {
                     root.gather_into(&local_result);
                 }
             }
-            TransportVariant::CXL(segment) => {
+            TransportVariant::CXL((segment, state)) => {
                 let id = segment.id();
                 println!("[{id}] {local_result:?}");
                 // TODO

@@ -5,7 +5,7 @@ use self::util::*;
 use super::budget::Budget;
 use crate::sat;
 use crate::sat::formula::{assignment::*, clause::*, LBool, Lit, LitMap, Var};
-use crate::util::{broadcast_termination, check_termination, probe_for_clauses, share_clause};
+use crate::util::{broadcast_termination, check_termination, cxl_fast_learn, probe_for_clauses, share_clause};
 
 mod backtrack;
 pub mod clause_db;
@@ -424,6 +424,13 @@ impl Searcher {
         }
     }
 
+    pub fn maybe_learn_async(&mut self){
+        if let Some(clauses) = cxl_fast_learn() {
+            self.add_clause(&clauses);
+            self.ctx.stats.learned_clauses_from_sharing += clauses.len() as u64;
+        }
+    }
+
     pub fn preprocess(&mut self) -> bool {
         if let None = self.bt.propagate() {
             self.try_simplify();
@@ -541,7 +548,11 @@ impl Searcher {
                 self.try_garbage_collect();
             }
 
-            // Issue async learning?
+            //self.maybe_learn_async();
+
+            if check_termination() {
+                return LoopRes::UnSAT;
+            }
 
             match self
                 .ctx

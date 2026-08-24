@@ -316,7 +316,7 @@ impl CXLRingBuffer {
     /// Experimental
     /// A different version that goes through an internal state machine instead of doing a blocking read
     /// Upon reaching pop state copies the available data
-    pub fn try_pop_all_with_state_machine(&mut self) -> Option<Result<&[Cacheline], RingError>> {
+    pub fn try_pop_all_with_state_machine(&mut self) -> Option<Result<Vec<Cacheline>, RingError>> {
 
         match self.internal_state {
             // State 1 - issue invalidate
@@ -342,16 +342,22 @@ impl CXLRingBuffer {
                 let elems = self.idx_tail() - self.idx_head();
                 range_invalidate(start_slot_cl, elems);
 
+                let mut res = vec![];
+                for i in 0..elems {
+                    res.push(
+                        unsafe {
+                            *(start_slot_cl.add(i))
+                        }
+                    );
+                }
+
                 // Update state
                 self.local_head_counter = self.local_head_counter.wrapping_add(elems as u64);
                 cxl_write_flush!((self.head_cl(), self.local_head_counter));
 
-                // This could lead to race conditions for sure but avoids copies...
-                let s = unsafe { slice::from_raw_parts(start_slot_cl, elems) };
-
                 load_and_store_fence();
 
-                return Some(Ok(s))
+                return Some(Ok(res))
             }
         }
         None
