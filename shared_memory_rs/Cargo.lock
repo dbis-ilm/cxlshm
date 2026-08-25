@@ -458,6 +458,7 @@ dependencies = [
 name = "cxl-stencil"
 version = "0.1.0"
 dependencies = [
+ "mpi",
  "shm_cxl",
 ]
 

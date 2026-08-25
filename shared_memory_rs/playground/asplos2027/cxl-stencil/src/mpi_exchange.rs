@@ -9,52 +9,43 @@ const TAG_UPWARD: i32 = 1;
 const TAG_DOWNWARD: i32 = 2;
 
 fn exchange_halos(world: &mpi::topology::SimpleCommunicator, part: &RowPartition, old: &mut LocalGrid) {
-   let send_up = part.up_peer.map(|_| old.first_owned_row().to_vec());
+    let (first_row, last_row, top_halo, bottom_halo) = old.split_for_exchange();
 
+    // All four operations touch disjoint memory and independent peers, so post
+    // them as one non-blocking batch instead of two sequential send+recv phases
+    // (each of which used to wait() before the other could even start).
     mpi::request::scope(|scope| {
-        let recv_req = part.down_peer.map(|peer| {
+        let recv_top = part.up_peer.map(|peer| {
             world
                 .process_at_rank(peer as i32)
-                .immediate_receive_into_with_tag(scope, old.bottom_halo_mut(), TAG_UPWARD)
+                .immediate_receive_into_with_tag(scope, top_halo, TAG_DOWNWARD)
         });
-        let send_req = match (part.up_peer, send_up.as_ref()) {
-            (Some(peer), Some(row)) => Some(
-                world
-                    .process_at_rank(peer as i32)
-                    .immediate_send_with_tag(scope, &row[..], TAG_UPWARD),
-            ),
-            _ => None,
-        };
-
-        if let Some(req) = recv_req {
-            req.wait();
-        }
-        if let Some(req) = send_req {
-            req.wait();
-        }
-    });
-
-    let send_down = part.down_peer.map(|_| old.last_owned_row().to_vec());
-
-    mpi::request::scope(|scope| {
-        let recv_req = part.up_peer.map(|peer| {
+        let recv_bottom = part.down_peer.map(|peer| {
             world
                 .process_at_rank(peer as i32)
-                .immediate_receive_into_with_tag(scope, old.top_halo_mut(), TAG_DOWNWARD)
+                .immediate_receive_into_with_tag(scope, bottom_halo, TAG_UPWARD)
         });
-        let send_req = match (part.down_peer, send_down.as_ref()) {
-            (Some(peer), Some(row)) => Some(
-                world
-                    .process_at_rank(peer as i32)
-                    .immediate_send_with_tag(scope, &row[..], TAG_DOWNWARD),
-            ),
-            _ => None,
-        };
+        let send_up = part.up_peer.map(|peer| {
+            world
+                .process_at_rank(peer as i32)
+                .immediate_send_with_tag(scope, first_row, TAG_UPWARD)
+        });
+        let send_down = part.down_peer.map(|peer| {
+            world
+                .process_at_rank(peer as i32)
+                .immediate_send_with_tag(scope, last_row, TAG_DOWNWARD)
+        });
 
-        if let Some(req) = recv_req {
+        if let Some(req) = recv_top {
             req.wait();
         }
-        if let Some(req) = send_req {
+        if let Some(req) = recv_bottom {
+            req.wait();
+        }
+        if let Some(req) = send_up {
+            req.wait();
+        }
+        if let Some(req) = send_down {
             req.wait();
         }
     });

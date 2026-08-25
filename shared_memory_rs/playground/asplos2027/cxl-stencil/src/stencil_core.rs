@@ -118,6 +118,25 @@ impl LocalGrid {
         self.row_mut(self.local_rows)
     }
 
+    /// Splits the buffer into the four disjoint slices a halo exchange needs
+    /// at once: (first_owned_row, last_owned_row, top_halo_mut, bottom_halo_mut).
+    /// Borrowing all four through one call lets the caller post every send/recv
+    /// in a single non-blocking batch instead of two sequential phases.
+    /// Only valid when `local_rows > 0`, same precondition as the other
+    /// owned-row accessors above.
+    pub fn split_for_exchange(&mut self) -> (&[f64], &[f64], &mut [f64], &mut [f64]) {
+        let cols = self.cols;
+        let local_rows = self.local_rows;
+
+        let (top, rest) = self.buf.split_at_mut(cols);
+        let (owned, bottom) = rest.split_at_mut(local_rows * cols);
+
+        let first = &owned[..cols];
+        let last = &owned[(local_rows - 1) * cols..];
+
+        (first, last, top, bottom)
+    }
+
     pub fn local_rows(&self) -> usize {
         self.local_rows
     }
@@ -158,8 +177,13 @@ pub fn update_local_block(old: &LocalGrid, new: &mut LocalGrid) {
         let dst = new.row_mut(local_i);
 
         // Copy the whole row first so boundary columns stay unchanged.
-        dst.copy_from_slice(mid);
-
+        //dst.copy_from_slice(mid);
+        if !dst.is_empty() {
+            let last = dst.len() - 1;
+            dst[0] = mid[0];
+            dst[last] = mid[last];
+        }
+        
         for j in 1..old.cols().saturating_sub(1) {
             dst[j] = 0.2 * (mid[j] + top[j] + bottom[j] + mid[j - 1] + mid[j + 1]);
         }
