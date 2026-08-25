@@ -118,8 +118,8 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "barriertest"
 version = "0.1.0"
 dependencies = [
- "clap 4.6.1",
- "env_logger 0.11.10",
+ "clap 4.6.6",
+ "env_logger 0.11.11",
  "log",
  "mpi",
  "shm_cxl",
@@ -245,7 +245,7 @@ name = "cidr2027"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "clap 4.6.1",
+ "clap 4.6.6",
  "rand 0.10.1",
  "shm_cxl",
  "timer",
@@ -279,9 +279,9 @@ dependencies = [
 
 [[package]]
 name = "clap"
-version = "4.6.1"
+version = "4.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ddb117e43bbf7dacf0a4190fef4d345b9bad68dfc649cb349e7d17d28428e51"
+checksum = "473c7e07f409a8d772161724aa8db6a765a2532a70f9667eeb7b49d3d02fbdca"
 dependencies = [
  "clap_builder",
  "clap_derive",
@@ -289,9 +289,9 @@ dependencies = [
 
 [[package]]
 name = "clap_builder"
-version = "4.6.0"
+version = "4.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "714a53001bf66416adb0e2ef5ac857140e7dc3a0c48fb28b2f10762fc4b5069f"
+checksum = "7b48fea5a88e9ae728a2dcbedbfc0e730f7d60da42e1cb049a83c9fb8b789889"
 dependencies = [
  "anstream",
  "anstyle",
@@ -301,14 +301,14 @@ dependencies = [
 
 [[package]]
 name = "clap_derive"
-version = "4.6.1"
+version = "4.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2ce8604710f6733aa641a2b3731eaa1e8b3d9973d5e3565da11800813f997a9"
+checksum = "d012d2b9d65aca7f18f4d9878a045bc17899bba951561ba5ec3c2ba1eed9a061"
 dependencies = [
  "heck",
  "proc-macro2",
  "quote",
- "syn 2.0.117",
+ "syn 3.0.3",
 ]
 
 [[package]]
@@ -395,7 +395,18 @@ checksum = "ef8ae57c4978a2acd8b869ce6b9ca1dfe817bff704c220209fdef2c0b75a01b9"
 name = "cxl-bfs"
 version = "0.1.0"
 dependencies = [
- "clap 4.6.1",
+ "clap 4.6.6",
+ "mpi",
+ "shm_cxl",
+]
+
+[[package]]
+name = "cxl-bnb"
+version = "0.1.0"
+dependencies = [
+ "clap 4.6.6",
+ "env_logger 0.11.11",
+ "log",
  "mpi",
  "shm_cxl",
 ]
@@ -404,7 +415,7 @@ dependencies = [
 name = "cxl-kmeans"
 version = "0.1.0"
 dependencies = [
- "clap 4.6.1",
+ "clap 4.6.6",
  "shm_cxl",
 ]
 
@@ -433,7 +444,7 @@ dependencies = [
 name = "cxl-pagerank"
 version = "0.1.0"
 dependencies = [
- "clap 4.6.1",
+ "clap 4.6.6",
  "shm_cxl",
 ]
 
@@ -441,7 +452,7 @@ dependencies = [
 name = "cxl-sort"
 version = "0.1.0"
 dependencies = [
- "clap 4.6.1",
+ "clap 4.6.6",
  "mpi",
  "shm_cxl",
 ]
@@ -450,7 +461,7 @@ dependencies = [
 name = "cxl-sssp"
 version = "0.1.0"
 dependencies = [
- "clap 4.6.1",
+ "clap 4.6.6",
  "shm_cxl",
 ]
 
@@ -465,7 +476,7 @@ dependencies = [
 name = "cxl-triangle"
 version = "0.1.0"
 dependencies = [
- "clap 4.6.1",
+ "clap 4.6.6",
  "shm_cxl",
 ]
 
@@ -483,7 +494,7 @@ dependencies = [
 name = "dimes2026"
 version = "0.0.5"
 dependencies = [
- "clap 4.6.1",
+ "clap 4.6.6",
  "rand 0.10.1",
  "shm_cxl",
 ]
@@ -496,9 +507,9 @@ checksum = "9e5e8f6c15a24b9a3ee5efec809ccd006d3b30e8b3bb63c39af737c7f87daa1d"
 
 [[package]]
 name = "env_filter"
-version = "1.0.1"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32e90c2accc4b07a8456ea0debdc2e7587bdd890680d71173a15d4ae604f6eef"
+checksum = "900d271a03799a1ee8d1ca9b19893b48ca674a9284fefcfb85f05e74ed314217"
 dependencies = [
  "log",
  "regex",
@@ -519,9 +530,9 @@ dependencies = [
 
 [[package]]
 name = "env_logger"
-version = "0.11.10"
+version = "0.11.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0621c04f2196ac3f488dd583365b9c09be011a4ab8b9f37248ffcc8f6198b56a"
+checksum = "de671bd27a75a797dc9ae289ba1e77276e75e2026408aab65185384e2d5cd3f6"
 dependencies = [
  "anstream",
  "anstyle",
@@ -852,15 +863,15 @@ dependencies = [
 name = "locktest"
 version = "0.1.0"
 dependencies = [
- "clap 4.6.1",
+ "clap 4.6.6",
  "shm_cxl",
 ]
 
 [[package]]
 name = "log"
-version = "0.4.32"
+version = "0.4.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "953f07c43838f8e6f9758cab68bf5bed85465e7587ebe0b823f1bcd81978ad3a"
+checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "memchr"
@@ -1267,7 +1278,7 @@ dependencies = [
  "allocator-api2",
  "anyhow",
  "bitflags 2.13.0",
- "env_logger 0.11.10",
+ "env_logger 0.11.11",
  "gethostname",
  "libc",
  "llfree",
@@ -1389,8 +1400,8 @@ dependencies = [
 name = "tun"
 version = "0.1.0"
 dependencies = [
- "clap 4.6.1",
- "env_logger 0.11.10",
+ "clap 4.6.6",
+ "env_logger 0.11.11",
  "libc",
  "log",
  "shm_cxl",
