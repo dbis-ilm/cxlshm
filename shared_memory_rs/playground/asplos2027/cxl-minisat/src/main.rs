@@ -2,9 +2,6 @@
 extern crate clap;
 
 use cxl_minisat::sat::minisat::{self, CCMinMode, PhaseSaving};
-use env_logger;
-use log;
-use std::io::Write;
 use std::path;
 
 fn main() {
