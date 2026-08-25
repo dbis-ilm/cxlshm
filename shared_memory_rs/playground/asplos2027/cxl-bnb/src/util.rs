@@ -140,7 +140,6 @@ impl Fabric for TransportVariant {
                         }
                     }
                 }
-                println!("[{id}] {local_result:?}");
                 global_result
             }
             TransportVariant::CXLv2((segment, state)) => {
