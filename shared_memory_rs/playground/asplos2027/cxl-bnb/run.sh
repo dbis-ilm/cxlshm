@@ -4,13 +4,35 @@ export RUST_LOG=debug
 export RUST_BACKTRACE=1
 export CARGO_PROFILE_RELEASE_DEBUG=true
 
-inputfile="/Users/laurinmartins/VM Share/Projects/TUI/SharedMemory/shared_memory_rs/playground/asplos2027/cxl-bnb/test_data/smallcoeff_pisinger/knapPI_1_50_1000.csv"
+inputfile="/mnt/shared/lmartins/mppviasharedmemory/shared_memory_rs/playground/asplos2027/cxl-bnb/test_data/hardinstances_pisinger/knapPI_11_50_1000.csv"
+
+cargo build --release
+
+targetBin="/home/laurinm/.cargo/globa-target/release/cxl-bnb"
 
 case $1 in
     mpi)
-        mpirun -N 1 cargo run
+        echo "Running MPI"
+        mpirun -N 2 $targetBin --input-file="$inputfile" --fabric=MPI
+    ;;
+    cxl)
+        if lsof "/dev/dax0.0" > /dev/null 2>&1; then
+          echo "WARN: dax is already in use"
+        fi
+
+        echo "Running CXL"
+        $targetBin --input-file="$inputfile" --fabric=CXL
+    ;;
+    cxlv2)
+        if lsof "/dev/dax0.0" > /dev/null 2>&1; then
+          echo "WARN: dax is already in use"
+        fi
+
+        echo "Running CXLv2"
+        $targetBin --input-file="$inputfile" --fabric=CXLv2
     ;;
     *)
-        cargo run -- --input-file="$inputfile"
+        echo "Running Local"
+        $targetBin --input-file="$inputfile"
     ;;
 esac
