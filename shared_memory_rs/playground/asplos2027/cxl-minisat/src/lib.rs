@@ -1,18 +1,15 @@
-use mpi::collective::Root;
 #[macro_use]
 extern crate log;
 use crate::formula::Lit;
-use time;
-
 use crate::sat::minisat::budget::Budget;
 use crate::sat::*;
-use mpi::topology::Communicator;
+use crate::util::{all_reduce, create_cxl_transport, create_mpi_transport, on_fabric_id};
 use shm_cxl::utils::timestamps::{
-    IpCxlMetricsGuard, ip_cxl_metrics_requested, print_bench_metrics, print_bench_metrics_value,
-    reset_bench_metrics,
+    ip_cxl_metrics_requested, print_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
+    IpCxlMetricsGuard,
 };
-use std::cmp::max;
 use std::{fs, io, path};
+use time;
 
 pub mod sat;
 pub(crate) mod util;
@@ -23,7 +20,7 @@ pub enum SolverOptions {
     Simp(minisat::SimpSettings),
 }
 
-#[derive(Debug)]
+
 pub struct MainOptions {
     pub strict: bool,
     pub pre: bool,
@@ -31,31 +28,32 @@ pub struct MainOptions {
     pub in_path: path::PathBuf,
     pub out_path: Option<path::PathBuf>,
     pub dimacs_path: Option<path::PathBuf>,
+    pub fabric: String,
 }
 
 pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<()> {
     reset_bench_metrics();
-    let start = std::time::Instant::now();
 
     // --- Fabric Init
+    match main_opts.fabric.as_str() {
+        "MPI" => create_mpi_transport(),
+        "CXL" => create_cxl_transport(),
+        _ => {}
+    }
 
-    let universe = mpi::initialize().unwrap();
-
-    let world = universe.world();
-    let rank = universe.world().rank();
-
+    // -- Solve
     let local_result = match solver_opts {
         SolverOptions::Core(mut opts) => {
             // -- Solve prep
             // make it a portfolio solver
-            opts.heur.random_seed = opts.heur.random_seed + rank as f64;
-            let solver = minisat::CoreSolver::new(opts, universe.world());
+            opts.heur.random_seed = opts.heur.random_seed + on_fabric_id() as f64;
+            let solver = minisat::CoreSolver::new(opts);
 
             // -- Solve
             solve_with(solver, main_opts, &[])
         }
         SolverOptions::Simp(opts) => {
-            let mut solver = minisat::SimpSolver::new(opts, universe.world());
+            let mut solver = minisat::SimpSolver::new(opts);
             if !main_opts.pre {
                 solver.preprocess(&Budget::new());
             }
@@ -64,28 +62,7 @@ pub fn solve(main_opts: MainOptions, solver_opts: SolverOptions) -> io::Result<(
     }?;
 
     // -- Gather result
-    let root = world.process_at_rank(0);
-    if rank == 0 {
-        let mut results = vec![local_result; world.size() as usize];
-
-        root.gather_into_root(&local_result, &mut results);
-
-        let mut overall_res = 0;
-        for (rank, result) in results.iter().enumerate() {
-            info!("[{rank}] result: {:?}", result);
-            overall_res = max(result.sat, overall_res);
-        }
-        let res = if overall_res == 1 {
-            "SAT"
-        } else if overall_res == 0 {
-            "UnSAT"
-        } else {
-            "Interrupted"
-        };
-        info!(">> {res} <<");
-    } else {
-        root.gather_into(&local_result);
-    }
+    all_reduce(local_result);
 
     if !ip_cxl_metrics_requested() {
         print_bench_metrics();

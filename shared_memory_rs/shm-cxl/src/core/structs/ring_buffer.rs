@@ -8,8 +8,7 @@
 //!
 
 use crate::core::{
-    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush, range_flush,
-    range_invalidate, store_fence,
+    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush, invalidate, load_and_store_fence, prefetch_into_l0, range_flush, range_invalidate, range_invalidate_sync, store_fence,
 };
 use crate::cxl::{CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync};
 use crate::cxl_v2::CXLSizedObject;
@@ -17,6 +16,7 @@ use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::{debug, trace};
 use std::alloc::Layout;
+use std::slice;
 use std::sync::Arc;
 
 // ------------------------------------------------------
@@ -103,6 +103,8 @@ pub struct CXLRingBuffer {
     local_head_counter: u64,
 
     pub options: CXLRBParams,
+
+    internal_state: u32,
 }
 
 impl CXLRingBuffer {
@@ -177,6 +179,7 @@ impl CXLRingBuffer {
             local_tail_counter: 0,
             local_head_counter: 0,
             options,
+            internal_state: 0,
         };
         rb.clear_sync();
         rb
@@ -196,6 +199,7 @@ impl CXLRingBuffer {
                 local_tail_counter: 0,
                 local_head_counter: 0,
                 options,
+                internal_state: 0,
             };
             rb.local_head_counter = cxl_read_cacheline_sync(rb.head_cl()).d[0];
             rb.local_tail_counter = cxl_read_cacheline_sync(rb.tail_cl()).d[0];
@@ -203,7 +207,7 @@ impl CXLRingBuffer {
         })
     }
 
-    ///
+    /// Check local state first, then reads from remote state to be sure that its really empty
     pub fn is_empty(&mut self) -> bool {
         if self.local_tail_counter == self.local_head_counter {
             let counter = cxl_read_cacheline_sync(self.tail_cl()).d[0];
@@ -215,7 +219,7 @@ impl CXLRingBuffer {
         false
     }
 
-    ///
+    /// Check local state first, then reads from remote state to be sure that its really full
     pub fn is_full(&mut self) -> bool {
         if (self
             .local_tail_counter
@@ -234,7 +238,7 @@ impl CXLRingBuffer {
         false
     }
 
-    ///
+    /// Add an element into the buffer if there is an empty slot
     pub fn try_push(&mut self, entry: &Cacheline) -> Result<(), RingError> {
         //trace!(
         //  "[{:#}] CXLRingBuffer::try_push()",
@@ -276,6 +280,87 @@ impl CXLRingBuffer {
         cxl_write_flush!((self.head_cl(), self.local_head_counter));
 
         Ok(cl)
+    }
+
+
+    /// EXPERIMENTAL
+    /// Returns all available messages as a single slice.
+    /// Race conditions will happen when writes are still faster
+    pub fn try_pop_all(&mut self) -> Result<&[Cacheline], RingError> {
+        //trace!(
+        //    "[{:#}] CXLRingBuffer::try_pop()",
+        //    Cacheline::ptr_to_offset(self.base_cl)
+        //);
+
+        if self.is_empty() {
+            return Err(RingError::Empty);
+        }
+
+        // Assemble slice
+        let start_slot_cl = unsafe { self.slots().add(self.idx_head()) };
+        let elems = self.idx_tail() - self.idx_head();
+        range_invalidate(start_slot_cl, elems);
+
+        // Update state
+        self.local_head_counter = self.local_head_counter.wrapping_add(elems as u64);
+        cxl_write_flush!((self.head_cl(), self.local_head_counter));
+
+        // This could lead to race conditions for sure but avoids copies...
+        let s = unsafe { slice::from_raw_parts(start_slot_cl, elems) };
+
+        load_and_store_fence();
+
+        Ok(s)
+    }
+
+    /// Experimental
+    /// A different version that goes through an internal state machine instead of doing a blocking read
+    /// Upon reaching pop state copies the available data
+    pub fn try_pop_all_with_state_machine(&mut self) -> Option<Result<Vec<Cacheline>, RingError>> {
+
+        match self.internal_state {
+            // State 1 - issue invalidate
+            0 => {
+                invalidate(self.tail_cl());
+                self.internal_state = 1;
+            }
+            // State 2 - mfence and prefetch
+            1 => {
+                load_and_store_fence();
+                prefetch_into_l0(self.tail_cl());
+                self.internal_state = 2;
+            }
+            // State 3 - Check
+            _ => {
+                self.internal_state = 0;
+                // Empty check
+                if (unsafe{*self.tail_cl()}).d[0] == self.local_head_counter {
+                    return Some(Err(RingError::Empty));
+                }
+
+                let start_slot_cl = unsafe { self.slots().add(self.idx_head()) };
+                let elems = self.idx_tail() - self.idx_head();
+                range_invalidate(start_slot_cl, elems);
+
+                let mut res = vec![];
+                for i in 0..elems {
+                    res.push(
+                        unsafe {
+                            *(start_slot_cl.add(i))
+                        }
+                    );
+                }
+
+                // Update state
+                self.local_head_counter = self.local_head_counter.wrapping_add(elems as u64);
+                cxl_write_flush!((self.head_cl(), self.local_head_counter));
+
+                load_and_store_fence();
+
+                return Some(Ok(res))
+            }
+        }
+        None
     }
 
     // -- slice API
@@ -356,6 +441,48 @@ impl CXLRingBuffer {
         cxl_write_flush!((self.head_cl(), self.local_head_counter));
 
         Ok(entry)
+    }
+
+    /// Pop a slice of size up to `params.slot_size_cl` from the rb if able
+    pub fn try_pop_all_slice(&mut self) -> Result<Vec<RBSlice>, RingError> {
+        //trace!(
+        //    "[{:#}] CXLRingBuffer::try_pop_slice()",
+        //    Cacheline::ptr_to_offset(self.base_cl)
+        //);
+        if self.is_empty() {
+            return Err(RingError::Empty);
+        }
+
+        let elems = (self.idx_tail() - self.idx_head()) % self.options.slot_size_cl;
+        let mut v = Vec::with_capacity(elems);
+
+        for _i in 0..elems {
+            let head_idx = self.idx_head() * self.options.slot_size_cl;
+            let slot_cl = unsafe { self.slots().add(head_idx) };
+            let cl = cxl_read_cacheline_sync(slot_cl);
+            if cl.d[0] != 0x1010 {
+                panic!("Something went wrong. Packet header is broken");
+            }
+            // First CL contains packet information
+            let len = cl.d[1] as usize;
+
+            let data_cl = unsafe { slot_cl.add(1) };
+
+            range_invalidate(data_cl, len.div_ceil(64));
+
+            v.push(RBSlice {
+                ptr: data_cl as *const u8,
+                len,
+            });
+        }
+
+        //debug!("head_idx {head_idx} -> [{}] {:02X?}...", Cacheline::ptr_to_offset(slot_cl), &entry.as_slice()[..8]);
+
+        // Update state
+        self.local_head_counter = self.local_head_counter.wrapping_add(1);
+        cxl_write_flush!((self.head_cl(), self.local_head_counter));
+
+        Ok(v)
     }
 }
 
@@ -489,6 +616,61 @@ mod test {
 
             assert!(icmp_msg_slice.eq(icmp_msg_slice));
         }
+    }
+
+    #[test]
+    fn base_pop_all() {
+        let _ = env_logger::try_init();
+
+        let os_alloc = OSAlloc::create();
+
+        set_global_offset(0);
+
+        let mut rb = CXLRingBuffer::new(
+            Arc::new(os_alloc),
+            CXLRBParams::default().with_slot_size_cl(1024),
+        );
+
+        rb.try_push(&Cacheline::from_b0(1)).unwrap();
+        rb.try_push(&Cacheline::from_b0(2)).unwrap();
+
+        let element_slice = rb.try_pop_all().unwrap();
+        assert!(element_slice.len() == 2);
+
+        assert!(element_slice[0].d[0] == 1);
+        assert!(element_slice[1].d[0] == 2);
+    }
+
+    #[test]
+    fn base_pop_all_state() {
+        let _ = env_logger::try_init();
+
+        let os_alloc = OSAlloc::create();
+
+        set_global_offset(0);
+
+        let mut rb = CXLRingBuffer::new(
+            Arc::new(os_alloc),
+            CXLRBParams::default().with_slot_size_cl(1024),
+        );
+
+        rb.try_push(&Cacheline::from_b0(1)).unwrap();
+        rb.try_push(&Cacheline::from_b0(2)).unwrap();
+        rb.try_push(&Cacheline::from_b0(3)).unwrap();
+
+        let s0 = rb.try_pop_all_with_state_machine();
+        assert!(s0 == None);
+        let s1 = rb.try_pop_all_with_state_machine();
+        assert!(s1 == None);
+        let element_slice = rb.try_pop_all_with_state_machine().unwrap().unwrap();
+        assert!(element_slice.len() == 3);
+
+        assert!(element_slice[0].d[0] == 1);
+        assert!(element_slice[1].d[0] == 2);
+        assert!(element_slice[2].d[0] == 3);
+
+        let s0_again = rb.try_pop_all_with_state_machine();
+        assert!(s0_again == None);
     }
 
     #[test]
