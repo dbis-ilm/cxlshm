@@ -1,7 +1,7 @@
 mod parser;
 mod util;
 
-use crate::util::{is_root, on_fabric_id};
+use crate::util::{barrier, is_root};
 use crate::{
     parser::parse_file,
     util::{all_reduce, create_cxl_transport, create_mpi_transport},
@@ -61,12 +61,14 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
     // diversify: split initial branch order or seed differently per rank
     // simplest: rank 0 does best-first (sorted stack), others do plain DFS — cheap diversification
     let mut check_counter: u64 = 0;
+    let mut reduction_counter: u64 = 0;
 
     while let Some(node) = stack.pop() {
         check_counter += 1;
         if check_counter % args.steps_until_global_reduce == 0 {
             let global_best = all_reduce(local_best);
             local_best = global_best;
+            reduction_counter += 1;
         }
 
         if node.bound <= local_best {
@@ -103,6 +105,10 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
         stack.push(Node { bound: b, ..excl });
     }
 
+    info!(
+        "Reductions: {reduction_counter} (steps until reduction {})",
+        args.steps_until_global_reduce
+    );
     local_best
 }
 
@@ -138,12 +144,16 @@ fn main() {
         }
     }
 
-    if is_root(){
+    if is_root() {
         info!("Args: {args:?}");
     }
 
     let instances = parse_file(args.input_file.clone()).unwrap();
     for i in instances {
+        if i.name != "knapPI_11_50_1000_23" {
+            continue;
+        }
+
         let start = std::time::Instant::now();
 
         let (capacity, items) = (i.capacity, i.items);
@@ -151,6 +161,8 @@ fn main() {
         let local_best = solver(items, capacity, &args);
 
         let global_best = all_reduce(local_best);
+
+        barrier();
 
         assert!(global_best == i.optimal);
         if is_root() {
