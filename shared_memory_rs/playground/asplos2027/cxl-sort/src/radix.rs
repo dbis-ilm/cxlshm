@@ -206,8 +206,8 @@ pub const LOCAL_RADIX_BITS: usize = 11;
 ///
 /// The input is borrowed: the first pass scatters out of it into the first
 /// owned buffer, and the remaining passes alternate between the two owned
-/// buffers. Callers keep their partitioned buffer for the concurrent exchange
-/// instead of copying the bucket out of it.
+/// buffers, so callers keep their partitioned buffer for the concurrent
+/// exchange.
 pub fn sort_local_partition(values: &[u64], threads: usize) -> Vec<u64> {
     if values.len() < 2 {
         return values.to_vec();

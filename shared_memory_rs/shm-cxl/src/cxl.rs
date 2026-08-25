@@ -472,12 +472,8 @@ pub fn cxl_init(expected_hosts: u16) -> PersistantDataStructs {
     if this_machine_id == 1 {
         persist = PersistantDataStructs::init(dev, size);
     } else {
-        // Not the synchronisation: `from_cl_sync` blocks on the header's
-        // "init finished" marker, which `PersistantDataStructs::init` writes
-        // only after the barrier, IPC, pipes and allocator are all up, and
-        // which `init_n_host_ids` has already zeroed on every host before any
-        // host leaves discovery. So a marker seen here always belongs to this
-        // run. The short stagger only keeps the peers off the link while the
+        // Peers synchronise on the header's "init finished" marker inside
+        // `from_cl_sync`; this stagger only keeps them off the link while the
         // leader does its initialising writes.
         std::thread::sleep(std::time::Duration::from_millis(50));
         persist = PersistantDataStructs::from_cl_sync(dev);

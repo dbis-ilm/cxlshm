@@ -1,11 +1,6 @@
-//! Bulk transfer engine over the shared CXL arrays.
-//!
-//! The array views and allocation helpers themselves are library types now and
-//! are re-exported here so call sites keep their existing paths. What stays
-//! local to the sort is the batched, multi-threaded copy engine built on top of
-//! them: it is the only consumer of `Transfer`, and it encodes decisions -- the
-//! chunk size, the non-temporal store path, the invalidate-then-copy read path
-//! -- that are specific to moving whole buckets between hosts.
+//! Batched, multi-threaded bulk transfer of whole buckets between a host-local
+//! buffer and the shared CXL arrays, which are re-exported here from the
+//! library.
 
 pub use shm_cxl::core::structs::shm_array::{
     ShmSegmentedU64Array, ShmU64Array, alloc_cachelines, alloc_u64_region,

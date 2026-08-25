@@ -357,8 +357,6 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     }
 
     if myhostid == 0 {
-        // The acknowledgement loop above is a real rendezvous, so there is no
-        // longer anything to wait out here.
         cxl_write_sync!((start_syncdata, 0, DISCOVERY_RELEASE));
     } else {
         sync_end = now_nsec() + time_to_stabilize_ns;

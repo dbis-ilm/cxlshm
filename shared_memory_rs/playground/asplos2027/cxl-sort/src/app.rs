@@ -18,8 +18,7 @@ use std::time::{Duration, Instant};
 /// Check a result against the generated input without sorting a reference copy.
 ///
 /// Non-decreasing order plus an identical multiset fingerprint means the result
-/// is the sequentially sorted input, so the claim is the same one the former
-/// element-wise comparison made.
+/// is the sequentially sorted input.
 fn validate_sorted(label: &str, got: &[u64], n: usize, seed: u64, threads: usize) {
     let sorted = is_sorted(got, threads);
     let expected = fingerprint_generated(n, seed, threads);
@@ -108,9 +107,8 @@ fn run_cxl(args: &Cli, threads: usize) {
         args.num_hosts
     );
     println!("BENCH_KERNEL_NS={}", kernel.as_nanos());
-    // Gathering the distributed result into one readable shared array is the
-    // validation step, not part of the sort. The MPI variant likewise keeps its
-    // result distributed and validates outside BENCH_KERNEL_NS.
+    // Gathering the distributed result into one readable shared array belongs
+    // to validation, not to the sort, so it stays outside BENCH_KERNEL_NS.
     let publish_started = Instant::now();
     sort.publish(&local, threads);
     println!(

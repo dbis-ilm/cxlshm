@@ -278,8 +278,8 @@ impl CxlRadixSort {
 
     /// Sort this host's value range and return it in host-local memory.
     ///
-    /// Like the MPI variant, the kernel ends with the result distributed across
-    /// the hosts; making it readable by everyone is [`publish`]'s job.
+    /// The kernel ends with the result distributed across the hosts; making it
+    /// readable by everyone is [`publish`]'s job.
     ///
     /// [`publish`]: CxlRadixSort::publish
     pub fn run(&self, threads: usize) -> Vec<u64> {
@@ -293,10 +293,8 @@ impl CxlRadixSort {
             generate_partition_by_owner(self.seed, owned_begin, owned_len, self.nhosts, threads);
         let send_displacements = displacements(&send_counts);
         let local_begin = send_displacements[me];
-        // The host-local bucket is sorted straight out of the partitioned
-        // buffer. Copying it out first would move the whole bucket again --
-        // hundreds of megabytes for the larger instances -- and the publisher
-        // only ever reads the other buckets, so both borrows are shared.
+        // Sorted straight out of the partitioned buffer: the publisher only
+        // reads the other buckets, so both borrows are shared.
         let local_values = &ordered[local_begin..local_begin + send_counts[me]];
         let partition_done = Instant::now();
 
@@ -386,9 +384,9 @@ impl CxlRadixSort {
 
     /// Make this host's sorted value range readable by every host.
     ///
-    /// The distributed result exists once [`run`] returns; this is the separate
-    /// gather step that the MPI variant also performs outside its kernel timer.
-    /// Output ranges are disjoint, cacheline padded and ordered by value owner.
+    /// The distributed result exists once [`run`] returns; this is the gather
+    /// step on top of it. Output ranges are disjoint, cacheline padded and
+    /// ordered by value owner.
     ///
     /// [`run`]: CxlRadixSort::run
     pub fn publish(&self, local: &[u64], threads: usize) {

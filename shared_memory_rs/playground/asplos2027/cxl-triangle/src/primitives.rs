@@ -1,8 +1,5 @@
-//! Graph helpers for this benchmark.
-//!
-//! The CXL shared-memory primitives this module used to define -- the array
-//! views, the allocation helpers and the host-shared lock -- are library types
-//! now, and are re-exported here so call sites keep their existing paths.
+//! Graph helpers for this benchmark, and the shared CXL primitives it builds
+//! on, re-exported from the library.
 
 pub use shm_cxl::core::structs::shm_array::{
     ShmSegmentedU64Array, ShmU64Array, alloc_cachelines, alloc_u64_region,

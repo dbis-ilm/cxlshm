@@ -653,10 +653,9 @@ ensure_build_src_synced() {
 
 # Build one crate natively on the launcher and deploy the result everywhere.
 #
-# The musl cross-build is convenient but its allocator makes the memory-bound
-# kernels roughly 3.8x slower than the same code built against glibc, which
-# would show up as a CXL-versus-MPI difference even though both run the same
-# compute. Every distributed variant is therefore built with the same toolchain.
+# The musl allocator makes the memory-bound kernels roughly 3.8x slower than the
+# same code built against glibc, and the rsmpi binaries can only be built
+# natively, so every distributed variant uses the same toolchain.
 build_native_and_deploy() {
     local crate="$1" builder="${HOSTS[0]}" local_bin="$LOG_DIR/$crate.native" h
     ensure_build_src_synced || return 1

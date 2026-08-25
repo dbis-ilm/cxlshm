@@ -48,10 +48,8 @@ pub fn gen_keys_range(seed: u64, start: usize, count: usize) -> Vec<u64> {
 ///
 /// A result that is in non-decreasing order and has the same fingerprint as the
 /// generated input is the sequentially sorted input: sortedness fixes the order
-/// and the fingerprint fixes the multiset. Establishing correctness this way
-/// costs one pass instead of materialising and sorting a reference copy, which
-/// for the larger instances dominated everything the benchmark measures. All
-/// backends validate identically, so their end-to-end times stay comparable.
+/// and the fingerprint fixes the multiset. Checking it this way costs one pass
+/// and no reference copy, and every backend can apply the same check.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fingerprint {
     pub count: u64,

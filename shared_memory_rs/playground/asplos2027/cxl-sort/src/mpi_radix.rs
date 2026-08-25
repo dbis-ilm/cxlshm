@@ -205,8 +205,8 @@ fn generate_partition_by_owner(
 /// Every rank initially generates an equal index range. Keys are then routed
 /// once to the rank owning their contiguous value range, and each received
 /// partition is radix-sorted in local DRAM. Concatenating rank order is the
-/// complete sorted sequence. This replaces the former LSD implementation's
-/// full-data Alltoallv on every radix pass with one redistribution.
+/// complete sorted sequence, so the keys cross the network once rather than
+/// once per radix pass.
 pub fn run_mpi_radix(n: usize, seed: u64, threads: usize) -> MpiRadixResult {
     let universe = mpi::initialize().expect("MPI initialize failed");
     let world = universe.world();
