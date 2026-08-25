@@ -115,7 +115,7 @@ impl Fabric for TransportVariant {
                 global_result
             }
             TransportVariant::CXL(segment) => {
-                let mut global_result = 0u64;
+                let mut global_result = local_result;
                 let sharing_cls = segment.next_free_cl();
                 let id = segment.id();
 
@@ -146,7 +146,7 @@ impl Fabric for TransportVariant {
             TransportVariant::CXLv2((segment, state)) => {
                 // A latency hiding variant
 
-                let mut global_result = 0u64;
+                let mut global_result = local_result;
                 let sharing_cls = segment.next_free_cl();
                 let id = segment.id();
 
@@ -162,6 +162,7 @@ impl Fabric for TransportVariant {
                             }
                         }
                         state.reduce_state = 1;
+                        return local_result;
                     }
                     1 => {
                         // State 2 - Prefetch
@@ -171,6 +172,7 @@ impl Fabric for TransportVariant {
                             }
                         }
                         state.reduce_state = 2;
+                        return local_result;
                     }
                     _ => {
                         // State 3 - Read
@@ -185,7 +187,6 @@ impl Fabric for TransportVariant {
                         state.reduce_state = 0;
                     }
                 }
-                println!("[{id}] {local_result:?}");
                 global_result
             }
         }
