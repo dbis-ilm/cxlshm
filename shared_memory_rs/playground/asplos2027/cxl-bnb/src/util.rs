@@ -48,7 +48,7 @@ pub fn create_mpi_transport() {
     let universe = mpi::initialize().unwrap();
 
     info!(
-        ">> MPI Variant  {} / {}",
+        ">> MPI Variant  rank {} / world {}",
         universe.world().rank(),
         universe.world().size()
     );
@@ -62,7 +62,7 @@ pub fn create_cxl_transport(args: &Cli, v: u32) {
     let options = SharedMemSegmentOptions::default().with_hosts(args.num_hosts);
     let segment = create_shared_memory_segment(dev, size, options);
     info!(
-        ">> CXL Variant {} / {}",
+        ">> CXL Variant({v}) id {} / hosts {}",
         segment.id(),
         segment.config.num_hosts
     );
