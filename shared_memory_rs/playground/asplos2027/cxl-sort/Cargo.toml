@@ -16,6 +16,3 @@ mpi = ["dep:mpi"]
 name = "cxl-sort-mpi"
 path = "src/mpi_main.rs"
 required-features = ["mpi"]
-
-[profile.release]
-debug = true
