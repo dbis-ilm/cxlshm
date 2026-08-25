@@ -44,6 +44,10 @@ pub fn all_reduce(local: u64) -> u64 {
     with_fabric(|f| f.all_reduce(local))
 }
 
+pub fn barrier() {
+    with_fabric(|f| f.barrier());
+}
+
 pub fn create_mpi_transport() {
     let universe = mpi::initialize().unwrap();
 
@@ -77,6 +81,8 @@ trait Fabric {
     fn id(&self) -> u32;
     // To send all result data to the lead process
     fn all_reduce(&mut self, local_result: u64) -> u64;
+
+    fn barrier(&self);
 }
 
 #[derive(Default)]
@@ -188,6 +194,19 @@ impl Fabric for TransportVariant {
                 }
                 global_result
             }
+        }
+    }
+
+    fn barrier(&self) {
+        match self {
+            TransportVariant::NoTransport => {
+            },
+            TransportVariant::Mpi(universe) => {
+                let comm = universe.world();
+                comm.barrier();
+            }
+            TransportVariant::CXL(segment) => segment.com.barrier.wait_for_all(),
+            TransportVariant::CXLv2((segment, _state)) => segment.com.barrier.wait_for_all(),
         }
     }
 }
