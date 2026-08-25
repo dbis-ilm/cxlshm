@@ -1,6 +1,7 @@
 mod parser;
 mod util;
 
+use crate::util::{is_root, on_fabric_id};
 use crate::{
     parser::parse_file,
     util::{all_reduce, create_cxl_transport, create_mpi_transport},
@@ -127,24 +128,34 @@ fn main() {
     let _ = env_logger::try_init();
 
     let args = Cli::parse();
-    println!("Args: {args:?}");
 
     match args.fabric.as_str() {
         "MPI" => create_mpi_transport(),
-        "CXL" => create_cxl_transport(&args),
-        _ => {}
+        "CXL" => create_cxl_transport(&args, 0),
+        "CXLv2" => create_cxl_transport(&args, 1),
+        _ => {
+            info!("Running in local mode")
+        }
+    }
+
+    if is_root(){
+        info!("Args: {args:?}");
     }
 
     let instances = parse_file(args.input_file.clone()).unwrap();
     for i in instances {
+        let start = std::time::Instant::now();
+
         let (capacity, items) = (i.capacity, i.items);
 
         let local_best = solver(items, capacity, &args);
 
         let global_best = all_reduce(local_best);
 
-        info!("{} Result: {global_best}", i.name);
         assert!(global_best == i.optimal);
+        if is_root() {
+            info!("{} Result: {global_best} in {:?}", i.name, start.elapsed());
+        }
     }
 }
 

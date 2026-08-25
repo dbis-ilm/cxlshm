@@ -1,8 +1,11 @@
+use log::info;
 use mpi::collective::SystemOperation;
 use mpi::environment::Universe;
 use mpi::topology::Communicator;
 use mpi::traits::CommunicatorCollectives;
 use shm_cxl::core::invalidate;
+use shm_cxl::core::load_and_store_fence;
+use shm_cxl::core::prefetch_into_l0;
 use shm_cxl::cxl_v2::CXLSharedMemSegment;
 use shm_cxl::cxl_v2::SharedMemSegmentOptions;
 use shm_cxl::cxl_v2::create_shared_memory_segment;
@@ -33,43 +36,59 @@ pub fn on_fabric_id() -> u32 {
     with_fabric(|f| f.id())
 }
 
+pub fn is_root() -> bool {
+    on_fabric_id() == 0
+}
+
 pub fn all_reduce(local: u64) -> u64 {
     with_fabric(|f| f.all_reduce(local))
 }
 
 pub fn create_mpi_transport() {
-    println!(">> MPI Variant");
     let universe = mpi::initialize().unwrap();
+
+    info!(
+        ">> MPI Variant  {} / {}",
+        universe.world().rank(),
+        universe.world().size()
+    );
     FABRIC.with(|f| {
         *f.borrow_mut() = Some(TransportVariant::Mpi(universe));
     });
 }
 
-pub fn create_cxl_transport(args: &Cli) {
-    println!(">> CXL Variant");
+pub fn create_cxl_transport(args: &Cli, v: u32) {
     let (dev, size) = shm_cxl::utils::open_test_cxl_dev();
     let options = SharedMemSegmentOptions::default().with_hosts(args.num_hosts);
     let segment = create_shared_memory_segment(dev, size, options);
-    let cxl_fabric = TransportVariant::CXL((segment, State::default()));
+    info!(
+        ">> CXL Variant {} / {}",
+        segment.id(),
+        segment.config.num_hosts
+    );
+    let cxl_fabric = match v {
+        0 => TransportVariant::CXL(segment),
+        _ => TransportVariant::CXLv2((segment, State::default())),
+    };
     FABRIC.set(Some(cxl_fabric));
 }
 
 trait Fabric {
     fn id(&self) -> u32;
     // To send all result data to the lead process
-    fn all_reduce(&self, local_result: u64) -> u64;
+    fn all_reduce(&mut self, local_result: u64) -> u64;
 }
 
 #[derive(Default)]
 struct State {
-    term_state: u8,
-    term_last_val: bool,
+    reduce_state: u8,
 }
 
 enum TransportVariant {
     NoTransport,
     Mpi(Universe),
-    CXL((CXLSharedMemSegment, State)),
+    CXL(CXLSharedMemSegment),
+    CXLv2((CXLSharedMemSegment, State)),
 }
 
 impl Fabric for TransportVariant {
@@ -80,22 +99,22 @@ impl Fabric for TransportVariant {
                 let comm = universe.world();
                 comm.rank() as u32
             }
-            TransportVariant::CXL((segment, state)) => segment.id() as u32,
+            // MPI ranks are 0-based so convert as long as CXL machine_ids are 1 based
+            TransportVariant::CXL(segment) => segment.id() as u32 - 1,
+            TransportVariant::CXLv2((segment, _state)) => segment.id() as u32 - 1,
         }
     }
 
-    fn all_reduce(&self, local_result: u64) -> u64 {
+    fn all_reduce(&mut self, local_result: u64) -> u64 {
         match self {
-            TransportVariant::NoTransport => {
-                local_result
-            }
+            TransportVariant::NoTransport => local_result,
             TransportVariant::Mpi(universe) => {
                 let comm = universe.world();
                 let mut global_result = 0;
                 comm.all_reduce_into(&local_result, &mut global_result, SystemOperation::max());
                 global_result
             }
-            TransportVariant::CXL((segment, state)) => {
+            TransportVariant::CXL(segment) => {
                 let mut global_result = 0u64;
                 let sharing_cls = segment.next_free_cl();
                 let id = segment.id();
@@ -107,6 +126,7 @@ impl Fabric for TransportVariant {
                         invalidate(unsafe { sharing_cls.add(i) });
                     }
                 }
+                load_and_store_fence();
 
                 // Barrier
                 segment.com.barrier.wait_for_all();
@@ -118,6 +138,51 @@ impl Fabric for TransportVariant {
                         if v.d[0] > global_result.into() {
                             global_result = v.d[0];
                         }
+                    }
+                }
+                println!("[{id}] {local_result:?}");
+                global_result
+            }
+            TransportVariant::CXLv2((segment, state)) => {
+                // A latency hiding variant
+
+                let mut global_result = 0u64;
+                let sharing_cls = segment.next_free_cl();
+                let id = segment.id();
+
+                // Write
+                cxl_write_flush!((sharing_cls.add(id.sub(1).into()), local_result));
+
+                match state.reduce_state {
+                    0 => {
+                        // State 1 - invalidate
+                        for i in 0..segment.config.num_hosts {
+                            if i + 1 != id.into() {
+                                invalidate(unsafe { sharing_cls.add(i) });
+                            }
+                        }
+                        state.reduce_state = 1;
+                    }
+                    1 => {
+                        // State 2 - Prefetch
+                        for i in 0..segment.config.num_hosts {
+                            if i + 1 != id.into() {
+                                prefetch_into_l0(unsafe { sharing_cls.add(i) });
+                            }
+                        }
+                        state.reduce_state = 2;
+                    }
+                    _ => {
+                        // State 3 - Read
+                        for i in 0..segment.config.num_hosts {
+                            if i + 1 != id.into() {
+                                let v = unsafe { *sharing_cls.add(i) };
+                                if v.d[0] > global_result.into() {
+                                    global_result = v.d[0];
+                                }
+                            }
+                        }
+                        state.reduce_state = 0;
                     }
                 }
                 println!("[{id}] {local_result:?}");
