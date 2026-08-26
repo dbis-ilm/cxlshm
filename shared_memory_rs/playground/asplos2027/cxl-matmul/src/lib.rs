@@ -1,13 +1,17 @@
+mod matmul_core;
+pub mod mpi_dist;
+
+use self::matmul_core::RowPartition;
+pub use self::matmul_core::{checksum, idx, make_matrix, matmul, matmul_threads};
+pub use mpi_dist::{run_mpi_dist, run_mpi_dist_timed};
+
 use shm_cxl::allocator_api2::alloc::Allocator;
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::core::{Cacheline, range_flush_sync, range_invalidate_sync};
 use shm_cxl::core::{cxl_read_cacheline_sync, cxl_write_cl_sync};
 use shm_cxl::cxl::{PersistantDataStructs, cxl_init};
-use shm_cxl::utils::timestamps::{
-    CxlMetricTimer, SpinCounter, get_bench_metrics, print_bench_metrics_value,
-    reset_bench_metrics,
-};
+use shm_cxl::utils::timestamps::{CxlMetricTimer, SpinCounter};
 use std::alloc::Layout;
 use std::time::{Duration, Instant};
 
@@ -138,14 +142,6 @@ impl DistMatrix {
     }
 }
 
-fn partition_rows(total_rows: usize, machine_id: u16, nhosts: u16) -> (usize, usize) {
-    let workers = nhosts.max(1) as usize;
-    let part = machine_id.saturating_sub(1) as usize;
-    let row_begin = part * total_rows / workers;
-    let row_end = (part + 1) * total_rows / workers;
-    (row_begin, row_end)
-}
-
 fn make_descriptor(a: &DistMatrix, b: &DistMatrix, c: &DistMatrix, nhosts: u16) -> Cacheline {
     Cacheline {
         d: [
@@ -245,18 +241,18 @@ pub fn run_dist(m: usize, k: usize, n: usize, expected_hosts: u16) -> DistRunRes
 
     let myid = get_machine_id();
     let nhosts = get_machine_cnt();
-    let (row_begin, row_end) = partition_rows(m, myid, nhosts);
+    let part = RowPartition::new(m, myid.saturating_sub(1) as usize, nhosts.max(1) as usize);
 
-    reset_bench_metrics();
     let compute_start = Instant::now();
 
     // Must invalidate before reading: invalidate only the specific part of A to be read,
     //whereas all of B must be invalidated.
-    a.invalidate_rows(row_begin, row_end);
+    a.invalidate_rows(part.row_begin, part.row_end);
     b.invalidate_rows(0, k);
 
     {
-        for i in row_begin..row_end {
+        let _load_timer = CxlMetricTimer::load();
+        for i in part.row_begin..part.row_end {
             for j in 0..n {
                 let mut sum = 0.0;
                 for p in 0..k {
@@ -268,12 +264,10 @@ pub fn run_dist(m: usize, k: usize, n: usize, expected_hosts: u16) -> DistRunRes
     }
 
     // Push out the part of C that was written.
-    c.flush_rows(row_begin, row_end);
+    c.flush_rows(part.row_begin, part.row_end);
     barrier_wait_all();
 
     let compute_elapsed = compute_start.elapsed();
-    let kernel_metrics = get_bench_metrics();
-    print_bench_metrics_value(kernel_metrics);
 
     // Only host1 collects the results.
     let collect_start = Instant::now();
@@ -290,83 +284,6 @@ pub fn run_dist(m: usize, k: usize, n: usize, expected_hosts: u16) -> DistRunRes
         collect_elapsed,
         result,
     }
-}
-
-pub fn idx(i: usize, j: usize, cols: usize) -> usize {
-    i * cols + j
-}
-
-/// A: m x k, B: k x n and C: m x n
-pub fn matmul(a: &[f64], b: &[f64], m: usize, k: usize, n: usize) -> Vec<f64> {
-    debug_assert_eq!(a.len(), m * k);
-    debug_assert_eq!(b.len(), k * n);
-
-    let mut c = vec![0.0; m * n];
-    for i in 0..m {
-        for j in 0..n {
-            let mut sum = 0.0;
-            for p in 0..k {
-                sum += a[i * k + p] * b[p * n + j]; // a[i][p]*b[p][j]
-            }
-            c[i * n + j] = sum;
-        }
-    }
-    c
-}
-
-pub fn make_matrix(rows: usize, cols: usize) -> Vec<f64> {
-    (0..rows * cols)
-        .map(|idx| {
-            let i = idx / cols;
-            let j = idx % cols;
-            (i + 2 * j) as f64 * 0.5
-        })
-        .collect()
-}
-
-/// Each thread computes rows [row_begin, row_end) of C.
-/// a_block only contains those rows of A (row_end - row_begin rows, k cols each).
-fn matmul_block(a_block: &[f64], b: &[f64], c_block: &mut [f64], k: usize, n: usize) {
-    let rows = c_block.len() / n;
-    for i in 0..rows {
-        for j in 0..n {
-            let mut sum = 0.0;
-            for p in 0..k {
-                sum += a_block[i * k + p] * b[p * n + j];
-            }
-            c_block[i * n + j] = sum;
-        }
-    }
-}
-
-pub fn matmul_threads(
-    a: &[f64],
-    b: &[f64],
-    m: usize,
-    k: usize,
-    n: usize,
-    num_threads: usize,
-) -> Vec<f64> {
-    debug_assert_eq!(a.len(), m * k);
-    debug_assert_eq!(b.len(), k * n);
-
-    let mut c = vec![0.0; m * n];
-    let workers = num_threads.max(1).min(m.max(1));
-    let block_rows = m.div_ceil(workers.max(1));
-
-    std::thread::scope(|s| {
-        for (t, c_block) in c.chunks_mut(block_rows * n).enumerate() {
-            let row_begin = t * block_rows;
-            let rows_this = c_block.len() / n;
-            let a_block = &a[row_begin * k..(row_begin + rows_this) * k];
-
-            s.spawn(move || {
-                matmul_block(a_block, b, c_block, k, n);
-            });
-        }
-    });
-
-    c
 }
 
 pub fn run_serial(m: usize, k: usize, n: usize) -> Vec<f64> {
@@ -395,10 +312,6 @@ pub fn run_threads_timed(m: usize, k: usize, n: usize, num_threads: usize) -> (V
     let t = Instant::now();
     let c = matmul_threads(&a, &b, m, k, n, num_threads);
     (c, t.elapsed())
-}
-
-pub fn checksum(c: &[f64]) -> f64 {
-    c.iter().sum()
 }
 
 #[cfg(test)]

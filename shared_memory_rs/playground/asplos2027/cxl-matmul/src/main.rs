@@ -1,7 +1,8 @@
 use std::env;
 use std::time::Instant;
 
-use cxl_matmul::{checksum, run_dist, run_serial_timed, run_threads_timed};
+use cxl_matmul::{checksum, run_dist, run_mpi_dist, run_serial_timed, run_threads_timed};
+use mpi::traits::*;
 use shm_cxl::core::host::get_machine_id;
 use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
 
@@ -13,6 +14,10 @@ use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
 // cargo build -p matmul
 // export CXL_MAPOFFSET=0x600000000
 // ./target/debug/matmul dist 256 256 256 2 or  ./target/debug/matmul dist 256 256 256 3
+
+// mpi
+// cargo build -p cxl-matmul
+// mpirun -n 4 ./target/debug/cxl-matmul mpi-dist 256 256 256 4
 
 fn main() {
     reset_bench_metrics();
@@ -29,6 +34,7 @@ fn main() {
         Some("serial") => ("serial", 1),
         Some("threads") => ("threads", 1),
         Some("dist") => ("dist", 1),
+        Some("mpi-dist") => ("mpi-dist", 1),
         _ => ("threads", 0),
     };
 
@@ -67,6 +73,31 @@ fn main() {
             let myid = get_machine_id();
 
             println!("mode=dist host={myid} m={m} k={k} n={n} hosts={expected_hosts}");
+            println!("init:    {:.3?}", result.init_elapsed);
+            println!("compute: {:.3?}", result.compute_elapsed);
+            println!("collect: {:.3?}", result.collect_elapsed);
+            println!("BENCH_KERNEL_NS={}", result.compute_elapsed.as_nanos());
+
+            if let Some(c) = result.result {
+                println!("checksum: {:.6}", checksum(&c));
+                if should_print {
+                    print_matrix(&c, m, n);
+                }
+            }
+        }
+        "mpi-dist" => {
+            let expected_ranks = positional
+                .get(base + 3)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1);
+
+            let universe = mpi::initialize().unwrap();
+            let world = universe.world();
+            let rank = world.rank();
+            let size = world.size();
+            let result = run_mpi_dist(&world, m, k, n, expected_ranks);
+
+            println!("mode=mpi-dist rank={rank} m={m} k={k} n={n} ranks={size}");
             println!("init:    {:.3?}", result.init_elapsed);
             println!("compute: {:.3?}", result.compute_elapsed);
             println!("collect: {:.3?}", result.collect_elapsed);
