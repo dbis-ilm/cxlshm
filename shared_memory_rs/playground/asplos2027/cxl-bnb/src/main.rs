@@ -4,7 +4,7 @@ mod util;
 use crate::util::{is_root, on_fabric_hosts, on_fabric_id, termination_check};
 use crate::{
     parser::parse_file,
-    util::{Channel, all_reduce_max, create_cxl_transport, create_mpi_transport},
+    util::{all_reduce_max, create_cxl_transport, create_mpi_transport},
 };
 use clap::Parser;
 use log::info;
@@ -139,7 +139,7 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
         }
 
         // Bound check
-        local_best = all_reduce_max(local_best, Channel::Bound);
+        local_best = all_reduce_max(local_best);
         reduction_counter += 1;
 
         // correctness-critical, fires every Nth round — deliberately coarser, always blocking
@@ -162,10 +162,6 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
 
 #[derive(Default, Clone, Debug, Parser)]
 pub struct Cli {
-    /// How many CXL Hosts to expect; required when using CXL for now until we get this via env vars!
-    #[arg(long, default_value_t = 1)]
-    pub num_hosts: usize,
-
     /// Which Fabric to use
     #[arg(long, default_value = "")]
     pub fabric: String,
@@ -189,8 +185,8 @@ fn main() {
 
     match args.fabric.as_str() {
         "MPI" => create_mpi_transport(),
-        "CXL" => create_cxl_transport(&args, 0),
-        "CXLv2" => create_cxl_transport(&args, 1),
+        "CXL" => create_cxl_transport(0),
+        "CXLv2" => create_cxl_transport(1),
         _ => {
             info!("Running in local mode")
         }
@@ -208,7 +204,7 @@ fn main() {
 
         let local_best = solver(items, capacity, &args);
 
-        let global_best = all_reduce_max(local_best, Channel::Bound);
+        let global_best = all_reduce_max(local_best);
         assert!(global_best == i.optimal);
         if is_root() {
             info!("{} Result: {global_best} in {:?}", i.name, start.elapsed());
@@ -249,11 +245,10 @@ mod tests {
     #[test]
     fn base() {
         let mut args = Cli::default();
-        args.num_hosts = 1;
         let (capacity, items) = load_basic_problem();
         args.steps_until_global_reduction = 1024;
         let local_best = solver(items, capacity, &args);
-        let global_best = all_reduce_max(local_best, Channel::Bound);
+        let global_best = all_reduce_max(local_best);
         assert!(global_best == 220);
     }
 }

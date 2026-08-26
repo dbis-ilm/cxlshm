@@ -43,8 +43,8 @@ pub fn on_fabric_hosts() -> usize {
     with_fabric(|f| f.num_hosts())
 }
 
-pub fn all_reduce_max(local: u64, channel: Channel) -> u64 {
-    with_fabric(|f| f.all_reduce_max(local, channel))
+pub fn all_reduce_max(local: u64) -> u64 {
+    with_fabric(|f| f.all_reduce_max(local))
 }
 
 pub fn termination_check(can_terminate: bool) -> bool {
@@ -64,16 +64,16 @@ pub fn create_mpi_transport() {
     });
 }
 
-pub fn create_cxl_transport(args: &Cli, v: u32) {
+pub fn create_cxl_transport(variant: u32) {
     let (dev, size) = shm_cxl::utils::open_test_cxl_dev();
-    let options = SharedMemSegmentOptions::default().with_hosts(args.num_hosts);
+    let options = SharedMemSegmentOptions::default();
     let segment = create_shared_memory_segment(dev, size, options);
     info!(
-        ">> CXL Variant({v}) id {} / hosts {}",
+        ">> CXL Variant({variant}) id {} / hosts {}",
         segment.id(),
-        segment.config.num_hosts
+        segment.num_hosts()
     );
-    let cxl_fabric = match v {
+    let cxl_fabric = match variant {
         0 => TransportVariant::CXL((segment, State::default())),
         _ => TransportVariant::CXLv2((segment, State::default())),
     };
@@ -84,7 +84,7 @@ trait Fabric {
     fn id(&self) -> u32;
     fn num_hosts(&self) -> usize;
     // To send all result data to the lead process
-    fn all_reduce_max(&mut self, local_result: u64, channel: Channel) -> u64;
+    fn all_reduce_max(&mut self, local_result: u64) -> u64;
 
     // Check if all processes have finished their work
     fn termination_check(&mut self, can_terminate: bool) -> bool;
@@ -92,12 +92,7 @@ trait Fabric {
 
 #[derive(Default)]
 struct State {
-    chan_states: [u8; 2],
-}
-#[derive(Debug, Clone, Copy)]
-pub enum Channel {
-    Bound,
-    Active,
+    lh_state: u8,
 }
 
 enum TransportVariant {
@@ -133,7 +128,7 @@ impl Fabric for TransportVariant {
         }
     }
 
-    fn all_reduce_max(&mut self, local_result: u64, channel: Channel) -> u64 {
+    fn all_reduce_max(&mut self, local_result: u64) -> u64 {
         match self {
             TransportVariant::NoTransport => local_result,
             TransportVariant::Mpi(universe) => {
@@ -178,13 +173,13 @@ impl Fabric for TransportVariant {
 
                 let mut global_result = local_result;
                 // TODO maybe not hardcode this but should work as long as there are not 8 hosts
-                let sharing_cls = unsafe { segment.next_free_cl().add(8 * channel as usize) };
+                let sharing_cls = unsafe { segment.next_free_cl()};
                 let id = segment.id();
 
                 // Write
                 cxl_write_flush!((sharing_cls.add(id.sub(1).into()), local_result));
 
-                match state.chan_states[channel as usize] {
+                match state.lh_state {
                     0 => {
                         // State 1 - invalidate
                         for i in 0..segment.config.num_hosts {
@@ -192,7 +187,7 @@ impl Fabric for TransportVariant {
                                 invalidate(unsafe { sharing_cls.add(i) });
                             }
                         }
-                        state.chan_states[channel as usize] = 1;
+                        state.lh_state = 1;
                         return local_result;
                     }
                     1 => {
@@ -202,7 +197,7 @@ impl Fabric for TransportVariant {
                                 prefetch_into_l0(unsafe { sharing_cls.add(i) });
                             }
                         }
-                        state.chan_states[channel as usize] = 2;
+                        state.lh_state = 2;
                         return local_result;
                     }
                     _ => {
@@ -215,7 +210,7 @@ impl Fabric for TransportVariant {
                                 }
                             }
                         }
-                        state.chan_states[channel as usize] = 0;
+                        state.lh_state = 0;
                     }
                 }
                 global_result
