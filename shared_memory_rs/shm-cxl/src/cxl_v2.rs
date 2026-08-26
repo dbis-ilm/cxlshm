@@ -79,6 +79,13 @@ impl RuntimeContext {
 // SharedMemContxtOptions
 // ------------------------------------------------------
 
+/*
+ * ENV Vars
+ *
+ * CXL_NUM_HOSTS = <INT>   How many hosts to expect when running init
+ *
+ */
+
 // TODO add SerDe here?
 #[derive(Debug, Clone, Copy)]
 pub struct SharedMemSegmentOptions {
@@ -95,7 +102,11 @@ impl SharedMemSegmentOptions {
             mem: MemOptions::default(),
             num_hosts: 0, // invalid here cuz we need to set using the with_hosts so its set correctly in all places
         };
-        s.with_hosts(3)
+        let num_hosts = std::env::var("CXL_NUM_HOSTS")
+            .unwrap_or("2".to_string())
+            .parse::<usize>()
+            .unwrap();
+        s.with_hosts(num_hosts)
     }
     /// Default but without any mem related capabilities
     pub fn default_ipc_only(hosts: usize) -> Self {
@@ -154,8 +165,6 @@ pub struct CXLSharedMemSegment {
     pub mem: Option<MemManager>,
 }
 
-// TODO grab num hosts from env var!
-
 ///
 pub fn create_shared_memory_segment(
     base_cl: *mut Cacheline,
@@ -174,7 +183,7 @@ pub fn create_shared_memory_segment(
     // TODO implement recovery path
 
     let machine_id = if options.num_hosts == 1 {
-        1
+        LEADER_ID as u16
     } else {
         init_n_host_ids(base_cl, options.num_hosts as u16, Some(30_000))
     };
