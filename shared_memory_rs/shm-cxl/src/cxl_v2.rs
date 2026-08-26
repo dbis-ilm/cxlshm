@@ -154,6 +154,8 @@ pub struct CXLSharedMemSegment {
     pub mem: Option<MemManager>,
 }
 
+// TODO grab num hosts from env var!
+
 ///
 pub fn create_shared_memory_segment(
     base_cl: *mut Cacheline,
@@ -233,6 +235,12 @@ impl CXLSharedMemSegment {
     pub fn id(&self) -> u16 {
         self.context.machine_id.machine_id
     }
+
+    /// How many hosts are activly participating here
+    pub fn num_hosts(&self) -> usize {
+        self.config.num_hosts
+    }
+
     /// Use this to check if the shared state structure has the expected magic value when
     /// trying to recover.
     pub fn recovery_magic(&self) -> u64 {
