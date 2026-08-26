@@ -1,12 +1,15 @@
-use std::time::Duration;
 use clap::Parser;
-use mpi::{self, traits::{Communicator, CommunicatorCollectives}};
+use mpi::{
+    self,
+    traits::{Communicator, CommunicatorCollectives},
+};
 use shm_cxl::{
     com::barrier::{CXLBarrier, CXLBarrierOptions},
-    core::host::{LEADER_ID, get_machine_id, get_machine_cnt},
+    core::host::{LEADER_ID, get_machine_cnt, get_machine_id},
     utils::{init_n_host_ids, open_test_cxl_dev},
 };
 use std::thread;
+use std::time::Duration;
 
 #[derive(Clone, Debug, Parser)]
 pub struct Cli {
@@ -46,13 +49,13 @@ fn run_mpi(args: &Cli) -> (u16, Duration, Duration) {
 }
 
 fn run_cxl(args: &Cli) -> (u16, Duration, Duration) {
-    let mut num_hosts=args.num_hosts;
+    let mut num_hosts = args.num_hosts;
     let start = std::time::Instant::now();
     // -- Init
 
-    let (dev, size) = open_test_cxl_dev();
+    let (dev, _size) = open_test_cxl_dev();
     let myid = init_n_host_ids(dev, num_hosts as u16, None); // wait for 2 seconds
-    num_hosts=get_machine_cnt() as usize;
+    num_hosts = get_machine_cnt() as usize;
     let b_otsp = CXLBarrierOptions::from_hosts(num_hosts);
     let b = if myid == LEADER_ID as u16 {
         CXLBarrier::init(dev, b_otsp)
@@ -61,9 +64,8 @@ fn run_cxl(args: &Cli) -> (u16, Duration, Duration) {
         CXLBarrier::from_cl(dev, b_otsp).unwrap()
     };
 
-
     let init_end = start.elapsed();
-    
+
     b.wait_for_all(); //sync before we start the measurement
 
     let loop_start = std::time::Instant::now();
@@ -95,5 +97,12 @@ fn main() {
         _ => panic!("required --variant mpi|cxl"),
     };
 
-    println!("[{}] {:?} {:?} {:?} {:?}", res.0, res.1, res.2,args.target, res.2/args.target);
+    println!(
+        "[{}] {:?} {:?} {:?} {:?}",
+        res.0,
+        res.1,
+        res.2,
+        args.target,
+        res.2 / args.target
+    );
 }

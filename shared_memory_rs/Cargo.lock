@@ -804,6 +804,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "latency_hiding"
+version = "0.1.0"
+dependencies = [
+ "clap 4.6.6",
+ "env_logger 0.11.11",
+ "log",
+ "shm_cxl",
+]
+
+[[package]]
 name = "leb128fmt"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
