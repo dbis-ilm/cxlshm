@@ -89,10 +89,9 @@ pub fn create_cxl_transport(variant: u32) {
 trait Fabric {
     fn id(&self) -> u32;
     fn num_hosts(&self) -> usize;
-    // To send all result data to the lead process
+
     fn all_reduce_max(&mut self, local_result: u64) -> u64;
 
-    // Check if all processes have finished their work
     fn termination_check(&mut self, can_terminate: bool) -> bool;
 
     fn barrier(&mut self);
@@ -132,13 +131,13 @@ impl Fabric for TransportVariant {
                 let comm = universe.world();
                 comm.size() as usize
             }
-            // MPI ranks are 0-based so convert as long as CXL machine_ids are 1 based
             TransportVariant::CXL((segment, _state)) => segment.num_hosts(),
             TransportVariant::CXLv2((segment, _state)) => segment.num_hosts(),
         }
     }
 
     fn all_reduce_max(&mut self, local_result: u64) -> u64 {
+
         match self {
             TransportVariant::NoTransport => local_result,
             TransportVariant::Mpi(universe) => {
