@@ -17,7 +17,6 @@ use std::io::prelude::*;
 use std::os::fd::IntoRawFd;
 use std::path::Path;
 use std::process;
-use std::thread;
 use std::time;
 
 pub const DEFAULT_DEVDAX_PATH: &str = "/dev/dax0.0";
