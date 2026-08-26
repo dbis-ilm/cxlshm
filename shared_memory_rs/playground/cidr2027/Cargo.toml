@@ -9,6 +9,3 @@ rand = "0.10.1"
 clap = { version = "4.6.1", features = ["derive"] }
 timer = "0.2.0"
 chrono = "0.4.45"
-
-[profile.release]
-debug = true

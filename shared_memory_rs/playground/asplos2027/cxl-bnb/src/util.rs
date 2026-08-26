@@ -1,0 +1,303 @@
+use log::info;
+use mpi::collective::SystemOperation;
+use mpi::environment::Universe;
+use mpi::topology::Communicator;
+use mpi::traits::CommunicatorCollectives;
+use shm_cxl::core::invalidate;
+use shm_cxl::core::load_and_store_fence;
+use shm_cxl::core::prefetch_into_l0;
+use shm_cxl::cxl_v2::CXLSharedMemSegment;
+use shm_cxl::cxl_v2::SharedMemSegmentOptions;
+use shm_cxl::cxl_v2::create_shared_memory_segment;
+use shm_cxl::cxl_write_flush;
+use std::cell::RefCell;
+use std::ops::Sub;
+
+use crate::Cli;
+
+thread_local! {
+    pub static FABRIC: RefCell<Option<TransportVariant>> = RefCell::new(Some(TransportVariant::NoTransport));
+}
+fn with_fabric<F, R>(f: F) -> R
+where
+    F: FnOnce(&mut TransportVariant) -> R,
+{
+    FABRIC.with(|cell| {
+        let mut borrowed = cell.borrow_mut();
+        if let Some(ref mut fabric) = *borrowed {
+            f(fabric)
+        } else {
+            panic!("Fabric not initialized!");
+        }
+    })
+}
+
+pub fn on_fabric_id() -> u32 {
+    with_fabric(|f| f.id())
+}
+pub fn is_root() -> bool {
+    on_fabric_id() == 0
+}
+
+pub fn on_fabric_hosts() -> usize {
+    with_fabric(|f| f.num_hosts())
+}
+
+pub fn all_reduce_max(local: u64, channel: Channel) -> u64 {
+    with_fabric(|f| f.all_reduce_max(local, channel))
+}
+
+pub fn termination_check(can_terminate: bool) -> bool {
+    with_fabric(|f| f.termination_check(can_terminate))
+}
+
+pub fn create_mpi_transport() {
+    let universe = mpi::initialize().unwrap();
+
+    info!(
+        ">> MPI Variant  rank {} / world {}",
+        universe.world().rank(),
+        universe.world().size()
+    );
+    FABRIC.with(|f| {
+        *f.borrow_mut() = Some(TransportVariant::Mpi(universe));
+    });
+}
+
+pub fn create_cxl_transport(args: &Cli, v: u32) {
+    let (dev, size) = shm_cxl::utils::open_test_cxl_dev();
+    let options = SharedMemSegmentOptions::default().with_hosts(args.num_hosts);
+    let segment = create_shared_memory_segment(dev, size, options);
+    info!(
+        ">> CXL Variant({v}) id {} / hosts {}",
+        segment.id(),
+        segment.config.num_hosts
+    );
+    let cxl_fabric = match v {
+        0 => TransportVariant::CXL((segment, State::default())),
+        _ => TransportVariant::CXLv2((segment, State::default())),
+    };
+    FABRIC.set(Some(cxl_fabric));
+}
+
+trait Fabric {
+    fn id(&self) -> u32;
+    fn num_hosts(&self) -> usize;
+    // To send all result data to the lead process
+    fn all_reduce_max(&mut self, local_result: u64, channel: Channel) -> u64;
+
+    // Check if all processes have finished their work
+    fn termination_check(&mut self, can_terminate: bool) -> bool;
+}
+
+#[derive(Default)]
+struct State {
+    chan_states: [u8; 2],
+}
+#[derive(Debug, Clone, Copy)]
+pub enum Channel {
+    Bound,
+    Active,
+}
+
+enum TransportVariant {
+    NoTransport,
+    Mpi(Universe),
+    CXL((CXLSharedMemSegment, State)),
+    CXLv2((CXLSharedMemSegment, State)),
+}
+
+impl Fabric for TransportVariant {
+    fn id(&self) -> u32 {
+        match self {
+            TransportVariant::NoTransport => 0,
+            TransportVariant::Mpi(universe) => {
+                let comm = universe.world();
+                comm.rank() as u32
+            }
+            // MPI ranks are 0-based so convert as long as CXL machine_ids are 1 based
+            TransportVariant::CXL((segment, _state)) => segment.id() as u32 - 1,
+            TransportVariant::CXLv2((segment, _state)) => segment.id() as u32 - 1,
+        }
+    }
+    fn num_hosts(&self) -> usize {
+        match self {
+            TransportVariant::NoTransport => 1,
+            TransportVariant::Mpi(universe) => {
+                let comm = universe.world();
+                comm.size() as usize
+            }
+            // MPI ranks are 0-based so convert as long as CXL machine_ids are 1 based
+            TransportVariant::CXL((segment, _state)) => segment.num_hosts(),
+            TransportVariant::CXLv2((segment, _state)) => segment.num_hosts(),
+        }
+    }
+
+    fn all_reduce_max(&mut self, local_result: u64, channel: Channel) -> u64 {
+        match self {
+            TransportVariant::NoTransport => local_result,
+            TransportVariant::Mpi(universe) => {
+                let comm = universe.world();
+                let mut global_result = 0;
+                comm.all_reduce_into(&local_result, &mut global_result, SystemOperation::max());
+                global_result
+            }
+            TransportVariant::CXL((segment, state)) => {
+                // This variant is "stateless" outside of the function call so we can reduce anything in here
+
+                let mut global_result = local_result;
+                let sharing_cls = segment.next_free_cl();
+                let id = segment.id();
+
+                // Write
+                cxl_write_flush!((sharing_cls.add(id.sub(1).into()), local_result));
+                for i in 0..segment.config.num_hosts {
+                    if i + 1 != id.into() {
+                        invalidate(unsafe { sharing_cls.add(i) });
+                    }
+                }
+                load_and_store_fence();
+
+                // Barrier
+                segment.com.barrier.wait_for_all();
+
+                // Read others
+                for i in 0..segment.config.num_hosts {
+                    if i + 1 != id.into() {
+                        let v = unsafe { *sharing_cls.add(i) };
+                        if v.d[0] > global_result.into() {
+                            global_result = v.d[0];
+                        }
+                    }
+                }
+                global_result
+            }
+            TransportVariant::CXLv2((segment, state)) => {
+                // A latency hiding variant
+                // this makes the call statefull so we need to keep track of possible states
+
+                let mut global_result = local_result;
+                // TODO maybe not hardcode this but should work as long as there are not 8 hosts
+                let sharing_cls = unsafe { segment.next_free_cl().add(8 * channel as usize) };
+                let id = segment.id();
+
+                // Write
+                cxl_write_flush!((sharing_cls.add(id.sub(1).into()), local_result));
+
+                match state.chan_states[channel as usize] {
+                    0 => {
+                        // State 1 - invalidate
+                        for i in 0..segment.config.num_hosts {
+                            if i + 1 != id.into() {
+                                invalidate(unsafe { sharing_cls.add(i) });
+                            }
+                        }
+                        state.chan_states[channel as usize] = 1;
+                        return local_result;
+                    }
+                    1 => {
+                        // State 2 - Prefetch
+                        for i in 0..segment.config.num_hosts {
+                            if i + 1 != id.into() {
+                                prefetch_into_l0(unsafe { sharing_cls.add(i) });
+                            }
+                        }
+                        state.chan_states[channel as usize] = 2;
+                        return local_result;
+                    }
+                    _ => {
+                        // State 3 - Read
+                        for i in 0..segment.config.num_hosts {
+                            if i + 1 != id.into() {
+                                let v = unsafe { *sharing_cls.add(i) };
+                                if v.d[0] > global_result.into() {
+                                    global_result = v.d[0];
+                                }
+                            }
+                        }
+                        state.chan_states[channel as usize] = 0;
+                    }
+                }
+                global_result
+            }
+        }
+    }
+
+    fn termination_check(&mut self, can_terminate: bool) -> bool {
+        let local_terminate: u64 = if can_terminate { 0 } else { 1 };
+        match self {
+            TransportVariant::NoTransport => can_terminate,
+            TransportVariant::Mpi(universe) => {
+                let comm = universe.world();
+                let mut global_terminate = 0;
+                comm.all_reduce_into(
+                    &local_terminate,
+                    &mut global_terminate,
+                    SystemOperation::max(),
+                );
+                global_terminate == 0
+            }
+            TransportVariant::CXL((segment, state)) => {
+                // This variant is "stateless" outside of the function call so we can reduce anything in here
+
+                let mut global_result = local_terminate;
+                let sharing_cls = segment.next_free_cl();
+                let id = segment.id();
+
+                // Write
+                cxl_write_flush!((sharing_cls.add(id.sub(1).into()), local_terminate));
+                for i in 0..segment.config.num_hosts {
+                    if i + 1 != id.into() {
+                        invalidate(unsafe { sharing_cls.add(i) });
+                    }
+                }
+                load_and_store_fence();
+
+                // Barrier
+                segment.com.barrier.wait_for_all();
+
+                // Read others
+                for i in 0..segment.config.num_hosts {
+                    if i + 1 != id.into() {
+                        let v = unsafe { *sharing_cls.add(i) };
+                        if v.d[0] > global_result.into() {
+                            global_result = v.d[0];
+                        }
+                    }
+                }
+                global_result == 0
+            }
+            TransportVariant::CXLv2((segment, state)) => {
+                // This variant is the same as CXL as we need the result of the check directly.
+                // cant hide the latency with this kind of check.
+
+                let mut global_result = local_terminate;
+                let sharing_cls = segment.next_free_cl();
+                let id = segment.id();
+
+                // Write
+                cxl_write_flush!((sharing_cls.add(id.sub(1).into()), local_terminate));
+                for i in 0..segment.config.num_hosts {
+                    if i + 1 != id.into() {
+                        invalidate(unsafe { sharing_cls.add(i) });
+                    }
+                }
+                load_and_store_fence();
+
+                // Barrier
+                segment.com.barrier.wait_for_all();
+
+                // Read others
+                for i in 0..segment.config.num_hosts {
+                    if i + 1 != id.into() {
+                        let v = unsafe { *sharing_cls.add(i) };
+                        if v.d[0] > global_result.into() {
+                            global_result = v.d[0];
+                        }
+                    }
+                }
+                global_result == 0
+            }
+        }
+    }
+}

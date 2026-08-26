@@ -20,6 +20,3 @@ mpi = ["dep:mpi"]
 name = "cxl-bfs-mpi"
 path = "src/mpi_main.rs"
 required-features = ["mpi"]
-
-[profile.release]
-debug = true
