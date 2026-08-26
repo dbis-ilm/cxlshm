@@ -139,13 +139,14 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
 
         // Bound check
         local_best = all_reduce_max(local_best);
-        info!("[{}] {local_best}", on_fabric_id());
+        //info!("[{}] {local_best}", on_fabric_id());
         reduction_counter += 1;
 
         // Termination check
         if reduction_counter % args.reductions_until_termination_check == 0 {
             if termination_check(stack.is_empty()) {
 
+                // Needed here to ensure that all CXL hosts correctly reset their state
                 barrier();
 
                 // The latency hiding variant could stop on any state that is not a real read
