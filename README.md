@@ -8,6 +8,6 @@ We assume that `/dev/dax0.0` points to a CXL 2.0 shared memory device.
 
 ### Subfolders
 
-C implementaiton in the `shared_memory` folder
+C implementaiton in the `shared_memory` folder (Not maintained!).
 
-Rust implementation in the `shared_memory_rs` folder
+Rust implementation in the `shared_memory_rs` folder.

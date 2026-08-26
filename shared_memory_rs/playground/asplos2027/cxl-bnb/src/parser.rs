@@ -156,9 +156,11 @@ mod tests {
 
     #[test]
     fn all_instances_solved_correctly() {
+        let mut args = Cli::default();
+        args.num_hosts = 1;
+        args.steps_until_global_reduction = 1024;
+
         for inst in parse_str(SAMPLE).unwrap() {
-            let mut args = Cli::default();
-            args.steps_until_global_reduce = 1024;
             let result = crate::solver(inst.items, inst.capacity, &args);
             assert_eq!(result as u64, inst.optimal, "{} solver mismatch", inst.name);
         }

@@ -1,10 +1,10 @@
 mod parser;
 mod util;
 
-use crate::util::{barrier, is_root};
+use crate::util::{is_root, on_fabric_hosts, on_fabric_id, termination_check};
 use crate::{
     parser::parse_file,
-    util::{all_reduce, create_cxl_transport, create_mpi_transport},
+    util::{Channel, all_reduce_max, create_cxl_transport, create_mpi_transport},
 };
 use clap::Parser;
 use log::info;
@@ -25,7 +25,7 @@ struct Node {
 }
 
 fn bound(node: &Node, items: &[Item], capacity: u64) -> u64 {
-    // standard fractional-relaxation bound: sort items by value/weight beforehand,
+    // standard fractional-relaxation bound.
     // greedily fill remaining capacity, allow fractional last item
     let mut w = node.weight;
     let mut b = node.profit as f64;
@@ -42,6 +42,52 @@ fn bound(node: &Node, items: &[Item], capacity: u64) -> u64 {
     b as u64
 }
 
+fn build_initial_stack(items: &[Item], capacity: u64, num_hosts: usize, my_id: usize) -> Vec<Node> {
+    assert!(num_hosts > 0);
+    let k = (usize::BITS - (num_hosts.max(1) - 1).leading_zeros()) as usize; // ceil(log2(num_hosts)), 0 if num_hosts==1
+    assert!(
+        k <= items.len(),
+        "more hosts ({num_hosts}) than usable partition bits for {} items",
+        items.len()
+    );
+    let num_prefixes = 1usize << k;
+
+    let mut stack = Vec::new();
+    for prefix in 0..num_prefixes {
+        if prefix % num_hosts != my_id {
+            continue;
+        } // round-robin ownership, covers every prefix exactly once (extras wrap)
+
+        let mut weight = 0u64;
+        let mut profit = 0u64;
+        let mut feasible = true;
+        for bit in 0..k {
+            if (prefix >> bit) & 1 == 1 {
+                let item = &items[bit];
+                if weight + item.weight > capacity {
+                    feasible = false;
+                    break;
+                } // this prefix is infeasible, skip whole subtree
+                weight += item.weight;
+                profit += item.profit;
+            }
+        }
+        if !feasible {
+            continue;
+        }
+
+        let node = Node {
+            idx: k,
+            weight,
+            profit,
+            bound: 0,
+        };
+        let b = bound(&node, items, capacity);
+        stack.push(Node { bound: b, ..node });
+    }
+    stack
+}
+
 fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
     // Sort by profit/weight ratio
     items.sort_by(|a, b| {
@@ -51,71 +97,73 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
     });
 
     let mut local_best: u64 = 0;
-    let mut stack = vec![Node {
-        idx: 0,
-        weight: 0,
-        profit: 0,
-        bound: u64::MAX,
-    }];
-
-    // diversify: split initial branch order or seed differently per rank
-    // simplest: rank 0 does best-first (sorted stack), others do plain DFS — cheap diversification
-    let mut check_counter: u64 = 0;
+    let mut stack =
+        build_initial_stack(&items, capacity, on_fabric_hosts(), on_fabric_id() as usize);
     let mut reduction_counter: u64 = 0;
 
-    while let Some(node) = stack.pop() {
-        check_counter += 1;
-        if check_counter % args.steps_until_global_reduce == 0 {
-            let global_best = all_reduce(local_best);
-            local_best = global_best;
-            reduction_counter += 1;
-        }
+    loop {
+        // do one chunk of local work — real work if any remains, no-op if this host is drained
+        let mut steps_this_round: u64 = 0;
+        while steps_this_round < args.steps_until_global_reduction {
+            steps_this_round += 1;
+            let Some(node) = stack.pop() else { break }; // drained — fall through to sync anyway
 
-        if node.bound <= local_best {
-            continue;
-        } // prune
-        if node.idx == items.len() {
-            if node.profit > local_best {
-                local_best = node.profit;
+            if node.bound <= local_best {
+                continue;
             }
-            continue;
-        }
-
-        let item = &items[node.idx];
-
-        // branch: include
-        if node.weight + item.weight <= capacity {
-            let incl = Node {
+            if node.idx == items.len() {
+                if node.profit > local_best {
+                    local_best = node.profit;
+                }
+                continue;
+            }
+            let item = &items[node.idx];
+            if node.weight + item.weight <= capacity {
+                let incl = Node {
+                    idx: node.idx + 1,
+                    weight: node.weight + item.weight,
+                    profit: node.profit + item.profit,
+                    bound: 0,
+                };
+                let b = bound(&incl, &items, capacity);
+                stack.push(Node { bound: b, ..incl });
+            }
+            let excl = Node {
                 idx: node.idx + 1,
-                weight: node.weight + item.weight,
-                profit: node.profit + item.profit,
+                weight: node.weight,
+                profit: node.profit,
                 bound: 0,
             };
-            let b = bound(&incl, &items, capacity);
-            stack.push(Node { bound: b, ..incl });
+            let b = bound(&excl, &items, capacity);
+            stack.push(Node { bound: b, ..excl });
         }
-        // branch: exclude
-        let excl = Node {
-            idx: node.idx + 1,
-            weight: node.weight,
-            profit: node.profit,
-            bound: 0,
-        };
-        let b = bound(&excl, &items, capacity);
-        stack.push(Node { bound: b, ..excl });
+
+        // Bound check
+        local_best = all_reduce_max(local_best, Channel::Bound);
+        reduction_counter += 1;
+
+        // correctness-critical, fires every Nth round — deliberately coarser, always blocking
+        if reduction_counter % args.reductions_until_termination_check == 0 {
+            // Termination check
+            if termination_check(stack.is_empty()) {
+                // consensus: nobody has work left, safe to stop together
+                break;
+            }
+        }
     }
 
     info!(
-        "Reductions: {reduction_counter} (steps until reduction {})",
-        args.steps_until_global_reduce
+        "[{}] Reductions: {reduction_counter} (steps until reduction {}) Result: {local_best}",
+        on_fabric_id(),
+        args.steps_until_global_reduction,
     );
     local_best
 }
 
 #[derive(Default, Clone, Debug, Parser)]
 pub struct Cli {
-    /// How many CXL Hosts to expect
-    #[arg(short, long, default_value_t = 3)]
+    /// How many CXL Hosts to expect; required when using CXL for now until we get this via env vars!
+    #[arg(long, default_value_t = 1)]
     pub num_hosts: usize,
 
     /// Which Fabric to use
@@ -123,11 +171,15 @@ pub struct Cli {
     pub fabric: String,
 
     /// Path to input file
-    #[arg(long)]
+    #[arg(long, default_value = "")]
     pub input_file: String,
 
-    #[arg(short, long, default_value_t = 1024)]
-    pub steps_until_global_reduce: u64,
+    #[arg(long, default_value_t = 512)]
+    pub steps_until_global_reduction: u64,
+
+    /// How many times a reduction happens until we do a termination check
+    #[arg(long, default_value_t = 3)]
+    pub reductions_until_termination_check: u64
 }
 
 fn main() {
@@ -150,20 +202,13 @@ fn main() {
 
     let instances = parse_file(args.input_file.clone()).unwrap();
     for i in instances {
-        if i.name != "knapPI_11_50_1000_23" {
-            continue;
-        }
-
         let start = std::time::Instant::now();
 
         let (capacity, items) = (i.capacity, i.items);
 
         let local_best = solver(items, capacity, &args);
 
-        let global_best = all_reduce(local_best);
-
-        barrier();
-
+        let global_best = all_reduce_max(local_best, Channel::Bound);
         assert!(global_best == i.optimal);
         if is_root() {
             info!("{} Result: {global_best} in {:?}", i.name, start.elapsed());
@@ -203,11 +248,12 @@ mod tests {
 
     #[test]
     fn base() {
-        let (capacity, items) = load_basic_problem();
         let mut args = Cli::default();
-        args.steps_until_global_reduce = 1024;
+        args.num_hosts = 1;
+        let (capacity, items) = load_basic_problem();
+        args.steps_until_global_reduction = 1024;
         let local_best = solver(items, capacity, &args);
-        let global_best = all_reduce(local_best);
+        let global_best = all_reduce_max(local_best, Channel::Bound);
         assert!(global_best == 220);
     }
 }
