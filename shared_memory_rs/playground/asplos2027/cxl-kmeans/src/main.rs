@@ -1,7 +1,8 @@
 use clap::{Parser, ValueEnum};
 use cxl_kmeans::{
-    KMeansConfig, kmeans, load_points, run_kmeans_cxl, run_kmeans_cxl_ipc,
-    run_synthetic_kmeans_cxl, run_synthetic_kmeans_cxl_ipc, synthetic_blobs,
+    KMeansConfig, kmeans, load_points, run_kmeans_cxl, run_kmeans_cxl_ipc, run_kmeans_mpi,
+    run_synthetic_kmeans_cxl, run_synthetic_kmeans_cxl_ipc, run_synthetic_kmeans_mpi,
+    synthetic_blobs,
 };
 use shm_cxl::core::host::get_machine_id;
 use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
@@ -21,6 +22,10 @@ use std::time;
 // ./target/debug/kmeans --points 256 --dim 2 --k 3 --seed 7 --cxl-hosts 3 --cxl-mode ipc
 
 // ./target/debug/kmeans --points 256 --dim 2 --k 3 --seed 7 --cxl-hosts 3
+
+// mpi
+// cargo build -p cxl-kmeans
+// mpirun -np 3 ./target/debug/kmeans --points 256 --dim 2 --k 3 --seed 7 --mpi
 
 #[derive(Debug, Clone, Copy, ValueEnum, Default)]
 enum CxlMode {
@@ -61,6 +66,17 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = CxlMode::Shared)]
     cxl_mode: CxlMode,
 
+    /// Run the real-MPI backend instead of CXL-shared/CXL-IPC. Launched via
+    /// `mpirun -np N`; rank count comes from the launcher, not from
+    /// `--cxl-hosts` (mutually exclusive with it).
+    #[arg(long)]
+    mpi: bool,
+
+    /// Sanity-check the actual MPI rank count against this value (0 = skip).
+    /// Does not control how many ranks run -- `mpirun -np` does that.
+    #[arg(long, default_value_t = 0)]
+    expect_ranks: u16,
+
     /// Delimited text file (CSV / whitespace) with one point per line. When set,
     /// `--points`/`--dim`/`--blobs`/`--spread` are ignored and every host reads
     /// this same file, so all engines cluster an identical dataset.
@@ -82,7 +98,7 @@ struct Cli {
     /// Truncate the input file to this many points (0 = all).
     #[arg(long, default_value_t = 0)]
     max_points: usize,
-}
+} 
 
 fn main() {
     reset_bench_metrics();
@@ -121,6 +137,50 @@ fn main() {
             }
         }
     });
+
+    if args.mpi && args.cxl_hosts >= 2 {
+        eprintln!("--mpi and --cxl-hosts are mutually exclusive");
+        exit(1);
+    }
+
+    if args.mpi {
+        let start = time::SystemTime::now();
+        let dim = loaded.as_ref().map_or(args.dim, |(_, d)| *d);
+        let (result, rank) = match &loaded {
+            Some((points, _)) => run_kmeans_mpi(points, dim, &config, args.expect_ranks),
+            None => run_synthetic_kmeans_mpi(
+                args.points,
+                args.dim,
+                blobs,
+                args.spread,
+                &config,
+                args.expect_ranks,
+            ),
+        };
+
+        if rank == 0 {
+            let (n_points, source) = match &loaded {
+                Some((points, dim)) => (points.len() / dim, args.input.clone().unwrap()),
+                None => (args.points, "<synthetic>".to_string()),
+            };
+            println!("Args: {args:?}");
+            println!("Dataset: points={n_points} dim={dim} source={source} mode=<mpi>");
+            println!("[kmeans-mpi] {:?}", start.elapsed().unwrap());
+            println!("BENCH_KERNEL_NS={}", result.kernel_elapsed.as_nanos());
+            println!(
+                "[kmeans-mpi] converged={} iterations={} inertia={:.6}",
+                result.converged, result.iterations, result.inertia
+            );
+
+            for (cluster, center) in result.centers.chunks_exact(dim).enumerate() {
+                println!(
+                    "cluster {cluster}: count={} center={center:?}",
+                    result.counts[cluster]
+                );
+            }
+        }
+        return;
+    }
 
     if args.cxl_hosts >= 2 {
         let start = time::SystemTime::now();

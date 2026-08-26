@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 shm_cxl = { path = "../../../shm-cxl" }
 clap = { version = "4.6.1", features = ["derive"] }
+mpi = "0.8.2"
 
 [profile.release]
 debug = true

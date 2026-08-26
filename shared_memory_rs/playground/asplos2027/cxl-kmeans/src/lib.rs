@@ -1,12 +1,14 @@
 pub mod cxl_ipc;
 pub mod cxl_mpi;
 mod cxl_shared;
+pub mod mpi_dram;
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 
 pub use cxl_ipc::{run_kmeans_cxl_ipc, run_synthetic_kmeans_cxl_ipc};
 pub use cxl_mpi::{run_kmeans_cxl, run_synthetic_kmeans_cxl};
+pub use mpi_dram::{run_kmeans_mpi, run_synthetic_kmeans_mpi};
 
 #[derive(Debug, Clone)]
 pub struct KMeansConfig {
