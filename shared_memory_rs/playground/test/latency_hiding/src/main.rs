@@ -1,10 +1,14 @@
-use clap::Parser;
 use shm_cxl::{
-    com::barrier::{CXLBarrier, CXLBarrierOptions}, core::{
-        Cacheline, cxl_read_cacheline_sync, cxl_write_cl_flush, cxl_write_cl_sync, host::{LEADER_ID, get_machine_cnt, get_machine_id}, invalidate, prefetch_into_l0,
-    }, utils::{init_n_host_ids, open_test_cxl_dev},
+    core::{
+        Cacheline, cxl_read_cacheline_sync, cxl_write_cl_flush, cxl_write_cl_sync,
+        host::{LEADER_ID},
+        invalidate, prefetch_into_l0,
+    },
+    utils::{init_n_host_ids, open_test_cxl_dev},
 };
-use std::{thread, time::{Duration, Instant}};
+use std::{
+    time::{Duration, Instant},
+};
 
 /// Busy-wait for approximately `ns` nanoseconds. Portable (no intrinsics),
 /// works on both your dev machine and the real CXL boxes.
@@ -28,7 +32,7 @@ fn the_other_side(base_cl: *mut Cacheline, rounds: u64) {
         cxl_write_cl_sync(base_cl, &cl);
         //println!("Wrote {i}");
         loop {
-            let confirm = cxl_read_cacheline_sync(unsafe{base_cl.add(1)});
+            let confirm = cxl_read_cacheline_sync(unsafe { base_cl.add(1) });
             if confirm.d[0] == i {
                 break;
             }
@@ -40,7 +44,7 @@ fn the_other_side(base_cl: *mut Cacheline, rounds: u64) {
     println!("wait_loops={wait_loops}");
 }
 
-fn bench(base_cl: *mut Cacheline, work_ns_1: u64, work_ns_2: u64, rounds: u64) -> (u64,u64) {
+fn bench(base_cl: *mut Cacheline, work_ns_1: u64, work_ns_2: u64, rounds: u64) -> (u64, u64) {
     let mut state = 0u8;
     let mut expected_next_value = 1;
     let mut full_state_iterations = 0;
@@ -64,8 +68,8 @@ fn bench(base_cl: *mut Cacheline, work_ns_1: u64, work_ns_2: u64, rounds: u64) -
                 let v = unsafe { *base_cl };
                 if v.d[0] == expected_next_value {
                     expected_next_value += 1;
-                    cxl_write_cl_flush(unsafe{base_cl.add(1)}, &v);
-                }else{
+                    cxl_write_cl_flush(unsafe { base_cl.add(1) }, &v);
+                } else {
                     missed_value_counter += 1;
                 }
                 full_state_iterations += 1;
@@ -77,16 +81,7 @@ fn bench(base_cl: *mut Cacheline, work_ns_1: u64, work_ns_2: u64, rounds: u64) -
         }
         state = (state + 1) % 3;
     }
-    (full_state_iterations,missed_value_counter)
-}
-
-#[derive(Clone, Debug, Parser)]
-pub struct Cli {
-    #[arg(long)]
-    pub variant: String,
-
-    #[arg(long, default_value_t = 1000000)]
-    pub target: u32,
+    (full_state_iterations, missed_value_counter)
 }
 
 fn main() {
@@ -122,7 +117,12 @@ fn main() {
 
                 let bench_start = std::time::Instant::now();
                 let a = bench(dev, w, w2, rounds);
-                println!("{w},{w2},{:?},{},{}", bench_start.elapsed().as_nanos() / rounds as u128, a.0, a.1);
+                println!(
+                    "{w},{w2},{:?},{},{}",
+                    bench_start.elapsed().as_nanos() / rounds as u128,
+                    a.0,
+                    a.1
+                );
 
                 w += work_step;
             }
