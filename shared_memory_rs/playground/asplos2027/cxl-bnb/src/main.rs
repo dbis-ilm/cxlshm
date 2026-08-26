@@ -1,6 +1,9 @@
 mod parser;
 mod util;
 
+use std::ops::Add;
+use std::time::Duration;
+
 use crate::util::{barrier, is_root, on_fabric_hosts, on_fabric_id, reset, termination_check};
 use crate::{
     parser::parse_file,
@@ -96,6 +99,8 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
         rb.partial_cmp(&ra).unwrap()
     });
 
+    let mut reduction_time = Duration::default();
+
     let mut local_best: u64 = 0;
     let mut stack =
         build_initial_stack(&items, capacity, on_fabric_hosts(), on_fabric_id() as usize);
@@ -138,14 +143,17 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
         }
 
         // Bound check
+        let n = std::time::Instant::now();
         local_best = all_reduce_max(local_best);
+        let dur = n.elapsed();
+        reduction_time = reduction_time.add(dur);
+
         //info!("[{}] {local_best}", on_fabric_id());
         reduction_counter += 1;
 
         // Termination check
         if reduction_counter % args.reductions_until_termination_check == 0 {
             if termination_check(stack.is_empty()) {
-
                 // Needed here to ensure that all CXL hosts correctly reset their state
                 barrier();
 
@@ -161,8 +169,9 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
     }
 
     info!(
-        "[{}] Reductions: {reduction_counter} (steps until reduction {}) Result: {local_best}",
+        "[{}] Reductions: {reduction_counter} in {:?} (steps until reduction {}) Result: {local_best}",
         on_fabric_id(),
+        reduction_time,
         args.steps_until_global_reduction,
     );
     local_best
@@ -183,7 +192,7 @@ pub struct Cli {
 
     /// How many times a reduction happens until we do a termination check
     #[arg(long, default_value_t = 3)]
-    pub reductions_until_termination_check: u64
+    pub reductions_until_termination_check: u64,
 }
 
 fn main() {
