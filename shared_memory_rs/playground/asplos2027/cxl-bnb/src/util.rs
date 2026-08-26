@@ -49,7 +49,7 @@ pub fn termination_check(can_terminate: bool) -> bool {
     with_fabric(|f| f.termination_check(can_terminate))
 }
 
-pub fn barrier(){
+pub fn barrier() {
     with_fabric(|f| f.barrier());
 }
 
@@ -246,7 +246,7 @@ impl Fabric for TransportVariant {
                 // This variant is "stateless" outside of the function call so we can reduce anything in here
 
                 let mut global_result = local_terminate;
-                let sharing_cls = segment.next_free_cl();
+                let sharing_cls = unsafe { segment.next_free_cl().add(8) };
                 let id = segment.id();
 
                 // Write
@@ -308,7 +308,7 @@ impl Fabric for TransportVariant {
 
     fn barrier(&mut self) {
         match self {
-            TransportVariant::NoTransport => {},
+            TransportVariant::NoTransport => {}
             TransportVariant::Mpi(universe) => {
                 let comm = universe.world();
                 comm.barrier();
@@ -320,20 +320,32 @@ impl Fabric for TransportVariant {
 
     fn reset(&mut self) {
         match self {
-            TransportVariant::NoTransport => {},
+            TransportVariant::NoTransport => {}
             TransportVariant::Mpi(_universe) => {}
             TransportVariant::CXL((segment, _state)) => {
+                // Reset bound sharing
                 let sharing_cls = segment.next_free_cl();
-                for _i in 0..segment.num_hosts() {
-                    cxl_write_flush!((sharing_cls, 0));
+                for i in 0..segment.num_hosts() {
+                    cxl_write_flush!((sharing_cls.add(i), 0));
                 }
-            },
+                // Reset termination check
+                let termination_cls = unsafe{segment.next_free_cl().add(8)};
+                for i in 0..segment.num_hosts() {
+                    cxl_write_flush!((termination_cls.add(i), 0));
+                }
+            }
             TransportVariant::CXLv2((segment, _state)) => {
+                // Reset bound sharing
                 let sharing_cls = segment.next_free_cl();
-                for _i in 0..segment.num_hosts() {
-                    cxl_write_flush!((sharing_cls, 0));
+                for i in 0..segment.num_hosts() {
+                    cxl_write_flush!((sharing_cls.add(i), 0));
                 }
-            },
+                // Reset termination check
+                let termination_cls = unsafe{segment.next_free_cl().add(8)};
+                for i in 0..segment.num_hosts() {
+                    cxl_write_flush!((termination_cls.add(i), 0));
+                }
+            }
         }
     }
 }
