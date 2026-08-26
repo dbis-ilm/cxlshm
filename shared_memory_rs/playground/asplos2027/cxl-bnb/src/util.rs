@@ -13,8 +13,6 @@ use shm_cxl::cxl_write_flush;
 use std::cell::RefCell;
 use std::ops::Sub;
 
-use crate::Cli;
-
 thread_local! {
     pub static FABRIC: RefCell<Option<TransportVariant>> = RefCell::new(Some(TransportVariant::NoTransport));
 }
@@ -49,6 +47,14 @@ pub fn all_reduce_max(local: u64) -> u64 {
 
 pub fn termination_check(can_terminate: bool) -> bool {
     with_fabric(|f| f.termination_check(can_terminate))
+}
+
+pub fn barrier(){
+    with_fabric(|f| f.barrier());
+}
+
+pub fn reset() {
+    with_fabric(|f| f.reset())
 }
 
 pub fn create_mpi_transport() {
@@ -88,6 +94,10 @@ trait Fabric {
 
     // Check if all processes have finished their work
     fn termination_check(&mut self, can_terminate: bool) -> bool;
+
+    fn barrier(&mut self);
+
+    fn reset(&mut self);
 }
 
 #[derive(Default)]
@@ -137,7 +147,7 @@ impl Fabric for TransportVariant {
                 comm.all_reduce_into(&local_result, &mut global_result, SystemOperation::max());
                 global_result
             }
-            TransportVariant::CXL((segment, state)) => {
+            TransportVariant::CXL((segment, _state)) => {
                 // This variant is "stateless" outside of the function call so we can reduce anything in here
 
                 let mut global_result = local_result;
@@ -173,7 +183,7 @@ impl Fabric for TransportVariant {
 
                 let mut global_result = local_result;
                 // TODO maybe not hardcode this but should work as long as there are not 8 hosts
-                let sharing_cls = unsafe { segment.next_free_cl()};
+                let sharing_cls = segment.next_free_cl();
                 let id = segment.id();
 
                 // Write
@@ -232,7 +242,7 @@ impl Fabric for TransportVariant {
                 );
                 global_terminate == 0
             }
-            TransportVariant::CXL((segment, state)) => {
+            TransportVariant::CXL((segment, _state)) => {
                 // This variant is "stateless" outside of the function call so we can reduce anything in here
 
                 let mut global_result = local_terminate;
@@ -262,7 +272,7 @@ impl Fabric for TransportVariant {
                 }
                 global_result == 0
             }
-            TransportVariant::CXLv2((segment, state)) => {
+            TransportVariant::CXLv2((segment, _state)) => {
                 // This variant is the same as CXL as we need the result of the check directly.
                 // cant hide the latency with this kind of check.
 
@@ -293,6 +303,37 @@ impl Fabric for TransportVariant {
                 }
                 global_result == 0
             }
+        }
+    }
+
+    fn barrier(&mut self) {
+        match self {
+            TransportVariant::NoTransport => {},
+            TransportVariant::Mpi(universe) => {
+                let comm = universe.world();
+                comm.barrier();
+            }
+            TransportVariant::CXL((segment, _state)) => segment.com.barrier.wait_for_all(),
+            TransportVariant::CXLv2((segment, _state)) => segment.com.barrier.wait_for_all(),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            TransportVariant::NoTransport => {},
+            TransportVariant::Mpi(_universe) => {}
+            TransportVariant::CXL((segment, _state)) => {
+                let sharing_cls = segment.next_free_cl();
+                for _i in 0..segment.num_hosts() {
+                    cxl_write_flush!((sharing_cls, 0));
+                }
+            },
+            TransportVariant::CXLv2((segment, _state)) => {
+                let sharing_cls = segment.next_free_cl();
+                for _i in 0..segment.num_hosts() {
+                    cxl_write_flush!((sharing_cls, 0));
+                }
+            },
         }
     }
 }

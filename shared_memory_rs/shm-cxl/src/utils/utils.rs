@@ -261,7 +261,7 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     let mut myhostid = 0u16;
     let mut hostcnt: u32;
 
-    println!("Searching for other CXL nodes...");
+    println!("Searching for other CXL nodes... (Expecting {} hosts)", wait_num);
 
     loop {
         cxl_write_cl_sync(field[(myhostid as usize) % field.len()], &myid);

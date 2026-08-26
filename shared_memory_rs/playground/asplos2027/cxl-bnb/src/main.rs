@@ -1,7 +1,7 @@
 mod parser;
 mod util;
 
-use crate::util::{is_root, on_fabric_hosts, on_fabric_id, termination_check};
+use crate::util::{barrier, is_root, on_fabric_hosts, on_fabric_id, reset, termination_check};
 use crate::{
     parser::parse_file,
     util::{all_reduce_max, create_cxl_transport, create_mpi_transport},
@@ -102,11 +102,10 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
     let mut reduction_counter: u64 = 0;
 
     loop {
-        // do one chunk of local work — real work if any remains, no-op if this host is drained
         let mut steps_this_round: u64 = 0;
         while steps_this_round < args.steps_until_global_reduction {
             steps_this_round += 1;
-            let Some(node) = stack.pop() else { break }; // drained — fall through to sync anyway
+            let Some(node) = stack.pop() else { break };
 
             if node.bound <= local_best {
                 continue;
@@ -140,13 +139,21 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
 
         // Bound check
         local_best = all_reduce_max(local_best);
+        info!("[{}] {local_best}", on_fabric_id());
         reduction_counter += 1;
 
-        // correctness-critical, fires every Nth round — deliberately coarser, always blocking
+        // Termination check
         if reduction_counter % args.reductions_until_termination_check == 0 {
-            // Termination check
             if termination_check(stack.is_empty()) {
-                // consensus: nobody has work left, safe to stop together
+
+                barrier();
+
+                // The latency hiding variant could stop on any state that is not a real read
+                local_best = all_reduce_max(local_best);
+                local_best = all_reduce_max(local_best);
+                local_best = all_reduce_max(local_best);
+
+                // nobody has work left, safe to stop together
                 break;
             }
         }
@@ -198,6 +205,8 @@ fn main() {
 
     let instances = parse_file(args.input_file.clone()).unwrap();
     for i in instances {
+        reset();
+
         let start = std::time::Instant::now();
 
         let (capacity, items) = (i.capacity, i.items);
@@ -205,10 +214,12 @@ fn main() {
         let local_best = solver(items, capacity, &args);
 
         let global_best = all_reduce_max(local_best);
-        assert!(global_best == i.optimal);
+        assert!(global_best == i.optimal, "{global_best} != {}", i.optimal);
         if is_root() {
             info!("{} Result: {global_best} in {:?}", i.name, start.elapsed());
         }
+
+        //break;
     }
 }
 
