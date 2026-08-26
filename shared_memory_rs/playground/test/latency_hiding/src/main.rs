@@ -93,7 +93,7 @@ fn main() {
     let rounds: u64 = std::env::var("BENCH_ROUNDS")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(10_000);
+        .unwrap_or(1_000_000);
     let work_min: u64 = std::env::var("WORK_NS_MIN")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -101,16 +101,16 @@ fn main() {
     let work_max: u64 = std::env::var("WORK_NS_MAX")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(3000);
+        .unwrap_or(5000);
     let work_step: u64 = std::env::var("WORK_NS_STEP")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(50);
+        .unwrap_or(100);
 
     let (dev, _size) = open_test_cxl_dev();
     let myid = init_n_host_ids(dev, 2, Some(5000));
     if myid == LEADER_ID as u16 {
-        println!("work_ns_1,work_ns_2,blocking_ns,full_state_iterations,missed_value_counter");
+        println!("work_ns_1,work_ns_2,ns_per_round,full_state_iterations,missed_value_counter");
         // w2 is time between prefetch and read
         let mut w2 = work_min;
         while w2 <= work_max {
@@ -122,7 +122,7 @@ fn main() {
 
                 let bench_start = std::time::Instant::now();
                 let a = bench(dev, w, w2, rounds);
-                println!("{w},{w2},{:?},{a:?}", bench_start.elapsed().as_nanos() / rounds as u128);
+                println!("{w},{w2},{:?},{},{}", bench_start.elapsed().as_nanos() / rounds as u128, a.0, a.1);
 
                 w += work_step;
             }
