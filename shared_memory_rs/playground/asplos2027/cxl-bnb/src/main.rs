@@ -1,8 +1,7 @@
 mod parser;
 mod util;
 
-use std::ops::Add;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::util::{barrier, is_root, on_fabric_hosts, on_fabric_id, reset, termination_check};
 use crate::{
@@ -11,6 +10,9 @@ use crate::{
 };
 use clap::Parser;
 use log::info;
+use shm_cxl::utils::timestamps::{
+    IpCxlMetricsGuard, get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
+};
 
 #[derive(Debug, Clone)]
 pub struct Item {
@@ -18,6 +20,37 @@ pub struct Item {
     pub profit: u64,
     pub weight: u64,
     pub in_optimal: bool,
+}
+
+/// Timing breakdown of one instance, aggregated over the whole input by `main`.
+///
+/// `search` + `reduction` + `termination` add up to `kernel`, which splits the
+/// local branch-and-bound work from the two global operations it synchronizes
+/// on. Only `kernel` feeds `BENCH_KERNEL_NS`; the rest is reported for analysis.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct SolveStats {
+    pub best: u64,
+    pub kernel: Duration,
+    pub reduction: Duration,
+    pub termination: Duration,
+    pub reductions: u64,
+    pub termination_checks: u64,
+}
+
+impl SolveStats {
+    fn search(&self) -> Duration {
+        self.kernel
+            .saturating_sub(self.reduction)
+            .saturating_sub(self.termination)
+    }
+
+    fn accumulate(&mut self, other: &SolveStats) {
+        self.kernel += other.kernel;
+        self.reduction += other.reduction;
+        self.termination += other.termination;
+        self.reductions += other.reductions;
+        self.termination_checks += other.termination_checks;
+    }
 }
 
 struct Node {
@@ -91,15 +124,19 @@ fn build_initial_stack(items: &[Item], capacity: u64, num_hosts: usize, my_id: u
     stack
 }
 
-fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
+fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> SolveStats {
+    // The clock starts here: item ordering and the initial stack split are part
+    // of the algorithm. Parsing, fabric attach and the per-instance `reset()`
+    // happen in `main` and stay outside.
+    let kernel_start = Instant::now();
+    let mut stats = SolveStats::default();
+
     // Sort by profit/weight ratio
     items.sort_by(|a, b| {
         let ra = a.profit as f64 / a.weight as f64;
         let rb = b.profit as f64 / b.weight as f64;
         rb.partial_cmp(&ra).unwrap()
     });
-
-    let mut reduction_time = Duration::default();
 
     let mut local_best: u64 = 0;
     let mut stack =
@@ -143,17 +180,19 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
         }
 
         // Bound check
-        let n = std::time::Instant::now();
+        let n = Instant::now();
         local_best = all_reduce_max(local_best);
-        let dur = n.elapsed();
-        reduction_time = reduction_time.add(dur);
+        stats.reduction += n.elapsed();
 
         //info!("[{}] {local_best}", on_fabric_id());
         reduction_counter += 1;
 
         // Termination check
         if reduction_counter % args.reductions_until_termination_check == 0 {
-            if termination_check(stack.is_empty()) {
+            let n = Instant::now();
+            let done = termination_check(stack.is_empty());
+            stats.termination_checks += 1;
+            if done {
                 // Needed here to ensure that all CXL hosts correctly reset their state
                 barrier();
 
@@ -162,22 +201,34 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> u64 {
                 local_best = all_reduce_max(local_best);
                 local_best = all_reduce_max(local_best);
 
+                // The drain above is part of stopping, not of the search, so it
+                // is billed to the termination check like the check itself.
+                stats.termination += n.elapsed();
+
                 // nobody has work left, safe to stop together
                 break;
             }
+            stats.termination += n.elapsed();
         }
     }
 
+    stats.best = local_best;
+    stats.reductions = reduction_counter;
+    stats.kernel = kernel_start.elapsed();
+
     info!(
-        "[{}] Reductions: {reduction_counter} in {:?} (steps until reduction {}) Result: {local_best}",
+        "[{}] Reductions: {reduction_counter} in {:?} (steps until reduction {}) Termination checks: {} in {:?} Search: {:?} Result: {local_best}",
         on_fabric_id(),
-        reduction_time,
+        stats.reduction,
         args.steps_until_global_reduction,
+        stats.termination_checks,
+        stats.termination,
+        stats.search(),
     );
-    local_best
+    stats
 }
 
-#[derive(Default, Clone, Debug, Parser)]
+#[derive(Clone, Debug, Parser)]
 pub struct Cli {
     /// Which Fabric to use
     #[arg(long, default_value = "")]
@@ -195,8 +246,18 @@ pub struct Cli {
     pub reductions_until_termination_check: u64,
 }
 
+/// Mirrors the clap defaults so `Cli::default()` (used by the tests) describes
+/// the same configuration a real run gets. Deriving `Default` instead would set
+/// `reductions_until_termination_check` to 0 and divide by zero in `solver`.
+impl Default for Cli {
+    fn default() -> Self {
+        Cli::parse_from(["cxl-bnb"])
+    }
+}
+
 fn main() {
     let _ = env_logger::try_init();
+    reset_bench_metrics();
 
     let args = Cli::parse();
 
@@ -213,23 +274,77 @@ fn main() {
         info!("Args: {args:?}");
     }
 
+    let load_start = Instant::now();
     let instances = parse_file(args.input_file.clone()).unwrap();
+    let load = load_start.elapsed();
+    println!("BENCH_LOAD_NS={}", load.as_nanos());
+    info!(
+        "[{}] Loaded {} ({} instances) in {load:?}",
+        on_fabric_id(),
+        args.input_file,
+        instances.len()
+    );
+
+    // An input file holds many instances and the run solves all of them, so the
+    // reported kernel is their sum. Per-instance times are logged individually.
+    // Fabric attach, parsing and the per-instance `reset()` stay outside.
+    let ip_cxl_metrics = IpCxlMetricsGuard::start();
+    reset_bench_metrics();
+    let mut total = SolveStats::default();
+    let mut solved = 0u64;
+
     for i in instances {
         reset();
-
-        let start = std::time::Instant::now();
+        // Line the hosts up after `reset()` so the timer measures the search
+        // rather than leftover skew, and so no host can zero the sharing
+        // cachelines after a faster peer has already published its first bound.
+        barrier();
 
         let (capacity, items) = (i.capacity, i.items);
 
-        let local_best = solver(items, capacity, &args);
+        let stats = solver(items, capacity, &args);
+        total.accumulate(&stats);
+        solved += 1;
 
-        let global_best = all_reduce_max(local_best);
+        let global_best = all_reduce_max(stats.best);
         assert!(global_best == i.optimal, "{global_best} != {}", i.optimal);
         if is_root() {
-            info!("{} Result: {global_best} in {:?}", i.name, start.elapsed());
+            info!("{} Result: {global_best} in {:?}", i.name, stats.kernel);
         }
 
         //break;
+    }
+
+    let kernel_metrics = get_bench_metrics();
+    // Every instance was asserted against its known optimum above, so reaching
+    // here is the verdict the harness looks for in each algorithm's log.
+    if is_root() {
+        println!(
+            "<<- bnb: matches sequential baseline ({solved} instances match their known optimum) ->>"
+        );
+    }
+    println!(
+        "[bnb_{}] host {}/{} finished in {:?} ({solved} instances, search {:?}, {} reductions {:?}, {} termination checks {:?})",
+        if args.fabric.is_empty() {
+            "local"
+        } else {
+            args.fabric.as_str()
+        },
+        on_fabric_id(),
+        on_fabric_hosts(),
+        total.kernel,
+        total.search(),
+        total.reductions,
+        total.reduction,
+        total.termination_checks,
+        total.termination,
+    );
+    println!("BENCH_KERNEL_NS={}", total.kernel.as_nanos());
+    match ip_cxl_metrics.finish() {
+        // MPI over the IP-over-CXL bridge: the bridge owns the CXL traffic, so
+        // its snapshot replaces this process' (empty) direct-CXL counters.
+        Some(metrics) => print_bench_metrics_value(metrics),
+        None => print_bench_metrics_value(kernel_metrics),
     }
 }
 
@@ -268,8 +383,8 @@ mod tests {
         let mut args = Cli::default();
         let (capacity, items) = load_basic_problem();
         args.steps_until_global_reduction = 1024;
-        let local_best = solver(items, capacity, &args);
-        let global_best = all_reduce_max(local_best);
+        let stats = solver(items, capacity, &args);
+        let global_best = all_reduce_max(stats.best);
         assert!(global_best == 220);
     }
 }

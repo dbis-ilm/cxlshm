@@ -158,8 +158,8 @@ mod tests {
     fn all_instances_solved_correctly() {
         let args = Cli::default();
         for inst in parse_str(SAMPLE).unwrap() {
-            let result = crate::solver(inst.items, inst.capacity, &args);
-            assert_eq!(result as u64, inst.optimal, "{} solver mismatch", inst.name);
+            let result = crate::solver(inst.items, inst.capacity, &args).best;
+            assert_eq!(result, inst.optimal, "{} solver mismatch", inst.name);
         }
     }
 }

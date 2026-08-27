@@ -10,6 +10,7 @@ use shm_cxl::cxl_v2::CXLSharedMemSegment;
 use shm_cxl::cxl_v2::SharedMemSegmentOptions;
 use shm_cxl::cxl_v2::create_shared_memory_segment;
 use shm_cxl::cxl_write_flush;
+use shm_cxl::utils::timestamps::CxlMetricTimer;
 use std::cell::RefCell;
 use std::ops::Sub;
 
@@ -137,7 +138,6 @@ impl Fabric for TransportVariant {
     }
 
     fn all_reduce_max(&mut self, local_result: u64) -> u64 {
-
         match self {
             TransportVariant::NoTransport => local_result,
             TransportVariant::Mpi(universe) => {
@@ -166,11 +166,14 @@ impl Fabric for TransportVariant {
                 segment.com.barrier.wait_for_all();
 
                 // Read others
-                for i in 0..segment.config.num_hosts {
-                    if i + 1 != id.into() {
-                        let v = unsafe { *sharing_cls.add(i) };
-                        if v.d[0] > global_result.into() {
-                            global_result = v.d[0];
+                {
+                    let _timer = CxlMetricTimer::load();
+                    for i in 0..segment.config.num_hosts {
+                        if i + 1 != id.into() {
+                            let v = unsafe { *sharing_cls.add(i) };
+                            if v.d[0] > global_result.into() {
+                                global_result = v.d[0];
+                            }
                         }
                     }
                 }
@@ -211,11 +214,14 @@ impl Fabric for TransportVariant {
                     }
                     _ => {
                         // State 3 - Read
-                        for i in 0..segment.config.num_hosts {
-                            if i + 1 != id.into() {
-                                let v = unsafe { *sharing_cls.add(i) };
-                                if v.d[0] > global_result.into() {
-                                    global_result = v.d[0];
+                        {
+                            let _timer = CxlMetricTimer::load();
+                            for i in 0..segment.config.num_hosts {
+                                if i + 1 != id.into() {
+                                    let v = unsafe { *sharing_cls.add(i) };
+                                    if v.d[0] > global_result.into() {
+                                        global_result = v.d[0];
+                                    }
                                 }
                             }
                         }
@@ -261,11 +267,14 @@ impl Fabric for TransportVariant {
                 segment.com.barrier.wait_for_all();
 
                 // Read others
-                for i in 0..segment.config.num_hosts {
-                    if i + 1 != id.into() {
-                        let v = unsafe { *sharing_cls.add(i) };
-                        if v.d[0] > global_result.into() {
-                            global_result = v.d[0];
+                {
+                    let _timer = CxlMetricTimer::load();
+                    for i in 0..segment.config.num_hosts {
+                        if i + 1 != id.into() {
+                            let v = unsafe { *sharing_cls.add(i) };
+                            if v.d[0] > global_result.into() {
+                                global_result = v.d[0];
+                            }
                         }
                     }
                 }
@@ -292,11 +301,14 @@ impl Fabric for TransportVariant {
                 segment.com.barrier.wait_for_all();
 
                 // Read others
-                for i in 0..segment.config.num_hosts {
-                    if i + 1 != id.into() {
-                        let v = unsafe { *sharing_cls.add(i) };
-                        if v.d[0] > global_result.into() {
-                            global_result = v.d[0];
+                {
+                    let _timer = CxlMetricTimer::load();
+                    for i in 0..segment.config.num_hosts {
+                        if i + 1 != id.into() {
+                            let v = unsafe { *sharing_cls.add(i) };
+                            if v.d[0] > global_result.into() {
+                                global_result = v.d[0];
+                            }
                         }
                     }
                 }
@@ -328,7 +340,7 @@ impl Fabric for TransportVariant {
                     cxl_write_flush!((sharing_cls.add(i), 0));
                 }
                 // Reset termination check
-                let termination_cls = unsafe{segment.next_free_cl().add(8)};
+                let termination_cls = unsafe { segment.next_free_cl().add(8) };
                 for i in 0..segment.num_hosts() {
                     cxl_write_flush!((termination_cls.add(i), 0));
                 }
@@ -340,7 +352,7 @@ impl Fabric for TransportVariant {
                     cxl_write_flush!((sharing_cls.add(i), 0));
                 }
                 // Reset termination check
-                let termination_cls = unsafe{segment.next_free_cl().add(8)};
+                let termination_cls = unsafe { segment.next_free_cl().add(8) };
                 for i in 0..segment.num_hosts() {
                     cxl_write_flush!((termination_cls.add(i), 0));
                 }
