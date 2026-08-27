@@ -96,26 +96,31 @@ pub struct SharedMemSegmentOptions {
     pub mem: MemOptions,
 }
 impl SharedMemSegmentOptions {
+    fn hosts_from_env_or_default(&self) {
+        let num_hosts = std::env::var("CXL_NUM_HOSTS")
+            .unwrap_or("2".to_string())
+            .parse::<usize>()
+            .unwrap();
+        self.with_hosts(num_hosts);
+    }
     pub fn default() -> Self {
         let s = SharedMemSegmentOptions {
             com: ComOptions::default(),
             mem: MemOptions::default(),
             num_hosts: 0, // invalid here cuz we need to set using the with_hosts so its set correctly in all places
         };
-        let num_hosts = std::env::var("CXL_NUM_HOSTS")
-            .unwrap_or("2".to_string())
-            .parse::<usize>()
-            .unwrap();
-        s.with_hosts(num_hosts)
+        s.hosts_from_env_or_default();
+        s
     }
     /// Default but without any mem related capabilities
-    pub fn default_ipc_only(hosts: usize) -> Self {
+    pub fn default_no_mem() -> Self {
         let s = SharedMemSegmentOptions {
             com: ComOptions::default(),
             mem: MemOptions::with_no_mem(),
             num_hosts: 0, // invalid here cuz we need to set using the with_hosts so its set correctly in all places
         };
-        s.with_hosts(hosts)
+        s.hosts_from_env_or_default();
+        s
     }
     /// Sets the number of hosts on all relevant option structs
     pub fn with_hosts(mut self, hosts: usize) -> Self {

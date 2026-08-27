@@ -73,7 +73,7 @@ pub fn create_mpi_transport() {
 
 pub fn create_cxl_transport(variant: u32) {
     let (dev, size) = shm_cxl::utils::open_test_cxl_dev();
-    let options = SharedMemSegmentOptions::default();
+    let options = SharedMemSegmentOptions::default_no_mem();
     let segment = create_shared_memory_segment(dev, size, options);
     info!(
         ">> CXL Variant({variant}) id {} / hosts {}",

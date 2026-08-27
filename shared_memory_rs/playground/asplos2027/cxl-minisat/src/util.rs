@@ -132,7 +132,7 @@ pub fn create_mpi_transport() {
 pub fn create_cxl_transport() {
     println!("CXL Variant");
     let (dev, size) = shm_cxl::utils::open_test_cxl_dev();
-    let mut options = SharedMemSegmentOptions::default().with_hosts(2);
+    let mut options = SharedMemSegmentOptions::default_no_mem();
     options.com.ipc_opts = options.com.ipc_opts.with_ringbuffer_options(CXLRBParams::default().with_capacity(100000));
     let segment = create_shared_memory_segment(dev, size, options);
     let signal_cl = segment.next_free_cl();
