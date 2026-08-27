@@ -73,6 +73,39 @@ pub(crate) fn matmul_block(a_block: &[f64], b: &[f64], c_block: &mut [f64], k: u
     }
 }
 
+/// Tile width for [`matmul_block_tiled`]: chosen so a `TILE x TILE` block of
+/// `f64` (64*64*8 = 32 KiB) comfortably fits in a core's L1/L2 cache and can
+/// be reused across every row of `a_block` before being evicted.
+const MATMUL_TILE: usize = 64;
+
+/// Same contract as [`matmul_block`], but blocks the multiply over (p, j)
+/// tiles of `b` so each tile is pulled into cache once and reused across
+/// every row of `a_block`/`c_block`, instead of re-streaming the full width
+/// of `b` from cache/memory once per output row. That re-streaming is what
+/// makes the untiled kernel fall off a cache-conflict cliff whenever the
+/// row stride lines up with the cache geometry (e.g. `n` a power of two).
+pub(crate) fn matmul_block_tiled(a_block: &[f64], b: &[f64], c_block: &mut [f64], k: usize, n: usize) {
+    let rows = c_block.len() / n;
+    c_block.fill(0.0);
+
+    for p0 in (0..k).step_by(MATMUL_TILE) {
+        let p_end = (p0 + MATMUL_TILE).min(k);
+        for j0 in (0..n).step_by(MATMUL_TILE) {
+            let j_end = (j0 + MATMUL_TILE).min(n);
+            for i in 0..rows {
+                let c_row = &mut c_block[i * n + j0..i * n + j_end];
+                for p in p0..p_end {
+                    let a_val = a_block[i * k + p];
+                    let b_row = &b[p * n + j0..p * n + j_end];
+                    for (c_val, &b_val) in c_row.iter_mut().zip(b_row) {
+                        *c_val += a_val * b_val;
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn matmul_threads(
     a: &[f64],
     b: &[f64],

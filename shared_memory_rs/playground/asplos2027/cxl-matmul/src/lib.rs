@@ -1,7 +1,7 @@
 mod matmul_core;
 pub mod mpi_dist;
 
-use self::matmul_core::RowPartition;
+use self::matmul_core::{RowPartition, matmul_block_tiled};
 pub use self::matmul_core::{checksum, idx, make_matrix, matmul, matmul_threads};
 pub use mpi_dist::{run_mpi_dist, run_mpi_dist_timed};
 
@@ -264,6 +264,86 @@ pub fn run_dist(m: usize, k: usize, n: usize, expected_hosts: u16) -> DistRunRes
     }
 
     // Push out the part of C that was written.
+    c.flush_rows(part.row_begin, part.row_end);
+    barrier_wait_all();
+
+    let compute_elapsed = compute_start.elapsed();
+
+    // Only host1 collects the results.
+    let collect_start = Instant::now();
+    let result = if myid == 1 {
+        Some(c.snapshot_dense())
+    } else {
+        None
+    };
+    let collect_elapsed = collect_start.elapsed();
+
+    DistRunResult {
+        init_elapsed,
+        compute_elapsed,
+        collect_elapsed,
+        result,
+    }
+}
+
+/// Same as [`run_dist`], but stages this host's slice of A and all of B out
+/// of CXL memory into plain local (DRAM) buffers in one sequential pass
+/// each, then computes with the cache-blocked [`matmul_block_tiled`] kernel
+/// entirely against those local copies before writing the result back to
+/// CXL once. `run_dist` instead calls `load_local`/`store_local` straight
+/// against CXL inside the (i, j, p) loop, which re-reads the whole of B
+/// from CXL once per row of C -- that's the difference this mode isolates.
+pub fn run_dist_opt(m: usize, k: usize, n: usize, expected_hosts: u16) -> DistRunResult {
+    let init_start = Instant::now();
+    let (_persist, a, b, c) = init_or_attach_dist_state(m, k, n, expected_hosts);
+    let init_elapsed = init_start.elapsed();
+
+    let myid = get_machine_id();
+    let nhosts = get_machine_cnt();
+    let part = RowPartition::new(m, myid.saturating_sub(1) as usize, nhosts.max(1) as usize);
+
+    let compute_start = Instant::now();
+
+    // Must invalidate before reading: invalidate only the specific part of A to be read,
+    //whereas all of B must be invalidated.
+    a.invalidate_rows(part.row_begin, part.row_end);
+    b.invalidate_rows(0, k);
+
+    // Stage this host's slice of A and all of B out of CXL memory into plain
+    // local (DRAM) buffers in one sequential pass each, instead of calling
+    // `load_local` straight out of CXL inside the (i, j, p) loop below --
+    // that re-reads the whole of B from CXL once per row of C. Every
+    // element of A/B is read from CXL exactly once here, sequentially.
+    let mut a_local = vec![0.0; part.local_rows * k];
+    let mut b_local = vec![0.0; k * n];
+    {
+        let _load_timer = CxlMetricTimer::load();
+        for (i, row) in (part.row_begin..part.row_end).enumerate() {
+            for p in 0..k {
+                a_local[i * k + p] = a.load_local(row, p);
+            }
+        }
+        for p in 0..k {
+            for j in 0..n {
+                b_local[p * n + j] = b.load_local(p, j);
+            }
+        }
+    }
+
+    // Compute entirely against the local copies with a cache-blocked kernel --
+    // no more CXL accesses from here until the result is written back below.
+    let mut c_local = vec![0.0; part.local_rows * n];
+    matmul_block_tiled(&a_local, &b_local, &mut c_local, k, n);
+
+    // Push the computed rows back into CXL in one sequential pass, then flush.
+    {
+        let _store_timer = CxlMetricTimer::store();
+        for (i, row) in (part.row_begin..part.row_end).enumerate() {
+            for j in 0..n {
+                c.store_local(row, j, c_local[i * n + j]);
+            }
+        }
+    }
     c.flush_rows(part.row_begin, part.row_end);
     barrier_wait_all();
 
