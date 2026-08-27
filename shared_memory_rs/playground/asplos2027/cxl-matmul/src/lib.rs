@@ -1,8 +1,10 @@
+pub mod ipc_dist;
 mod matmul_core;
 pub mod mpi_dist;
 
 use self::matmul_core::{RowPartition, matmul_block_tiled};
 pub use self::matmul_core::{checksum, idx, make_matrix, matmul, matmul_threads};
+pub use ipc_dist::{run_ipc_dist, run_ipc_dist_timed};
 pub use mpi_dist::{run_mpi_dist, run_mpi_dist_timed};
 
 use shm_cxl::allocator_api2::alloc::Allocator;
@@ -406,6 +408,31 @@ mod tests {
 
         let c = matmul(&a, &b, 2, 3, 2);
         assert_eq!(c, vec![58.0, 64.0, 139.0, 154.0]);
+    }
+
+    #[test]
+    fn tiled_block_matches_reference() {
+        // Include sizes below, at, and straddling the 64-wide tile boundary
+        // used by matmul_block_tiled, so remainder-tile handling is covered.
+        let cases = [
+            (1, 1, 1),
+            (5, 3, 4),
+            (16, 8, 16),
+            (7, 6, 3),
+            (64, 64, 64),
+            (65, 65, 65),
+            (130, 70, 200),
+        ];
+        for (rows, k, n) in cases {
+            let a = make_matrix(rows, k);
+            let b = make_matrix(k, n);
+            let expected = matmul(&a, &b, rows, k, n);
+
+            let mut actual = vec![0.0; rows * n];
+            matmul_block_tiled(&a, &b, &mut actual, k, n);
+
+            assert_eq!(actual, expected, "mismatch rows={rows} k={k} n={n}");
+        }
     }
 
     #[test]

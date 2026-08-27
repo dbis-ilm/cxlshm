@@ -84,7 +84,13 @@ const MATMUL_TILE: usize = 64;
 /// of `b` from cache/memory once per output row. That re-streaming is what
 /// makes the untiled kernel fall off a cache-conflict cliff whenever the
 /// row stride lines up with the cache geometry (e.g. `n` a power of two).
-pub(crate) fn matmul_block_tiled(a_block: &[f64], b: &[f64], c_block: &mut [f64], k: usize, n: usize) {
+pub(crate) fn matmul_block_tiled(
+    a_block: &[f64],
+    b: &[f64],
+    c_block: &mut [f64],
+    k: usize,
+    n: usize,
+) {
     let rows = c_block.len() / n;
     c_block.fill(0.0);
 

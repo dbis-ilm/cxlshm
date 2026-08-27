@@ -1,7 +1,10 @@
 use std::env;
 use std::time::Instant;
 
-use cxl_matmul::{checksum, run_dist, run_dist_opt, run_mpi_dist, run_serial_timed, run_threads_timed};
+use cxl_matmul::{
+    checksum, run_dist, run_dist_opt, run_ipc_dist, run_mpi_dist, run_serial_timed,
+    run_threads_timed,
+};
 use mpi::traits::*;
 use shm_cxl::core::host::get_machine_id;
 use shm_cxl::utils::timestamps::{print_bench_metrics, reset_bench_metrics};
@@ -40,6 +43,7 @@ fn main() {
         Some("threads") => ("threads", 1),
         Some("dist") => ("dist", 1),
         Some("dist-opt") => ("dist-opt", 1),
+        Some("ipc-dist") => ("ipc-dist", 1),
         Some("mpi-dist") => ("mpi-dist", 1),
         _ => ("threads", 0),
     };
@@ -113,6 +117,28 @@ fn main() {
                 }
             }
         }
+        "ipc-dist" => {
+            let expected_hosts = positional
+                .get(base + 3)
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(3);
+
+            let result = run_ipc_dist(m, k, n, expected_hosts);
+            let myid = get_machine_id();
+
+            println!("mode=ipc-dist host={myid} m={m} k={k} n={n} hosts={expected_hosts}");
+            println!("init:    {:.3?}", result.init_elapsed);
+            println!("compute: {:.3?}", result.compute_elapsed);
+            println!("collect: {:.3?}", result.collect_elapsed);
+            println!("BENCH_KERNEL_NS={}", result.compute_elapsed.as_nanos());
+
+            if let Some(c) = result.result {
+                println!("checksum: {:.6}", checksum(&c));
+                if should_print {
+                    print_matrix(&c, m, n);
+                }
+            }
+        }
         "mpi-dist" => {
             let expected_ranks = positional
                 .get(base + 3)
@@ -155,7 +181,7 @@ fn main() {
             }
         }
     }
-    if mode != "dist" && mode != "dist-opt" {
+    if mode != "dist" && mode != "dist-opt" && mode != "ipc-dist" {
         print_bench_metrics();
     }
 }
