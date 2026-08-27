@@ -2,7 +2,7 @@ use crate::allocator::MemOptions;
 use crate::allocator::opts::MemManager;
 use crate::com::ComOptions;
 use crate::com::opts::ComManager;
-use crate::core::host::{LEADER_ID, PeerID};
+use crate::core::host::{LEADER_ID, PeerID, set_machine_id};
 use crate::core::{Cacheline, ShmOffset, set_global_offset};
 use crate::cxl::{CXLSharedState, CXLSharedStateHeader};
 use crate::utils::init_n_host_ids;
@@ -183,6 +183,7 @@ pub fn create_shared_memory_segment(
     // TODO implement recovery path
 
     let machine_id = if options.num_hosts == 1 {
+        set_machine_id(LEADER_ID as u16); // TODO remove once all internal structs use runtime context to get machine_id
         LEADER_ID as u16
     } else {
         init_n_host_ids(base_cl, options.num_hosts as u16, Some(30_000))
@@ -195,34 +196,46 @@ pub fn create_shared_memory_segment(
     set_global_offset(base_cl as u64);
 
     // Next is com followed by mem
-    let (header, com) = if context.is_leader() {
+    let (header, com, mem) = if context.is_leader() {
         // First Element is the header
         let header_cl = base_cl;
         let header = CXLSharedStateHeader::init(header_cl, size, options.num_hosts as u16);
-        let next_cl = unsafe { header_cl.add(header.required_cxl_shared_state_cachelines()) };
+        let mut next_cl = unsafe { header_cl.add(header.required_cxl_shared_state_cachelines()) };
 
         // Init com
         let com = ComManager::init(next_cl, options, &context);
 
-        // Init mem + Update next cl
-        //let mem = MemManager::init(next_cl, options)
+        // Init mem
+        let mem = if options.mem.enable {
+            next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
+            Some(MemManager::init(next_cl, options))
+        } else {
+            None
+        };
 
         // Mark as cxl shared state header as correctly initialized
         CXLSharedStateHeader::set_finished(header_cl);
 
-        (header, com)
+        (header, com, mem)
     } else {
-        let header = CXLSharedStateHeader::blocking_from_cl_sync(base_cl);
-        let next_cl = unsafe { base_cl.add(header.required_cxl_shared_state_cachelines()) };
-
-        // Doenst work yet without this timeout
+        // this is still race condition prone...
         std::thread::sleep(std::time::Duration::from_millis(50));
+
+        let header = CXLSharedStateHeader::blocking_from_cl_sync(base_cl);
+        let mut next_cl = unsafe { base_cl.add(header.required_cxl_shared_state_cachelines()) };
+
+        // Init com
         let com = ComManager::from_cl_sync(next_cl, options).unwrap();
 
-        // Init mem + Update next cl
-        // Update next cl? Or let the from_cl find the offsets?
+        // Init mem
+        let mem = if options.mem.enable {
+            next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
+            Some(MemManager::from_cl_sync(next_cl, options).unwrap())
+        } else {
+            None
+        };
 
-        (header, com)
+        (header, com, mem)
     };
 
     let ctx = CXLSharedMemSegment {
@@ -231,7 +244,7 @@ pub fn create_shared_memory_segment(
         config: options,
         header,
         com,
-        mem: None,
+        mem,
     };
 
     ctx.com.barrier.wait_for_all();
@@ -308,7 +321,7 @@ mod test {
         let mem = os_alloc.allocate(mem_request).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        let options = SharedMemSegmentOptions::default();
+        let options = SharedMemSegmentOptions::default().with_hosts(1);
         let cxl_seg = create_shared_memory_segment(base_cl, mem_size, options);
 
         /*
