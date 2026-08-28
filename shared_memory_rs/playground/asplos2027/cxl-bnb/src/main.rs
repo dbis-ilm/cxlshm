@@ -196,10 +196,14 @@ fn solver(mut items: Vec<Item>, capacity: u64, args: &Cli) -> SolveStats {
                 // Needed here to ensure that all CXL hosts correctly reset their state
                 barrier();
 
-                // The latency hiding variant could stop on any state that is not a real read
-                local_best = all_reduce_max(local_best);
-                local_best = all_reduce_max(local_best);
-                local_best = all_reduce_max(local_best);
+                // The latency hiding variant could stop on any state that is
+                // not a real read. Two full invalidate->prefetch->read cycles
+                // guarantee that the second read observes a line that was both
+                // invalidated and prefetched after the barrier above, so every
+                // peer's final bound is visible regardless of the entry state.
+                for _ in 0..6 {
+                    local_best = all_reduce_max(local_best);
+                }
 
                 // The drain above is part of stopping, not of the search, so it
                 // is billed to the termination check like the check itself.

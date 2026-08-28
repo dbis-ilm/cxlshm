@@ -199,6 +199,11 @@ impl Fabric for TransportVariant {
                                 invalidate(unsafe { sharing_cls.add(i) });
                             }
                         }
+                        // Same ordering point as the blocking variant: the
+                        // flush must complete before the next call's prefetch
+                        // can pull the line back in, or the prefetch caches
+                        // the pre-invalidate copy and the read returns it.
+                        load_and_store_fence();
                         state.lh_state = 1;
                         return local_result;
                     }
@@ -283,9 +288,12 @@ impl Fabric for TransportVariant {
             TransportVariant::CXLv2((segment, _state)) => {
                 // This variant is the same as CXL as we need the result of the check directly.
                 // cant hide the latency with this kind of check.
+                // Same 8-cacheline offset as CXL: the bound-sharing lines must
+                // not be overwritten, or the latency-hiding drain reads a
+                // termination flag where it expects a peer's best bound.
 
                 let mut global_result = local_terminate;
-                let sharing_cls = segment.next_free_cl();
+                let sharing_cls = unsafe { segment.next_free_cl().add(8) };
                 let id = segment.id();
 
                 // Write
