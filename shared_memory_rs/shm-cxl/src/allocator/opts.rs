@@ -1,11 +1,8 @@
 use crate::allocator::opts::{CXLAllocVariant::BitMap, CXLAllocVariant::None};
 use crate::allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc};
 use crate::core::Cacheline;
-use crate::cxl::CXLSharedState;
-use crate::cxl::cxl_new_sized_obj;
-use crate::cxl::cxl_typed_get_size_cl;
-use crate::cxl_v2::SharedMemSegmentOptions;
-use crate::cxl_v2::{CXLSizedObject, RuntimeContext};
+use crate::cxl::{CXLSharedState, cxl_new_sized_obj, cxl_typed_get_size_cl};
+use crate::cxl_v2::{CXLSizedObject, SharedMemSegmentOptions};
 
 // ------------------------------------------------------
 // MemOptions
@@ -13,18 +10,21 @@ use crate::cxl_v2::{CXLSizedObject, RuntimeContext};
 
 #[derive(Debug, Clone, Copy)]
 pub struct MemOptions {
+    pub enable: bool,
     size_cl: usize, // Indicates how many cachelines are under control of the MemoryManager
     alloc: CXLAllocVariant,
 }
 impl MemOptions {
     pub fn default() -> Self {
         MemOptions {
+            enable: true,
             size_cl: CXL_ALLOC_MIN_SIZE,
             alloc: BitMap,
         }
     }
     pub fn with_no_mem() -> Self {
         MemOptions {
+            enable: false,
             size_cl: 0,
             alloc: None,
         }
@@ -55,20 +55,16 @@ pub enum CXLAllocVariant {
 pub struct MemManager {
     //
     base_cl: *mut Cacheline,
-    //
-    options: MemOptions,
-    //
-    alloc: CXLBitMapAlloc, // TODO should be trait
+
+    pub alloc: CXLBitMapAlloc,
+
+    pub options: SharedMemSegmentOptions,
 }
 
 impl MemManager {
-    pub fn init(
-        base_cl: *mut Cacheline,
-        options: SharedMemSegmentOptions,
-        context: &RuntimeContext,
-    ) -> Self {
+    pub fn init(base_cl: *mut Cacheline, options: SharedMemSegmentOptions) -> Self {
         let next_cl = base_cl;
-        let remaining_space = (options.mem.size_cl - (next_cl as usize - base_cl as usize));
+        let remaining_space = options.mem.size_cl - (next_cl as usize - base_cl as usize);
 
         let cl_alloc = next_cl;
         let alloc = CXLBitMapAlloc::try_new(
@@ -83,12 +79,12 @@ impl MemManager {
 
         MemManager {
             base_cl,
-            options: options.mem,
+            options,
             alloc,
         }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, options: MemOptions) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, options: SharedMemSegmentOptions) -> Option<Self> {
         let alloc = CXLBitMapAlloc::from_cl(base_cl).unwrap();
 
         Some(MemManager {

@@ -1,5 +1,5 @@
 ####################################################################
-# 
+#
 # File with contents to be ignored by git
 #
 # Adapted from templates from https://github.com/github/gitignore
@@ -134,7 +134,7 @@ local.properties
 # PDT-specific
 .buildpath
 
-# sbteclipse plugin 
+# sbteclipse plugin
 .target
 
 # TeXlipse plugin
@@ -537,3 +537,5 @@ target/
 # benchmark datasets and results (scripts/paper_bench.sh)
 data/
 results/
+
+*.metrics*
