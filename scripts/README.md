@@ -173,10 +173,23 @@ interface, and immediately drops to the
 invoking UID; benchmark and MPI executables remain unprivileged. The setup also
 installs a marked, temporary MPI launch key and removes it during teardown.
 
+Branch-and-bound knapsack (`ALGOS=bnb`) runs one binary (`cxl-bnb`) behind a
+`--fabric` switch: `local` (single host, no transport), `mpi_npN` (rsmpi
+all-reduce, one rank per host with `MPI_CROSS_HOST=1`), `cxl` (blocking
+shared-memory reduction) and `cxlv2` (latency-hiding reduction: only every
+third reduction call returns fresh data, so it reduces often and, because its
+termination check is blocking, checks termination rarely). Cadence knobs:
+`BNB_STEPS=1024`/`BNB_TERM=1` for local/MPI/CXL, `BNB_V2_STEPS=128`/
+`BNB_V2_TERM=24` for CXLv2, and `BNB_DATASETS` overrides the four Pisinger
+files. Because every instance is asserted against its known optimum, a run's
+`validation=ok` really is a full-file correctness check. Run it with all four
+scales via `NUM_DATASETS=4` (the default caps datasets at two).
+
 ### Datasets
 
 | kernel | datasets (`PROFILE=small` / additions in `PROFILE=extended`) | source |
 |---|---|---|
+| bnb | `knapPI_2_100_1000`, `knapPI_14_50_1000`, `knapPI_16_50_1000`, `knapPI_15_50_1000` (all profiles) | Pisinger knapsack instances, shipped in `cxl-bnb/test_data` |
 | bfs | `belgium_osm` + `as-Skitter` / `sx-stackoverflow` + `soc-LiveJournal1` | SuiteSparse (DIMACS10, SNAP) |
 | kmeans | `uci-covtype` + `uci-census1990` / `uci-susy` + `uci-higgs` | UCI |
 | minisat | `satlib-uf250` + `satlib-flat200` / `dimacs-ii16b1` + `dimacs-ssa7552` | SATLIB, DIMACS |

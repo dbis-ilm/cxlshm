@@ -28,7 +28,7 @@ FIELDNAMES = [
 
 ALGORITHM_ORDER = {
     name: index
-    for index, name in enumerate(("bfs", "sort", "kmeans", "stencil", "minisat", "matmul"))
+    for index, name in enumerate(("bfs", "sort", "kmeans", "stencil", "minisat", "matmul", "bnb"))
 }
 VARIANT_ORDER = {
     "seq": 0,

@@ -72,6 +72,19 @@ NUM_DATASETS=${NUM_DATASETS:-2} # datasets per algorithm (1 = first slot only)
 SKIP_REASON="" # set by a bench_ function to force-skip the next run_case
 ALGOS=${ALGOS:-"bfs pagerank triangle sort kmeans matmul stencil minisat"}
 
+# Branch-and-bound knapsack reduction cadence. MPI and CXL block on every
+# reduction, so they check termination after each one. CXLv2 hides the
+# reduction latency (only every third call returns fresh data) but its
+# termination check is blocking, so it reduces more often and checks rarely.
+BNB_STEPS=${BNB_STEPS:-1024}
+BNB_TERM=${BNB_TERM:-1}
+BNB_V2_STEPS=${BNB_V2_STEPS:-128}
+BNB_V2_TERM=${BNB_V2_TERM:-24}
+# Four scales of Pisinger hard knapsack instances, calibrated on dbcxla so the
+# largest stays inside a two-minute single-host run. Every file is solved
+# whole (100 instances each); the families escalate in search effort.
+BNB_DATASETS=${BNB_DATASETS:-"knapPI_2_100_1000 knapPI_14_50_1000 knapPI_16_50_1000 knapPI_15_50_1000"}
+
 # Distinct name: common.sh defines its own `_self` and would clobber a shared one.
 _paper_bench_self="${BASH_SOURCE[0]:-$0}"
 SCRIPT_DIR="$(cd "$(dirname "$_paper_bench_self")" && pwd)"
@@ -135,6 +148,9 @@ _datasets_for() {
     bfs:small | sssp:small | pagerank:small | triangle:small) echo "belgium_osm as-Skitter" ;;
     bfs:extended) echo "belgium_osm as-Skitter sx-stackoverflow soc-LiveJournal1" ;;
     bfs:full | sssp:full | pagerank:full | triangle:full)     echo "road_usa com-Orkut" ;;
+    # Pisinger knapsack instances, four escalating difficulty scales. The files
+    # ship with the repository (cxl-bnb/test_data), nothing to download.
+    bnb:small | bnb:extended | bnb:full) echo "$BNB_DATASETS" ;;
     minisat:small) echo "satlib-uf250 satlib-flat200" ;;
     minisat:extended) echo "satlib-uf250 satlib-flat200 dimacs-ii16b1 dimacs-ssa7552" ;;
     minisat:full)  echo "satlib-par16 satlib-flat200" ;;
@@ -201,6 +217,7 @@ crate_for() {
     bfs) echo cxl-bfs ;; sssp) echo cxl-sssp ;; pagerank) echo cxl-pagerank ;;
     triangle) echo cxl-triangle ;; sort) echo cxl-sort ;; kmeans) echo cxl-kmeans ;;
     matmul) echo cxl-matmul ;; stencil) echo cxl-stencil ;; minisat) echo cxl-minisat ;;
+    bnb) echo cxl-bnb ;;
     esac
 }
 
@@ -594,6 +611,43 @@ PY
     log "[data] $name: ready ($(du -h "$dir/$canonical" | cut -f1)) -> $dir/$canonical"
 }
 
+# bnb inputs are Pisinger knapsack files that ship with the repository, so
+# staging copies them out of the checkout instead of downloading. knapPI_1x
+# (two-digit family) files are the hard instances; the rest are smallcoeff.
+bnb_src_for() {
+    case "$1" in
+    knapPI_1?_*) echo "$RS_ROOT/playground/asplos2027/cxl-bnb/test_data/hardinstances_pisinger/$1.csv" ;;
+    *) echo "$RS_ROOT/playground/asplos2027/cxl-bnb/test_data/smallcoeff_pisinger/$1.csv" ;;
+    esac
+}
+
+stage_fetch_bnb() {
+    local rc=0 key src h
+    for key in $(datasets_for bnb); do
+        src=$(bnb_src_for "$key")
+        if [ ! -s "$src" ]; then
+            log "[data] $key: MISSING in the repository ($src)"
+            rc=1
+            continue
+        fi
+        mkdir -p "$DATA_DIR/$key"
+        cp -f "$src" "$DATA_DIR/$key/$key.csv"
+        log "[data] $key: staged from the repository ($(du -h "$src" | cut -f1))"
+    done
+    if [ "$CLUSTER" = 1 ]; then
+        for h in "${HOSTS[@]}"; do
+            for key in $(datasets_for bnb); do
+                [ -s "$DATA_DIR/$key/$key.csv" ] || continue
+                rsh "$h" "mkdir -p \$HOME/$REMOTE_DIR/data/$key" &&
+                    rcp "$DATA_DIR/$key/$key.csv" "$h" "$REMOTE_DIR/data/$key/$key.csv" ||
+                    rc=1
+            done
+            log "[$h] [data] bnb staged"
+        done
+    fi
+    return $rc
+}
+
 needed_datasets() {
     local algo ds
     for algo in $ALGOS; do
@@ -609,6 +663,9 @@ stage_fetch() {
     for ds in $(needed_datasets); do
         fetch_one "$ds" || rc=1
     done
+    if echo " $ALGOS " | grep -q ' bnb '; then
+        stage_fetch_bnb || rc=1
+    fi
     if [ "$CLUSTER" = 1 ]; then
         log "== staging datasets on ${HOSTS[*]} =="
         # Fetch once, then copy the canonical payloads with resumable rsync.
@@ -1363,7 +1420,7 @@ bench_sort() {
 
 bench_kmeans() {
     local bin="$BIN_ROOT/$(crate_for kmeans)"
-    local ds path args n
+    local ds path args n ranks machines
     for ds in $(datasets_for kmeans); do
         path=$(dataset_path "$ds")
         args=$(kmeans_args "$ds" "$path")
@@ -1374,12 +1431,24 @@ bench_kmeans() {
             run_case kmeans cxl_ipc cxl "$ds" file "$path" "$n" "$bin" \
                 $args --cxl-hosts "$n" --cxl-mode ipc
         done
+        if [ "$WITH_MPI" = 1 ]; then
+            for ranks in $HOST_COUNTS; do
+                MPI_RANKS=$ranks
+                if [ "${MPI_CROSS_HOST:-0}" = 1 ] && [ "$ranks" -le "$NHOSTS_AVAIL" ]; then
+                    machines=$ranks
+                else
+                    machines=1
+                fi
+                run_case kmeans "mpi_np$ranks" mpi "$ds" file "$path" "$machines" "$bin" \
+                    $args --mpi --expect-ranks "$ranks"
+            done
+        fi
     done
 }
 
 bench_matmul() {
     local bin="$BIN_ROOT/$(crate_for matmul)"
-    local ds nn n tflag
+    local ds nn n tflag ranks machines
     tflag=$([ "$THREADS" != 0 ] && echo "$THREADS")
     for ds in $(datasets_for matmul); do
         nn=$(generated_params "$ds")
@@ -1388,13 +1457,29 @@ bench_matmul() {
         run_case matmul threads single "$ds" generated "n=$nn" 1 "$bin" threads $dims $tflag
         for n in $HOST_COUNTS; do
             run_case matmul cxl_shared cxl "$ds" generated "n=$nn" "$n" "$bin" dist $dims "$n"
+            run_case matmul cxl_opt_dist cxl "$ds" generated "n=$nn" "$n" "$bin" \
+                dist-opt $dims "$n"
+            run_case matmul cxl_ipc cxl "$ds" generated "n=$nn" "$n" "$bin" \
+                ipc-dist $dims "$n"
         done
+        if [ "$WITH_MPI" = 1 ]; then
+            for ranks in $HOST_COUNTS; do
+                MPI_RANKS=$ranks
+                if [ "${MPI_CROSS_HOST:-0}" = 1 ] && [ "$ranks" -le "$NHOSTS_AVAIL" ]; then
+                    machines=$ranks
+                else
+                    machines=1
+                fi
+                run_case matmul "mpi_np$ranks" mpi "$ds" generated "n=$nn ranks=$ranks" \
+                    "$machines" "$bin" mpi-dist $dims "$ranks"
+            done
+        fi
     done
 }
 
 bench_stencil() {
     local bin="$BIN_ROOT/$(crate_for stencil)"
-    local ds dims n tflag
+    local ds dims n tflag ranks machines
     tflag=$([ "$THREADS" != 0 ] && echo "$THREADS")
     for ds in $(datasets_for stencil); do
         dims=$(generated_params "$ds")
@@ -1404,9 +1489,57 @@ bench_stencil() {
             run_case stencil cxl_shared cxl "$ds" generated "grid=$dims" "$n" "$bin" dist $dims "$n"
             run_case stencil cxl_opt_dist cxl "$ds" generated "grid=$dims" "$n" "$bin" \
                 dist-opt $dims "$n"
+            run_case stencil cxl_opt2_dist cxl "$ds" generated "grid=$dims" "$n" "$bin" \
+                dist-opt-opt $dims "$n"
             run_case stencil cxl_exchange cxl "$ds" generated "grid=$dims" "$n" "$bin" \
                 dist-exchange $dims "$n"
         done
+        if [ "$WITH_MPI" = 1 ]; then
+            for ranks in $HOST_COUNTS; do
+                MPI_RANKS=$ranks
+                if [ "${MPI_CROSS_HOST:-0}" = 1 ] && [ "$ranks" -le "$NHOSTS_AVAIL" ]; then
+                    machines=$ranks
+                else
+                    machines=1
+                fi
+                run_case stencil "mpi_np$ranks" mpi "$ds" generated "grid=$dims ranks=$ranks" \
+                    "$machines" "$bin" mpi-exchange $dims "$ranks"
+            done
+        fi
+    done
+}
+
+bench_bnb() {
+    # Branch-and-bound knapsack. One binary carries every fabric behind
+    # --fabric: local (no transport), MPI (rsmpi collectives, one rank per
+    # host), CXL (blocking shared-memory reduction) and CXLv2 (latency-hiding
+    # reduction). The CXL variants read the host count from CXL_NUM_HOSTS.
+    local bin="$BIN_ROOT/$(crate_for bnb)"
+    local ds path n ranks machines
+    local base_params="--steps-until-global-reduction $BNB_STEPS --reductions-until-termination-check $BNB_TERM"
+    local v2_params="--steps-until-global-reduction $BNB_V2_STEPS --reductions-until-termination-check $BNB_V2_TERM"
+    for ds in $(datasets_for bnb); do
+        path="$DATA_ROOT/$ds/$ds.csv"
+        run_case bnb local single "$ds" file "$path" 1 "$bin" \
+            --input-file "$path" $base_params
+        for n in $HOST_COUNTS; do
+            run_case bnb cxl cxl "$ds" file "$path" "$n" \
+                "env CXL_NUM_HOSTS=$n $bin" --fabric CXL --input-file "$path" $base_params
+            run_case bnb cxlv2 cxl "$ds" file "$path" "$n" \
+                "env CXL_NUM_HOSTS=$n $bin" --fabric CXLv2 --input-file "$path" $v2_params
+        done
+        if [ "$WITH_MPI" = 1 ]; then
+            for ranks in $HOST_COUNTS; do
+                MPI_RANKS=$ranks
+                if [ "${MPI_CROSS_HOST:-0}" = 1 ] && [ "$ranks" -le "$NHOSTS_AVAIL" ]; then
+                    machines=$ranks
+                else
+                    machines=1
+                fi
+                run_case bnb "mpi_np$ranks" mpi "$ds" file "$path" "$machines" "$bin" \
+                    --fabric MPI --input-file "$path" $base_params
+            done
+        fi
     done
 }
 
@@ -1479,6 +1612,57 @@ bench_ip_cxl() {
                     MPI_RANKS=$n
                     run_case minisat "ip_cxl_np$n" ip_cxl "$ds" file "$path" "$n" "$bin" \
                         --core "$path"
+                done
+            done
+            ;;
+        kmeans)
+            bin="$BIN_ROOT/$(crate_for kmeans)"
+            for ds in $(datasets_for kmeans); do
+                path=$(dataset_path "$ds")
+                base=$(kmeans_args "$ds" "$path")
+                for n in $HOST_COUNTS; do
+                    [ "$n" -lt 2 ] && continue
+                    MPI_RANKS=$n
+                    run_case kmeans "ip_cxl_np$n" ip_cxl "$ds" file "$path" "$n" "$bin" \
+                        $base --mpi --expect-ranks "$n"
+                done
+            done
+            ;;
+        stencil)
+            bin="$BIN_ROOT/$(crate_for stencil)"
+            for ds in $(datasets_for stencil); do
+                dims=$(generated_params "$ds")
+                for n in $HOST_COUNTS; do
+                    [ "$n" -lt 2 ] && continue
+                    MPI_RANKS=$n
+                    run_case stencil "ip_cxl_np$n" ip_cxl "$ds" generated \
+                        "grid=$dims ranks=$n transport=tun" "$n" "$bin" mpi-exchange $dims "$n"
+                done
+            done
+            ;;
+        matmul)
+            bin="$BIN_ROOT/$(crate_for matmul)"
+            for ds in $(datasets_for matmul); do
+                nn=$(generated_params "$ds")
+                for n in $HOST_COUNTS; do
+                    [ "$n" -lt 2 ] && continue
+                    MPI_RANKS=$n
+                    run_case matmul "ip_cxl_np$n" ip_cxl "$ds" generated \
+                        "n=$nn ranks=$n transport=tun" "$n" "$bin" mpi-dist $nn $nn $nn "$n"
+                done
+            done
+            ;;
+        bnb)
+            bin="$BIN_ROOT/$(crate_for bnb)"
+            for ds in $(datasets_for bnb); do
+                path="$DATA_ROOT/$ds/$ds.csv"
+                for n in $HOST_COUNTS; do
+                    [ "$n" -lt 2 ] && continue
+                    MPI_RANKS=$n
+                    run_case bnb "ip_cxl_np$n" ip_cxl "$ds" file "$path" "$n" "$bin" \
+                        --fabric MPI --input-file "$path" \
+                        --steps-until-global-reduction "$BNB_STEPS" \
+                        --reductions-until-termination-check "$BNB_TERM"
                 done
             done
             ;;
@@ -1563,6 +1747,7 @@ stage_run() {
             matmul) bench_matmul ;;
             stencil) bench_stencil ;;
             minisat) [ "$WITH_MPI" = 1 ] && bench_minisat || log "[skip] minisat (set WITH_MPI=1)" ;;
+            bnb) bench_bnb ;;
             *) log "unknown algorithm: $algo" ;;
             esac
         done
