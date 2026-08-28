@@ -232,7 +232,13 @@ fn main() {
             }
         }
     }
-    if !matches!(mode, "dist" | "dist-opt" | "dist-opt-opt" | "dist-exchange") {
+    // The distributed engines print their own metrics snapshot (mpi-exchange
+    // may substitute the IP-over-CXL bridge counters), so printing again here
+    // would double-count in the harness' summing parser.
+    if !matches!(
+        mode,
+        "dist" | "dist-opt" | "dist-opt-opt" | "dist-exchange" | "mpi-exchange"
+    ) {
         print_bench_metrics();
     }
 }

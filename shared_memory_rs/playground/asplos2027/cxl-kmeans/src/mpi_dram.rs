@@ -3,7 +3,9 @@ use std::time::Instant;
 use mpi::collective::SystemOperation;
 use mpi::traits::*;
 
-use shm_cxl::utils::timestamps::{get_bench_metrics, print_bench_metrics_value, reset_bench_metrics};
+use shm_cxl::utils::timestamps::{
+    IpCxlMetricsGuard, get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
+};
 
 use crate::{
     DistributedKMeansResult, KMeansConfig, SplitMix64, assign_accumulate, init_random_centers,
@@ -58,6 +60,7 @@ pub fn run_kmeans_mpi(
     root_process.broadcast_into(&mut local_centers);
 
     world.barrier();
+    let ip_cxl_metrics = IpCxlMetricsGuard::start();
     reset_bench_metrics();
     let kernel_start = Instant::now();
 
@@ -122,7 +125,12 @@ pub fn run_kmeans_mpi(
 
     let kernel_elapsed = kernel_start.elapsed();
     let kernel_metrics = get_bench_metrics();
-    print_bench_metrics_value(kernel_metrics);
+    // Over the IP-over-CXL bridge the TUN device owns the CXL traffic, so its
+    // snapshot replaces this process' (empty) direct-CXL counters.
+    match ip_cxl_metrics.finish() {
+        Some(metrics) => print_bench_metrics_value(metrics),
+        None => print_bench_metrics_value(kernel_metrics),
+    }
 
     let mut final_buf = vec![0.0f64; cfg.k + 1];
     if rank == 0 {

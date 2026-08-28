@@ -3,6 +3,10 @@ use std::time::{Duration, Instant};
 use mpi::datatype::PartitionMut;
 use mpi::traits::*;
 
+use shm_cxl::utils::timestamps::{
+    IpCxlMetricsGuard, get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
+};
+
 use crate::stencil_core::{LocalGrid, RowPartition, init_local_grids, update_local_block};
 
 const TAG_UPWARD: i32 = 1;
@@ -120,6 +124,8 @@ pub fn run_mpi_exchange_timed(
     let (mut old, mut new) = init_local_grids(rows, cols, &part);
 
     world.barrier();
+    let ip_cxl_metrics = IpCxlMetricsGuard::start();
+    reset_bench_metrics();
     let t = Instant::now();
 
     for _ in 0..steps {
@@ -135,6 +141,13 @@ pub fn run_mpi_exchange_timed(
 
     world.barrier();
     let kernel = t.elapsed();
+    let kernel_metrics = get_bench_metrics();
+    // Over the IP-over-CXL bridge the TUN device owns the CXL traffic, so its
+    // snapshot replaces this process' (empty) direct-CXL counters.
+    match ip_cxl_metrics.finish() {
+        Some(metrics) => print_bench_metrics_value(metrics),
+        None => print_bench_metrics_value(kernel_metrics),
+    }
 
     (gather_result(&world, rows, cols, &part, &old), kernel)
 

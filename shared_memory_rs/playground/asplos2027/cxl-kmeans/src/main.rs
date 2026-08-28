@@ -271,7 +271,9 @@ fn main() {
             );
         }
     }
-    if args.cxl_hosts < 2 {
+    // The MPI engine prints its own snapshot (possibly the IP-over-CXL bridge
+    // counters), so printing again would double-count in the summing parser.
+    if args.cxl_hosts < 2 && !args.mpi {
         print_bench_metrics();
     }
 }

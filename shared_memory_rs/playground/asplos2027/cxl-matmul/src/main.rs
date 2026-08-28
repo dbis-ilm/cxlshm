@@ -181,7 +181,10 @@ fn main() {
             }
         }
     }
-    if mode != "dist" && mode != "dist-opt" && mode != "ipc-dist" {
+    // The distributed engines print their own kernel-scoped metrics snapshot
+    // (mpi-dist may substitute the IP-over-CXL bridge counters); printing
+    // again here would double-count in the harness' summing parser.
+    if !matches!(mode, "dist" | "dist-opt" | "ipc-dist" | "mpi-dist") {
         print_bench_metrics();
     }
 }

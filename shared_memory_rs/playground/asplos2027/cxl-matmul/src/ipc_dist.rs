@@ -5,7 +5,9 @@ use shm_cxl::com::mpi::barrier::barrier_wait_all;
 use shm_cxl::core::Cacheline;
 use shm_cxl::core::host::{PeerMachineID, get_machine_cnt, get_machine_id};
 use shm_cxl::cxl::cxl_init;
-use shm_cxl::utils::timestamps::SpinCounter;
+use shm_cxl::utils::timestamps::{
+    SpinCounter, get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
+};
 
 use crate::DistRunResult;
 use crate::matmul_core::{RowPartition, make_matrix, matmul_block_tiled};
@@ -93,11 +95,16 @@ pub fn run_ipc_dist_timed(m: usize, k: usize, n: usize, expected_hosts: u16) -> 
     barrier_wait_all();
     let init_elapsed = init_start.elapsed();
 
+    // Kernel-scoped counters like every other engine. The scatter above and
+    // the gather below are init/collect, so an (accurate) all-zero snapshot
+    // states that this mode's kernel itself does no CXL traffic.
+    reset_bench_metrics();
     let compute_start = Instant::now();
     let mut local_c = vec![0.0; part.local_rows * n];
     matmul_block_tiled(&local_a, &b, &mut local_c, k, n);
     barrier_wait_all();
     let compute_elapsed = compute_start.elapsed();
+    print_bench_metrics_value(get_bench_metrics());
 
     let collect_start = Instant::now();
     let result = if myid == 1 {

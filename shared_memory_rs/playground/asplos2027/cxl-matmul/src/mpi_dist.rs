@@ -3,6 +3,10 @@ use std::time::Instant;
 use mpi::datatype::{Partition, PartitionMut};
 use mpi::{Count, traits::*};
 
+use shm_cxl::utils::timestamps::{
+    IpCxlMetricsGuard, get_bench_metrics, print_bench_metrics_value, reset_bench_metrics,
+};
+
 use crate::DistRunResult;
 use crate::matmul_core::{RowPartition, make_matrix, matmul_block};
 
@@ -94,6 +98,12 @@ pub fn run_mpi_dist_timed(
     let part = RowPartition::new(m, rank as usize, nranks);
     let root = world.process_at_rank(0);
 
+    // Unlike the kernels whose MPI traffic happens inside the timed kernel,
+    // this mode moves A/B in init and C in collect, so the IP-over-CXL bridge
+    // counters must span the whole distributed phase to capture it.
+    let ip_cxl_metrics = IpCxlMetricsGuard::start();
+    reset_bench_metrics();
+
     let a = (rank == 0).then(|| make_matrix(m, k));
     let mut b = if rank == 0 {
         make_matrix(k, n)
@@ -117,6 +127,12 @@ pub fn run_mpi_dist_timed(
     let collect_start = Instant::now();
     let result = gather_c_rows(&root, rank, &local_c, m, n, nranks);
     let collect_elapsed = collect_start.elapsed();
+
+    let kernel_metrics = get_bench_metrics();
+    match ip_cxl_metrics.finish() {
+        Some(metrics) => print_bench_metrics_value(metrics),
+        None => print_bench_metrics_value(kernel_metrics),
+    }
 
     DistRunResult {
         init_elapsed,
