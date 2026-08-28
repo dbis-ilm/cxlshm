@@ -1,7 +1,7 @@
 use crate::cxl_shared::SharedKMeansState;
 use crate::{
     DistributedKMeansResult, KMeansConfig, SplitMix64, assign_accumulate, init_random_centers,
-    partition_range, synthetic_blobs, update_centers_distributed, validate_input,
+    partition_range, synthetic_blobs, update_centers, validate_input,
 };
 use shm_cxl::com::ipc::CXLIpc;
 use shm_cxl::com::mpi::barrier::barrier_wait_all;
@@ -206,10 +206,13 @@ pub fn run_kmeans_cxl_ipc(
     let local_points = &points[start * dim..end * dim];
     let mut local_labels = vec![usize::MAX; end - start];
 
+    // The root's RNG must outlive seeding: empty-cluster reseeds in the
+    // update step continue the same stream, keeping every variant on the
+    // single-host trajectory.
+    let mut rng = SplitMix64::new(cfg.seed);
     // root
     let shared = if machine_id == ROOT_MACHINE_ID as usize {
         let shared = SharedKMeansState::create(&persist.alloc.as_ref(), cfg.k, dim, nhosts);
-        let mut rng = SplitMix64::new(cfg.seed);
         let centers = init_random_centers(points, n_points, dim, cfg.k, &mut rng);
         shared.initialize(&centers);
 
@@ -262,12 +265,14 @@ pub fn run_kmeans_cxl_ipc(
             let (global_changed, global_inertia) =
                 shared.accumulate_partials(&mut global_sums, &mut global_counts);
 
-            let max_shift_sq = update_centers_distributed(
+            let max_shift_sq = update_centers(
                 &mut local_centers,
+                points,
                 &global_sums,
                 &global_counts,
                 dim,
                 cfg.k,
+                &mut rng,
             );
 
             let converged = global_changed == 0 || max_shift_sq <= tol_sq;

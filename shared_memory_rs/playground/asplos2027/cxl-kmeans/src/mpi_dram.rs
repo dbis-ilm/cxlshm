@@ -9,7 +9,7 @@ use shm_cxl::utils::timestamps::{
 
 use crate::{
     DistributedKMeansResult, KMeansConfig, SplitMix64, assign_accumulate, init_random_centers,
-    partition_range, synthetic_blobs, update_centers_distributed, validate_input,
+    partition_range, synthetic_blobs, update_centers, validate_input,
 };
 
 pub fn run_synthetic_kmeans_mpi(
@@ -53,8 +53,11 @@ pub fn run_kmeans_mpi(
 
     let root_process = world.process_at_rank(0);
     let mut local_centers = vec![0.0; cfg.k * dim];
+    // Rank 0's RNG must outlive seeding: empty-cluster reseeds in the update
+    // step continue the same stream, keeping every variant on the single-host
+    // trajectory.
+    let mut rng = SplitMix64::new(cfg.seed);
     if rank == 0 {
-        let mut rng = SplitMix64::new(cfg.seed);
         local_centers = init_random_centers(points, n_points, dim, cfg.k, &mut rng);
     }
     root_process.broadcast_into(&mut local_centers);
@@ -98,12 +101,14 @@ pub fn run_kmeans_mpi(
             let global_changed = recv_buf[changed_offset] as u64;
             global_inertia = recv_buf[inertia_offset];
 
-            let max_shift_sq = update_centers_distributed(
+            let max_shift_sq = update_centers(
                 &mut local_centers,
+                points,
                 &recv_buf[..counts_offset],
                 &global_counts,
                 dim,
                 cfg.k,
+                &mut rng,
             );
             converged = global_changed == 0 || max_shift_sq <= tol_sq;
 

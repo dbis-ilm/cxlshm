@@ -343,7 +343,14 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     loop {
         let mut cnt = 0;
         for i in 0..hostcnt as usize {
-            if cxl_read_cacheline_sync(field[i]).d[0] == DISCOVERY_ACK {
+            // A peer that already advanced past the release phase has
+            // replaced its ACK with DISCOVERY_RELEASE_ACK -- a strictly
+            // later protocol state, so it proves the ACK happened. Without
+            // accepting it, the last host to ACK can spin here forever
+            // once its peers move on (the ~1%-of-runs 3-host discovery
+            // timeout).
+            let word = cxl_read_cacheline_sync(field[i]).d[0];
+            if word == DISCOVERY_ACK || word == DISCOVERY_RELEASE_ACK {
                 cnt += 1;
             }
         }
@@ -372,22 +379,26 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     // persistent CXL header.  Do not let host 0 reuse that storage until every
     // peer has actually observed the release word; otherwise a fast host 0 can
     // erase it during initialization and leave a slower peer spinning forever.
+    // Only host 0 needs that guarantee, so only host 0 collects the acks: a
+    // peer polling here can miss slots once host 0 starts reusing the region.
     cxl_write_sync!((field[myhostid as usize], 0, DISCOVERY_RELEASE_ACK));
-    sync_end = now_nsec() + time_to_stabilize_ns;
-    loop {
-        let mut cnt = 0;
-        for i in 0..hostcnt as usize {
-            if cxl_read_cacheline_sync(field[i]).d[0] == DISCOVERY_RELEASE_ACK {
-                cnt += 1;
+    if myhostid == 0 {
+        sync_end = now_nsec() + time_to_stabilize_ns;
+        loop {
+            let mut cnt = 0;
+            for i in 0..hostcnt as usize {
+                if cxl_read_cacheline_sync(field[i]).d[0] == DISCOVERY_RELEASE_ACK {
+                    cnt += 1;
+                }
             }
+            if cnt == hostcnt {
+                break;
+            }
+            if now_nsec() > sync_end {
+                panic!("timed out waiting for CXL discovery release acknowledgements");
+            }
+            std::hint::spin_loop();
         }
-        if cnt == hostcnt {
-            break;
-        }
-        if now_nsec() > sync_end {
-            panic!("timed out waiting for CXL discovery release acknowledgements");
-        }
-        std::hint::spin_loop();
     }
 
     set_machine_cnt(hostcnt as u16);

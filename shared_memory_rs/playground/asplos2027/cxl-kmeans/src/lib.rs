@@ -141,8 +141,15 @@ pub fn kmeans(points: &[f64], dim: usize, cfg: &KMeansConfig) -> KMeansResult {
 
     for iter in 0..cfg.max_iters {
         let local = assign_accumulate(points, dim, &centers, cfg.k, &mut labels);
-        let max_shift_sq =
-            update_centers_single_host(&mut centers, points, dim, cfg.k, &local, &mut rng);
+        let max_shift_sq = update_centers(
+            &mut centers,
+            points,
+            &local.sums,
+            &local.counts,
+            dim,
+            cfg.k,
+            &mut rng,
+        );
 
         iterations = iter + 1;
         if local.changed == 0 || max_shift_sq <= tol_sq {
@@ -250,51 +257,25 @@ pub(crate) fn assign_accumulate(
     }
 }
 
-pub(crate) fn update_centers_distributed(
+/// One centers update, shared by the single-host path and every distributed
+/// leader. An empty cluster is reseeded with a random point; every leader
+/// holds the full point set and the same seeded RNG, so all variants walk the
+/// identical trajectory instead of the distributed ones silently dropping
+/// dead clusters (which left census1990 at a 5.5x worse inertia than the
+/// single-host run).
+pub(crate) fn update_centers(
     centers: &mut [f64],
+    points: &[f64],
     sums: &[f64],
     counts: &[u64],
     dim: usize,
     k: usize,
-) -> f64 {
-    let mut max_shift_sq = 0.0f64;
-
-    for (cluster, &count) in counts.iter().enumerate().take(k) {
-        if count == 0 {
-            continue;
-        }
-
-        let offset = cluster * dim;
-        let inv = 1.0 / count as f64;
-        let mut shift_sq = 0.0f64;
-        for d in 0..dim {
-            let old = centers[offset + d];
-            let new = sums[offset + d] * inv;
-            let diff = old - new;
-            shift_sq += diff * diff;
-            centers[offset + d] = new;
-        }
-
-        if shift_sq > max_shift_sq {
-            max_shift_sq = shift_sq;
-        }
-    }
-
-    max_shift_sq
-}
-
-fn update_centers_single_host(
-    centers: &mut [f64],
-    points: &[f64],
-    dim: usize,
-    k: usize,
-    local: &LocalAssignmentStats,
     rng: &mut SplitMix64,
 ) -> f64 {
     let n_points = points.len() / dim;
     let mut max_shift_sq = 0.0f64;
 
-    for (cluster, &count) in local.counts.iter().enumerate().take(k) {
+    for (cluster, &count) in counts.iter().enumerate().take(k) {
         let offset = cluster * dim;
         let mut shift_sq = 0.0f64;
 
@@ -312,7 +293,7 @@ fn update_centers_single_host(
             let inv = 1.0 / count as f64;
             for d in 0..dim {
                 let old = centers[offset + d];
-                let new = local.sums[offset + d] * inv;
+                let new = sums[offset + d] * inv;
                 let diff = old - new;
                 shift_sq += diff * diff;
                 centers[offset + d] = new;

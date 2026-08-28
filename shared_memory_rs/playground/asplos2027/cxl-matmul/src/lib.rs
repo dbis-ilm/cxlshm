@@ -43,8 +43,20 @@ unsafe impl Send for DistMatrix {}
 unsafe impl Sync for DistMatrix {}
 
 impl DistMatrix {
-    fn create<A: Allocator>(alloc: &A, rows: usize, cols: usize) -> Self {
+    /// Rows are padded to an odd number of cachelines so consecutive rows
+    /// shift by 64 B modulo every power-of-two cache-set period. Without the
+    /// pad, a power-of-two row width (n=2048 -> 16 KiB stride) makes the
+    /// column-wise reads of B in the untiled `dist` kernel alias onto a
+    /// handful of cache sets, which cost that variant ~7x at n=2048 versus
+    /// the *larger* n=2304. `attach` derives the same layout from
+    /// (rows, cols), so creator and attacher always agree.
+    fn row_cls_for(cols: usize) -> usize {
         let row_cls = cols.div_ceil(8).max(1);
+        row_cls | 1
+    }
+
+    fn create<A: Allocator>(alloc: &A, rows: usize, cols: usize) -> Self {
+        let row_cls = Self::row_cls_for(cols);
         let stride = row_cls * 8;
         let total_cls = rows.max(1) * row_cls;
         let base_cl = alloc_cacheline(alloc, total_cls);
@@ -60,7 +72,7 @@ impl DistMatrix {
     }
 
     fn attach(offset: u64, rows: usize, cols: usize) -> Self {
-        let row_cls = cols.div_ceil(8).max(1);
+        let row_cls = Self::row_cls_for(cols);
         let stride = row_cls * 8;
         DistMatrix {
             base_cl: Cacheline::ptr_from_offset(offset),
