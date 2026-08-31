@@ -12,6 +12,22 @@ const CYCLIC_OWNER_CHUNK: usize = 1024;
 const CYCLIC_MIN_AVERAGE_DEGREE: usize = 8;
 const EDGES_PER_THREAD: usize = 32768;
 
+/// Dense supersteps exchange the frontier as an n-bit bitmap per rank
+/// (Allgather) instead of u64 id lists (Alltoallv). Per-rank dedup still
+/// lets every rank propose the same vertex, so list volume grows with the
+/// rank count while the 1 GbE pipe does not -- that is exactly what made
+/// np3 slower than np2 on the large graphs. The bitmap caps a superstep's
+/// exchange at ranks * n/8 bytes regardless of how many ranks propose each
+/// vertex. Sparse supersteps (e.g. every level of a road graph) keep the
+/// id-list path. Both sides of the switch derive it from the count matrix,
+/// which every rank already holds, so the collective schedule stays agreed.
+fn use_bitmap_exchange(total_remote: usize, n: usize, ranks: usize) -> bool {
+    total_remote * 8 > (ranks - 1) * n.div_ceil(64) * 8
+}
+
+/// Inline-proposal slots in the sweep engine's per-round Allgather block.
+const SWEEP_INLINE: usize = 64;
+
 pub struct MpiPregelResult {
     pub rank: usize,
     pub ranks: usize,
@@ -20,7 +36,14 @@ pub struct MpiPregelResult {
 }
 
 enum Ownership {
-    EdgeBalanced(Vec<usize>),
+    /// Per-vertex owner table cut from a BFS visit order of the graph, so
+    /// each rank owns a connected, locality-tight region. Vertex ids in road
+    /// graphs interleave geographically, and id-contiguous cuts made the
+    /// BFS wavefront cross partition boundaries thousands of times; region
+    /// partitions bring the sweep engine's exchange rounds down to roughly
+    /// the number of regions a shortest path traverses. Every rank derives
+    /// the identical table from the CSR before the kernel clock starts.
+    Locality(Vec<u8>),
     Cyclic,
 }
 
@@ -31,16 +54,43 @@ impl Ownership {
         if edges >= n.saturating_mul(CYCLIC_MIN_AVERAGE_DEGREE) {
             return Self::Cyclic;
         }
+        assert!(ranks <= u8::MAX as usize + 1, "owner table stores u8 ranks");
 
-        let mut cuts = vec![0usize; ranks + 1];
-        for rank in 1..ranks {
-            let target = (edges * rank / ranks) as u64;
-            let vertex = csr.row_ptr.partition_point(|&offset| offset < target);
-            cuts[rank] = vertex.div_ceil(8) * 8;
-            cuts[rank] = cuts[rank].min(n).max(cuts[rank - 1]);
+        // Deterministic BFS visit order over all components, then cut it
+        // into `ranks` edge-balanced blocks.
+        let mut order = Vec::with_capacity(n);
+        let mut seen = vec![false; n];
+        let mut queue = std::collections::VecDeque::new();
+        for root in 0..n {
+            if seen[root] {
+                continue;
+            }
+            seen[root] = true;
+            queue.push_back(root);
+            while let Some(u) = queue.pop_front() {
+                order.push(u);
+                let row_begin = csr.row_ptr[u] as usize;
+                let row_end = csr.row_ptr[u + 1] as usize;
+                for &v in &csr.col_idx[row_begin..row_end] {
+                    if !seen[v as usize] {
+                        seen[v as usize] = true;
+                        queue.push_back(v as usize);
+                    }
+                }
+            }
         }
-        cuts[ranks] = n;
-        Self::EdgeBalanced(cuts)
+
+        let mut table = vec![0u8; n];
+        let mut accumulated = 0usize;
+        let mut rank = 0usize;
+        for &u in &order {
+            while rank + 1 < ranks && accumulated * ranks >= edges * (rank + 1) {
+                rank += 1;
+            }
+            table[u] = rank as u8;
+            accumulated += (csr.row_ptr[u + 1] - csr.row_ptr[u]) as usize;
+        }
+        Self::Locality(table)
     }
 
     #[inline]
@@ -48,16 +98,13 @@ impl Ownership {
         let vertex = vertex as usize;
         match self {
             Self::Cyclic => (vertex / CYCLIC_OWNER_CHUNK) % ranks,
-            Self::EdgeBalanced(cuts) => cuts
-                .partition_point(|&cut| cut <= vertex)
-                .saturating_sub(1)
-                .min(ranks - 1),
+            Self::Locality(table) => table[vertex] as usize,
         }
     }
 
     fn name(&self) -> &'static str {
         match self {
-            Self::EdgeBalanced(_) => "edge-balanced",
+            Self::Locality(_) => "bfs-locality",
             Self::Cyclic => "cyclic-1024",
         }
     }
@@ -147,6 +194,165 @@ fn expand_parallel(
     outgoing
 }
 
+/// Label-correcting BFS for contiguous edge-balanced partitions (road-like
+/// graphs). Each rank drains its local frontier to exhaustion in distance
+/// order with a bucket queue, so the collectives cost one round per
+/// partition-boundary crossing on shortest paths instead of one per BFS
+/// level -- a ~6200-level road graph over a ~50 us/collective wire needs
+/// tens of rounds, not thousands. A relaxation is applied only when it
+/// improves a distance, so the fixpoint is exactly the BFS distances.
+fn sweep_bfs(
+    world: &mpi::topology::SimpleCommunicator,
+    csr: &Csr,
+    source: u64,
+    owner_table: &[u8],
+    rank: usize,
+    ranks: usize,
+    distances: &mut [u64],
+) {
+    let me = rank as u8;
+    let n = distances.len();
+    debug_assert!(n < (1 << 32), "sweep packs (distance, vertex) into one u64");
+
+    // Best distance already proposed per remote vertex; only improvements are
+    // re-sent, so wire volume is bounded by improvements, not by sweeps.
+    let mut sent_best = vec![UNVISITED; n];
+    let mut buckets: Vec<Vec<u64>> = Vec::new();
+    let mut cursor = 0usize;
+    if owner_table[source as usize] == me {
+        // distances[source] was set by the caller.
+        buckets.push(vec![source]);
+    }
+
+    loop {
+        let mut outgoing: Vec<Vec<u64>> = vec![Vec::new(); ranks];
+        while cursor < buckets.len() {
+            if buckets[cursor].is_empty() {
+                cursor += 1;
+                continue;
+            }
+            let bucket = std::mem::take(&mut buckets[cursor]);
+            let distance = cursor as u64;
+            for vertex in bucket {
+                if distances[vertex as usize] != distance {
+                    continue; // improved since it was queued
+                }
+                let next = distance + 1;
+                let row_begin = csr.row_ptr[vertex as usize] as usize;
+                let row_end = csr.row_ptr[vertex as usize + 1] as usize;
+                for &neighbour in &csr.col_idx[row_begin..row_end] {
+                    let v = neighbour as usize;
+                    if owner_table[v] == me {
+                        if distances[v] > next {
+                            distances[v] = next;
+                            let slot = next as usize;
+                            if buckets.len() <= slot {
+                                buckets.resize(slot + 1, Vec::new());
+                            }
+                            buckets[slot].push(neighbour);
+                        }
+                    } else if sent_best[v] > next {
+                        sent_best[v] = next;
+                        outgoing[owner_table[v] as usize].push((next << 32) | neighbour);
+                    }
+                }
+            }
+        }
+
+        // The round latency, not the payload, dominates on road graphs, so
+        // each round is a single fixed-size Allgather: every rank's block
+        // carries its per-destination counts plus up to SWEEP_INLINE inline
+        // proposals. That covers termination, receive counts, and (for the
+        // typical few-proposal round) the data itself. Only when some rank
+        // overflows the inline slots does an Alltoallv follow, sized from
+        // the counts already gathered.
+        let block_len = ranks + SWEEP_INLINE;
+        let mut block = vec![0u64; block_len];
+        let mut total = 0usize;
+        for (destination, messages) in outgoing.iter().enumerate() {
+            block[destination] = messages.len() as u64;
+            total += messages.len();
+        }
+        if total <= SWEEP_INLINE {
+            let mut slot = ranks;
+            for messages in &outgoing {
+                for &packed in messages {
+                    block[slot] = packed;
+                    slot += 1;
+                }
+            }
+        }
+        let mut all = vec![0u64; block_len * ranks];
+        world.all_gather_into(&block[..], &mut all[..]);
+
+        let totals: Vec<usize> = (0..ranks)
+            .map(|source| {
+                (0..ranks)
+                    .map(|destination| all[source * block_len + destination] as usize)
+                    .sum()
+            })
+            .collect();
+        if totals.iter().all(|&count| count == 0) {
+            break;
+        }
+
+        let mut apply = |packed: u64, buckets: &mut Vec<Vec<u64>>, cursor: &mut usize| {
+            let vertex = packed & 0xFFFF_FFFF;
+            let proposal = packed >> 32;
+            let v = vertex as usize;
+            if owner_table[v] == me && distances[v] > proposal {
+                distances[v] = proposal;
+                let slot = proposal as usize;
+                if buckets.len() <= slot {
+                    buckets.resize(slot + 1, Vec::new());
+                }
+                buckets[slot].push(vertex);
+                *cursor = (*cursor).min(slot);
+            }
+        };
+
+        if totals.iter().all(|&count| count <= SWEEP_INLINE) {
+            for source in 0..ranks {
+                if source == rank {
+                    continue;
+                }
+                let base = source * block_len + ranks;
+                for offset in 0..totals[source] {
+                    apply(all[base + offset], &mut buckets, &mut cursor);
+                }
+            }
+            continue;
+        }
+
+        let send_counts: Vec<Count> = outgoing
+            .iter()
+            .map(|messages| Count::try_from(messages.len()).expect("MPI send count overflow"))
+            .collect();
+        let send_displacements = displacements(&send_counts);
+        let send_buffer: Vec<u64> = outgoing.into_iter().flatten().collect();
+        let receive_counts: Vec<Count> = (0..ranks)
+            .map(|source| {
+                Count::try_from(all[source * block_len + rank]).expect("MPI recv count overflow")
+            })
+            .collect();
+        let receive_displacements = displacements(&receive_counts);
+        let receive_len: usize = receive_counts.iter().map(|&count| count as usize).sum();
+        let mut receive_buffer = vec![0u64; receive_len];
+        {
+            let send_partition = Partition::new(&send_buffer[..], send_counts, send_displacements);
+            let mut receive_partition = PartitionMut::new(
+                &mut receive_buffer[..],
+                receive_counts,
+                receive_displacements,
+            );
+            world.all_to_all_varcount_into(&send_partition, &mut receive_partition);
+        }
+        for packed in receive_buffer {
+            apply(packed, &mut buckets, &mut cursor);
+        }
+    }
+}
+
 /// Pregel-style level-synchronous BFS over rsmpi. Each superstep expands the
 /// rank's active vertices in parallel, gathers the message-count matrix for
 /// termination, and exchanges owner-bucketed messages with Alltoallv.
@@ -191,75 +397,121 @@ pub fn pregel_bfs_mpi(csr: &Csr, source: u64, requested_threads: usize) -> MpiPr
     world.barrier();
     let ip_cxl_metrics = IpCxlMetricsGuard::start();
     let start = Instant::now();
-    let mut level = 0u64;
-    loop {
-        let mut outgoing = expand_parallel(csr, &active, &ownership, ranks, threads, &sent);
+    if let Ownership::Locality(table) = &ownership {
+        // Region partitions of a road-like graph cross rank boundaries
+        // rarely, so the label-correcting sweep engine pays collectives per
+        // boundary crossing, not per BFS level.
+        sweep_bfs(&world, csr, source, table, rank, ranks, &mut distances);
+    } else {
+        let mut level = 0u64;
+        loop {
+            let mut outgoing = expand_parallel(csr, &active, &ownership, ranks, threads, &sent);
 
-        let mut local = std::mem::take(&mut outgoing[rank]);
-        local.retain(|&vertex| {
-            if distances[vertex as usize] == UNVISITED {
-                distances[vertex as usize] = level + 1;
-                true
-            } else {
-                false
+            let mut local = std::mem::take(&mut outgoing[rank]);
+            local.retain(|&vertex| {
+                if distances[vertex as usize] == UNVISITED {
+                    distances[vertex as usize] = level + 1;
+                    true
+                } else {
+                    false
+                }
+            });
+            let send_counts: Vec<Count> = outgoing
+                .iter()
+                .map(|messages| Count::try_from(messages.len()).expect("MPI send count overflow"))
+                .collect();
+            // One Allgather replaces the old Allreduce(activity) +
+            // Alltoall(send_counts) pair. Every rank sees the complete count
+            // matrix, so it can both detect termination and derive its receive
+            // counts. The diagonal carries local-only activity for termination;
+            // self messages have already been handled above and are not sent.
+            let mut activity_counts = send_counts.clone();
+            activity_counts[rank] =
+                Count::try_from(local.len()).expect("MPI local activity count overflow");
+            let mut count_matrix = vec![0 as Count; ranks * ranks];
+            world.all_gather_into(&activity_counts[..], &mut count_matrix[..]);
+            if count_matrix.iter().all(|&count| count == 0) {
+                break;
             }
-        });
-        let send_counts: Vec<Count> = outgoing
-            .iter()
-            .map(|messages| Count::try_from(messages.len()).expect("MPI send count overflow"))
-            .collect();
-        // One Allgather replaces the old Allreduce(activity) +
-        // Alltoall(send_counts) pair. Every rank sees the complete count
-        // matrix, so it can both detect termination and derive its receive
-        // counts. The diagonal carries local-only activity for termination;
-        // self messages have already been handled above and are not sent.
-        let mut activity_counts = send_counts.clone();
-        activity_counts[rank] =
-            Count::try_from(local.len()).expect("MPI local activity count overflow");
-        let mut count_matrix = vec![0 as Count; ranks * ranks];
-        world.all_gather_into(&activity_counts[..], &mut count_matrix[..]);
-        if count_matrix.iter().all(|&count| count == 0) {
-            break;
-        }
-        let has_remote_messages = (0..ranks).any(|source| {
-            (0..ranks).any(|destination| {
-                source != destination && count_matrix[source * ranks + destination] != 0
-            })
-        });
-        if !has_remote_messages {
-            active = local;
+            let mut total_remote = 0usize;
+            for source in 0..ranks {
+                for destination in 0..ranks {
+                    if source != destination {
+                        total_remote += count_matrix[source * ranks + destination] as usize;
+                    }
+                }
+            }
+            if total_remote == 0 {
+                active = local;
+                level += 1;
+                continue;
+            }
+
+            if use_bitmap_exchange(total_remote, n, ranks) {
+                let words = n.div_ceil(64);
+                let mut mine = vec![0u64; words];
+                for messages in &outgoing {
+                    for &vertex in messages {
+                        mine[vertex as usize / 64] |= 1 << (vertex % 64);
+                    }
+                }
+                let mut all = vec![0u64; words * ranks];
+                world.all_gather_into(&mine[..], &mut all[..]);
+
+                let mut next = local;
+                for source in 0..ranks {
+                    if source == rank {
+                        continue;
+                    }
+                    let base = source * words;
+                    for word_index in 0..words {
+                        let mut bits = all[base + word_index];
+                        while bits != 0 {
+                            let vertex = (word_index * 64 + bits.trailing_zeros() as usize) as u64;
+                            bits &= bits - 1;
+                            if ownership.owner(vertex, ranks) == rank
+                                && distances[vertex as usize] == UNVISITED
+                            {
+                                distances[vertex as usize] = level + 1;
+                                next.push(vertex);
+                            }
+                        }
+                    }
+                }
+                active = next;
+                level += 1;
+                continue;
+            }
+
+            let send_displacements = displacements(&send_counts);
+            let send_buffer: Vec<u64> = outgoing.into_iter().flatten().collect();
+            let mut receive_counts: Vec<Count> = (0..ranks)
+                .map(|source| count_matrix[source * ranks + rank])
+                .collect();
+            receive_counts[rank] = 0;
+            let receive_displacements = displacements(&receive_counts);
+            let receive_len: usize = receive_counts.iter().map(|&count| count as usize).sum();
+            let mut receive_buffer = vec![0u64; receive_len];
+            {
+                let send_partition = Partition::new(&send_buffer[..], send_counts, send_displacements);
+                let mut receive_partition = PartitionMut::new(
+                    &mut receive_buffer[..],
+                    receive_counts,
+                    receive_displacements,
+                );
+                world.all_to_all_varcount_into(&send_partition, &mut receive_partition);
+            }
+
+            let mut next = local;
+            for vertex in receive_buffer {
+                if distances[vertex as usize] == UNVISITED {
+                    distances[vertex as usize] = level + 1;
+                    next.push(vertex);
+                }
+            }
+            active = next;
             level += 1;
-            continue;
         }
-
-        let send_displacements = displacements(&send_counts);
-        let send_buffer: Vec<u64> = outgoing.into_iter().flatten().collect();
-        let mut receive_counts: Vec<Count> = (0..ranks)
-            .map(|source| count_matrix[source * ranks + rank])
-            .collect();
-        receive_counts[rank] = 0;
-        let receive_displacements = displacements(&receive_counts);
-        let receive_len: usize = receive_counts.iter().map(|&count| count as usize).sum();
-        let mut receive_buffer = vec![0u64; receive_len];
-        {
-            let send_partition = Partition::new(&send_buffer[..], send_counts, send_displacements);
-            let mut receive_partition = PartitionMut::new(
-                &mut receive_buffer[..],
-                receive_counts,
-                receive_displacements,
-            );
-            world.all_to_all_varcount_into(&send_partition, &mut receive_partition);
-        }
-
-        let mut next = local;
-        for vertex in receive_buffer {
-            if distances[vertex as usize] == UNVISITED {
-                distances[vertex as usize] = level + 1;
-                next.push(vertex);
-            }
-        }
-        active = next;
-        level += 1;
     }
     world.barrier();
     let kernel = start.elapsed();
