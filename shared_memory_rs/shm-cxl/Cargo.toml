@@ -14,3 +14,12 @@ bitflags = "2.11.0"
 anyhow = "1.0.102"
 mid = "5.0.1"
 gethostname = "1.1.0"
+
+[build-dependencies]
+cbindgen = "0.24.0"
+
+[features]
+default = []
+
+[lib]
+crate-type = ["rlib", "cdylib"]

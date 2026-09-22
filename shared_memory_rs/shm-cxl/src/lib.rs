@@ -1,5 +1,6 @@
 pub mod cxl;
 pub mod cxl_v2;
+pub mod api;
 
 // The base crate
 pub mod allocator;
