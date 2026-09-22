@@ -7,16 +7,11 @@ fn main() {
 
     cbindgen::Builder::new()
         .with_crate(crate_dir)
+        .with_pragma_once(true)
         .generate()
-        .map_or_else(
-            |error| match error {
-                cbindgen::Error::ParseSyntaxError { .. } => {}
-                e => panic!("{:?}", e),
-            },
-            |bindings| {
-                bindings.write_to_file("include/shm-cxl.h");
-            },
-        );
+        .expect("failed to generate bindings")
+        .write_to_file("include/shm_cxl.h");
 
+    println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=src/");
 }

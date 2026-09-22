@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include <shm-cxl.h>
+#include <shm_cxl.h>
 
 class CXLSharedSegment {
 public:

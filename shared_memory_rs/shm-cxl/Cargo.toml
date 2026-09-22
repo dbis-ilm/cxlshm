@@ -16,7 +16,7 @@ mid = "5.0.1"
 gethostname = "1.1.0"
 
 [build-dependencies]
-cbindgen = "0.24.0"
+cbindgen = "0.29.4"
 
 [features]
 default = []

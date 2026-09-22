@@ -348,7 +348,7 @@ pub struct BakeryLock {
 }
 
 impl BakeryLock {
-    pub fn init(base_cl: *mut Cacheline, hosts: usize) -> BakeryLock {
+    pub fn init(base_cl: *mut Cacheline, _hosts: usize) -> BakeryLock {
         cxl_typed_new_sync::<Self>(base_cl);
         let lock_start_cl = unsafe { base_cl.add(1) };
         let mut r = BakeryLock {

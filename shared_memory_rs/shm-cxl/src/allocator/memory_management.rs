@@ -161,7 +161,7 @@ impl MemoryManager {
         // Is there actually anythig we need to do?
         let os_alloc = OSAlloc::create();
         let box_os_alloc = Box::new(os_alloc);
-        let mut box_cxl_alloc: Box<dyn Allocator> = Box::new(os_alloc);
+        let box_cxl_alloc: Box<dyn Allocator> = Box::new(os_alloc);
         let box_accel_alloc = Box::new(os_alloc);
 
         let mut result = vec![];

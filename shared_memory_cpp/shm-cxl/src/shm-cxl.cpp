@@ -3,9 +3,10 @@
 #include <shm-cxl.hpp>
 
 CXLSharedSegment::CXLSharedSegment() {
-    handle_ = cxl_shared_segment_create();
+    auto dev = open_cxl_daxdev_default();
+    handle_ = cxl_shared_segment_create(dev.ptr, dev.size);
 }
 
 CXLSharedSegment::~CXLSharedSegment() {
-    cxl_shared_segment_destroy(handle_);
+    //cxl_shared_segment_destroy(handle_);
 }

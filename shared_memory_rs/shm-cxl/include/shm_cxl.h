@@ -1,3 +1,5 @@
+#pragma once
+
 #include <cstdarg>
 #include <cstdint>
 #include <cstdlib>
@@ -45,6 +47,11 @@ constexpr static const uintptr_t DEFAULT_DEVDAX_MEM_SIZE = (256 << 30);
 /// So its safe to access any byte when any load has fetched only parts of the line.
 struct Cacheline;
 
+struct CXLDev {
+  Cacheline *ptr;
+  uintptr_t size;
+};
+
 struct CXLSharedSegmentHandle {
   uint8_t _private[0];
 };
@@ -56,6 +63,8 @@ constexpr static const PeerMachineID MACHINE_ID_INVALID = 0;
 
 extern "C" {
 
+CXLDev open_cxl_daxdev_default();
+
 CXLSharedSegmentHandle *cxl_shared_segment_create(Cacheline *base_cl, uintptr_t size);
 
-} // extern "C"
+}  // extern "C"

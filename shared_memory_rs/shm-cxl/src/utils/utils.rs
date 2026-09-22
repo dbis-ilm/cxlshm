@@ -135,7 +135,6 @@ pub fn parse_size(sizestring: &String) -> usize {
 pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
     let _ = env_logger::try_init();
 
-    // open
     let fd = open_cxl_daxdev(DEFAULT_DEVDAX_PATH).unwrap();
 
     let mapsize = parse_size(
@@ -147,7 +146,6 @@ pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
     );
     let mapoffset = parse_size(&env::var("CXL_MAPOFFSET").unwrap_or("0x0".to_string()));
 
-    // mmap
     let region = match mmap_cxl_dev(fd, mapsize, mapoffset) {
         Ok(v) => v,
         Err(e) => panic!("mmap_cxl_dev failed with {e}"),
