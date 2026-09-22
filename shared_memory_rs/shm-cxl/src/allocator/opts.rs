@@ -1,3 +1,4 @@
+use crate::allocator::opts::CXLAllocVariant::{Bump, LLfree};
 use crate::allocator::opts::{CXLAllocVariant::BitMap, CXLAllocVariant::None};
 use crate::allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc};
 use crate::core::Cacheline;
@@ -46,6 +47,7 @@ pub enum CXLAllocVariant {
     None,
     BitMap,
     LLfree,
+    Bump,
 }
 
 // ------------------------------------------------------
@@ -67,13 +69,20 @@ impl MemManager {
         let remaining_space = options.mem.size_cl - (next_cl as usize - base_cl as usize);
 
         let cl_alloc = next_cl;
-        let alloc = CXLBitMapAlloc::try_new(
-            cl_alloc,
-            CXL_ALLOC_MIN_SIZE,
-            remaining_space,
-            options.num_hosts,
-        )
-        .unwrap();
+        let alloc = match options.mem.alloc {
+            None => unimplemented!(),
+            BitMap =>
+                CXLBitMapAlloc::try_new(
+                    cl_alloc,
+                    CXL_ALLOC_MIN_SIZE,
+                    remaining_space,
+                    options.num_hosts,
+                )
+                .unwrap()
+            ,
+            LLfree => unimplemented!(),
+            Bump => unimplemented!(),
+        };
 
         cxl_new_sized_obj::<MemManager>(base_cl, remaining_space as u64);
 

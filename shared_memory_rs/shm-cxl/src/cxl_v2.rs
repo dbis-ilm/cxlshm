@@ -86,7 +86,10 @@ impl RuntimeContext {
  *
  */
 
-// TODO add SerDe here?
+///Options used when creating a CXL Shared Memomry Segment.
+///
+/// If `num_hosts` is not set it will be derived from the CXL_NUM_HOSTS env var if that is set.
+///
 #[derive(Debug, Clone, Copy)]
 pub struct SharedMemSegmentOptions {
     pub num_hosts: usize,
@@ -168,13 +171,21 @@ pub struct CXLSharedMemSegment {
     pub mem: Option<MemManager>,
 }
 
+/// Creates a CXL shared memory segment starting at `base_cl` with size `size`.
+/// Uses `options` for data structure creation.
 ///
+/// Panics when invalid options have been set.
+/// Check `SharedMemSegmentOptions`for more information about options.
 pub fn create_shared_memory_segment(
     base_cl: *mut Cacheline,
     size: usize,
     options: SharedMemSegmentOptions,
 ) -> CXLSharedMemSegment {
     debug!("create_shared_memory_segment(base_cl={base_cl:p}, size={size}, options={options:?})");
+    if options.num_hosts == 0 {
+        panic!("num_hosts cant be 0!");
+    }
+
     //. Check if structs already present
     //      Check if they match what we expect
     // If not
@@ -261,6 +272,11 @@ impl CXLSharedMemSegment {
         self.context.machine_id.machine_id
     }
 
+    /// Checks if this Thread local ID is equal to the leader ID
+    pub fn is_leader(&self) -> bool {
+        self.id() == LEADER_ID as u16
+    }
+
     /// How many hosts are activly participating here
     pub fn num_hosts(&self) -> usize {
         self.config.num_hosts
@@ -281,6 +297,11 @@ impl CXLSharedMemSegment {
     /// Returns base_cl + size
     pub fn next_free_cl(&self) -> *mut Cacheline {
         unsafe { self.base_cl.add(self.config.required_cachelines()) }
+    }
+
+    /// Wait for all other hosts to join this barrier call
+    pub fn barrier_all(&self) {
+        self.com.barrier.wait_for_all();
     }
 }
 

@@ -1,11 +1,20 @@
-pub mod bitmap;
-pub mod common;
-pub mod llfree;
-pub mod memory_management;
 pub mod opts;
-pub mod os;
-
-pub use common::*;
 pub use opts::MemOptions;
 
+pub mod common;
+pub use common::*;
+
+// Actual allocator implementations
+//--
+// State: WIP
+pub mod llfree;
+// State: Should work
+pub mod bitmap;
 pub use bitmap::CXLBitMapAlloc;
+// State: WIP
+pub mod bump;
+
+pub mod memory_management;
+
+// Deprecated? -> Seems to be used in a bunch of tests
+pub mod os;
