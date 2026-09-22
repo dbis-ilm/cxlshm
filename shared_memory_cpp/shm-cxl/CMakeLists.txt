@@ -28,7 +28,7 @@ target_include_directories(shm-cxl
 
 # Rust-generated C API
 target_include_directories(shm-cxl
-    PRIVATE
+  PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/../../shared_memory_rs/shm-cxl/include
 )
 
