@@ -5,7 +5,7 @@ use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_sync;
 use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
-use log::{debug, trace};
+use log::debug;
 use std::alloc::Layout;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};

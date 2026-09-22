@@ -14,6 +14,7 @@ use log::debug;
 // ------------------------------------------------------
 
 #[derive(Debug, Copy, Clone)]
+#[repr(C)]
 pub struct ComOptions {
     // Config of the barrier
     pub barrier_opts: CXLBarrierOptions,
@@ -66,6 +67,7 @@ impl CXLSizedObject for ComOptions {
 // ComManager
 // ------------------------------------------------------
 
+#[derive(Debug)]
 pub struct ComManager {
     //
     pub base_cl: *mut Cacheline,

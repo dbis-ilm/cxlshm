@@ -189,7 +189,7 @@ impl MemoryManager {
                         return Err(anyhow!(std::io::Error::last_os_error()));
                     }
 
-                    let pds = PersistantDataStructs::init(ptr as *mut Cacheline, p.size);
+                    let _pds = PersistantDataStructs::init(ptr as *mut Cacheline, p.size);
                     //box_cxl_alloc = Box::new(pds.alloc);
 
                     result.push(ptr as *mut u8);

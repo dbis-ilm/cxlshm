@@ -38,6 +38,7 @@ pub trait CXLSizedObject: std::fmt::Debug + Copy + Clone {
 // ------------------------------------------------------
 
 #[derive(Debug, Copy, Clone)]
+#[repr(C)]
 pub struct RuntimeContext {
     //wait_timeout:
     pub mem_offset: ShmOffset,
@@ -91,14 +92,14 @@ impl CXLSegment {
 
     /// Main entrypoint.
     /// Attach (or create) a `CXLSegment` at the specified location using the given parameters.
-    pub fn attach_or_create(base_cl: *mut Cacheline, size: usize) -> Option<Self> {
+    pub fn attach_or_create(_base_cl: *mut Cacheline, _size: usize) -> Option<Self> {
         None
     }
 
     /// Reserve space for an object whoose size is given by its options.
     /// Creates correct metadata which allows discovery for other participating hosts.
     pub fn reserve_for_cxl_obj(&self, opts: impl CXLSizedObject) {
-        let required_size = opts.required_cachelines();
+        let _required_size = opts.required_cachelines();
         // Layout:
         // *&base_cl
         // ---
@@ -128,6 +129,7 @@ impl CXLSegment {
 /// If `num_hosts` is not set it will be derived from the CXL_NUM_HOSTS env var if that is set.
 ///
 #[derive(Debug, Clone, Copy)]
+#[repr(C)]
 pub struct SharedMemSegmentOptions {
     pub num_hosts: usize,
 
@@ -191,7 +193,6 @@ impl CXLSizedObject for SharedMemSegmentOptions {
 // CXLSharedMemContext
 // ------------------------------------------------------
 
-///
 pub struct CXLSharedMemSegment {
     // Start address of this context
     pub base_cl: *mut Cacheline,

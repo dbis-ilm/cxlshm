@@ -9,7 +9,6 @@
 use crate::core::Cacheline;
 use crate::cxl::CXLSharedState;
 use crate::mutex::CXLMutexImpl;
-use crate::mutex::common::TreesLock;
 use std::sync::Mutex;
 
 pub struct HostSharedLock {

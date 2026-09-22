@@ -225,11 +225,11 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     //{
     //    myid.d[0]=(myid.d[7] ^ myid.d[6])|1; // "random but not 0"
     //}
-    let mut myid = Cacheline {
+    let myid = Cacheline {
         d: get_host_signature(),
     };
     //Cacheline::print_hex(&mut myid);
-    let d = myid.d[0];
+    let _d = myid.d[0];
     //println!("id[0]: {d}");
 
     // We need three cachelines

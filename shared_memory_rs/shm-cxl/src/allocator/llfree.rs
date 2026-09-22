@@ -246,7 +246,7 @@ impl CXLSharedState for CXLAlloc<'_> {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         unimplemented!()
     }
-    fn required_cxl_shared_state_cachelines_n(n: usize) -> usize {
+    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
         //(self.free_space_start as usize - self.header as usize) / 64
         unimplemented!()
     }

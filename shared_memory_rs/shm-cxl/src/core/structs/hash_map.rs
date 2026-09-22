@@ -1,6 +1,6 @@
 use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync, invalidate,
-    load_and_store_fence, range_invalidate, range_invalidate_sync,
+    load_and_store_fence, range_invalidate,
 };
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_write_sync;
@@ -555,7 +555,7 @@ where
         result_vec
     }
 
-    pub fn remove(&self, key: u64) {
+    pub fn remove(&self, _key: u64) {
         unimplemented!()
     }
 }

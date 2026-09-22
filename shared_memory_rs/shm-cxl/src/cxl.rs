@@ -133,8 +133,8 @@ impl CXLSharedObjectState {
 
 /// Header to describe persistent allocation state stored within CXL shared memory.
 /// Using this struct will yield a copy which represents the state during intial read.
-#[repr(C, align(64))]
 #[derive(Debug)]
+#[repr(C, align(64))]
 pub struct CXLSharedStateHeader {
     /// A magic number used to check if the persistent memory contains the allocator state
     magic: u64,
@@ -147,7 +147,7 @@ pub struct CXLSharedStateHeader {
     ///Number of hosts used when this structire was created
     pub num_hosts: u64,
     /// The unix timestamp when this structure was created
-    pub init_timestamp: SystemTime,
+    pub init_timestamp: u128,
 }
 
 impl CXLSharedStateHeader {
@@ -227,7 +227,7 @@ impl CXLSharedState for CXLSharedStateHeader {
         CXLSharedStateHeader::required_cxl_shared_state_cachelines_static()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        CXLSharedStateHeader::required_cxl_shared_state_cachelines_static()
+        1
     }
     fn get_cxl_type_id() -> u64 {
         CXLSharedStateHeader::MAGIC

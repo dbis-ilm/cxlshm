@@ -8,13 +8,14 @@
 //!
 
 use crate::core::{
-    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush, invalidate, load_and_store_fence, prefetch_into_l0, range_flush, range_invalidate, range_invalidate_sync, store_fence,
+    Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush, invalidate,
+    load_and_store_fence, prefetch_into_l0, range_flush, range_invalidate, store_fence,
 };
 use crate::cxl::{CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync};
 use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
-use log::{debug, trace};
+use log::debug;
 use std::alloc::Layout;
 use std::slice;
 use std::sync::Arc;
@@ -282,7 +283,6 @@ impl CXLRingBuffer {
         Ok(cl)
     }
 
-
     /// EXPERIMENTAL
     /// Returns all available messages as a single slice.
     /// Race conditions will happen when writes are still faster
@@ -317,7 +317,6 @@ impl CXLRingBuffer {
     /// A different version that goes through an internal state machine instead of doing a blocking read
     /// Upon reaching pop state copies the available data
     pub fn try_pop_all_with_state_machine(&mut self) -> Option<Result<Vec<Cacheline>, RingError>> {
-
         match self.internal_state {
             // State 1 - issue invalidate
             0 => {
@@ -334,7 +333,7 @@ impl CXLRingBuffer {
             _ => {
                 self.internal_state = 0;
                 // Empty check
-                if (unsafe{*self.tail_cl()}).d[0] == self.local_head_counter {
+                if (unsafe { *self.tail_cl() }).d[0] == self.local_head_counter {
                     return Some(Err(RingError::Empty));
                 }
 
@@ -344,11 +343,7 @@ impl CXLRingBuffer {
 
                 let mut res = vec![];
                 for i in 0..elems {
-                    res.push(
-                        unsafe {
-                            *(start_slot_cl.add(i))
-                        }
-                    );
+                    res.push(unsafe { *(start_slot_cl.add(i)) });
                 }
 
                 // Update state
@@ -357,7 +352,7 @@ impl CXLRingBuffer {
 
                 load_and_store_fence();
 
-                return Some(Ok(res))
+                return Some(Ok(res));
             }
         }
         None

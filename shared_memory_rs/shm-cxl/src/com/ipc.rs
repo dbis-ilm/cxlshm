@@ -20,7 +20,7 @@ use crate::cxl_v2::CXLSizedObject;
 use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
 use anyhow::{Result, anyhow};
-use log::{debug, info, trace};
+use log::{debug, trace};
 use std::alloc::Layout;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -67,7 +67,6 @@ impl CXLSizedObject for CXLIpcOptions {
 /// Sentinel meaning "this message has no accociated CXL object".
 pub const IPC_NO_OFFSET: u64 = u64::MAX;
 
-///
 #[derive(Debug)]
 pub struct CXLIpc {
     base_cl: *mut Cacheline,

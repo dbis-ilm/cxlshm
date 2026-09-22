@@ -14,7 +14,6 @@ use std::panic;
 const LOCKED: u64 = 0x1;
 const UNLOCKED: u64 = 0x0;
 
-///
 #[derive(Debug)]
 pub struct PetersonLightLock {
     prev_index: usize,
@@ -106,7 +105,7 @@ impl CXLSharedState for PetersonLightLock {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         3
     }
-    fn required_cxl_shared_state_cachelines_n(n: usize) -> usize {
+    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
         PetersonLightLock::required_cxl_shared_state_cachelines_static()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
@@ -228,8 +227,8 @@ impl TournamentPetersonLock {
 
     /// `base` is the start of the CXL memory region where this lock will be placed.
     /// `hosts` indicates how many concurrent processes shall be supported.
-    pub fn init(base_cl: *mut Cacheline, mut hosts: usize) -> Self {
-        hosts = 4;
+    pub fn init(base_cl: *mut Cacheline, _hosts: usize) -> Self {
+        let hosts = 4;
         debug!(
             "[{:}] TPL::init(base_cl={base_cl:p}, hosts={hosts})",
             Cacheline::ptr_to_offset(base_cl)
@@ -437,7 +436,7 @@ impl CXLSharedState for BakeryLock {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         unimplemented!()
     }
-    fn required_cxl_shared_state_cachelines_n(n: usize) -> usize {
+    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
         // Header + (1 Turn + 1 Flag) per Host
         1 + (2 * MAX_HOSTS)
     }

@@ -101,7 +101,7 @@ impl ShmU64Array {
     #[inline]
     pub fn get(&self, i: usize) -> u64 {
         let _timer = CxlMetricTimer::load();
-        unsafe { cxl_read_cacheline_sync(self.cl_of(i)).d[i % 8] }
+        cxl_read_cacheline_sync(self.cl_of(i)).d[i % 8]
     }
 
     /// Write a value another host has to see.

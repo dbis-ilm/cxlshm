@@ -16,6 +16,7 @@ use std::alloc::Layout;
 // ------------------------------------------------------
 
 #[derive(Debug, Copy, Clone)]
+#[repr(C)]
 pub struct PipeOptions {
     rb_opts: CXLRBParams,
 }
@@ -46,6 +47,7 @@ impl CXLSizedObject for PipeOptions {
 const PIPE_ID_IDX: usize = 7;
 
 #[derive(Debug)]
+#[repr(C)]
 pub struct Pipe {
     base_cl: *mut Cacheline,
     rx: CXLRingBuffer,
