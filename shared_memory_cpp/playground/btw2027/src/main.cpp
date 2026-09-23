@@ -1,13 +1,90 @@
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 
 #include <shm-cxl.hpp>
 
+#include <arrow/api.h>
+#include <arrow/memory_pool.h>
+
+
+class CXLMemoryPool : public arrow::MemoryPool {
+public:
+    arrow::Status Allocate(int64_t size, int64_t alignment, uint8_t** out) override {
+        *out = static_cast<uint8_t*>(std::aligned_alloc(alignment, size));
+        if (*out == nullptr) {
+            return arrow::Status::OutOfMemory("CXLMemoryPool alloc failed");
+        }
+        bytes_allocated_ += size;
+        total_bytes_allocated_ += size;
+        num_allocations_ += 1;
+        return arrow::Status::OK();
+    }
+
+    arrow::Status Reallocate(int64_t old_size, int64_t new_size, int64_t alignment,
+                              uint8_t** ptr) override {
+        auto new_ptr = static_cast<uint8_t*>(std::aligned_alloc(alignment, new_size));
+        if (new_ptr == nullptr) {
+            return arrow::Status::OutOfMemory("CXLMemoryPool realloc failed");
+        }
+        std::memcpy(new_ptr, *ptr, std::min(old_size, new_size));
+        std::free(*ptr);
+        *ptr = new_ptr;
+        bytes_allocated_ += (new_size - old_size);
+        total_bytes_allocated_ += new_size;
+        num_allocations_ += 1;
+        return arrow::Status::OK();
+    }
+
+    void Free(uint8_t* buffer, int64_t size, int64_t alignment) override {
+        std::free(buffer);
+        bytes_allocated_ -= size;
+    }
+
+    // New required overrides in v25 (weren't pure virtual in 18.x)
+    int64_t total_bytes_allocated() const override { return total_bytes_allocated_; }
+    int64_t num_allocations() const override { return num_allocations_; }
+
+    // Have default no-op impls in base class — override optional, included for completeness
+    void ReleaseUnused() override {}
+    void PrintStats() override {}
+
+    int64_t bytes_allocated() const override { return bytes_allocated_; }
+    int64_t max_memory() const override { return -1; }
+    std::string backend_name() const override { return "cxl"; }
+
+private:
+    int64_t bytes_allocated_ = 0;
+    int64_t total_bytes_allocated_ = 0;
+    int64_t num_allocations_ = 0;
+};
+
 int main() {
+    // CXL Setup
+    auto segment = CXLSharedSegment();
+    auto start_free_cl = segment.next_free_cl();
 
-    std::cout << "Testing" << std::endl;
+    CXLMemoryPool pool;
 
-    auto daxdev = open_cxl_daxdev_default();
-    auto cxl_segment = cxl_shared_segment_create(daxdev.ptr, daxdev.size);
+    auto schema = arrow::schema({arrow::field("value", arrow::int64())});
+
+    arrow::Int64Builder builder(&pool);
+    if (!builder.AppendValues({1, 2, 3, 4, 5}).ok()) {
+        std::cerr << "append failed\n";
+        return 1;
+    }
+
+    std::shared_ptr<arrow::Array> array;
+    if (!builder.Finish(&array).ok()) {
+        std::cerr << "finish failed\n";
+        return 1;
+    }
+
+    auto batch = arrow::RecordBatch::Make(schema, array->length(), {array});
+
+    std::cout << "rows: " << batch->num_rows() << "\n";
+    std::cout << "bytes via pool: " << pool.bytes_allocated() << "\n";
+    std::cout << "total allocations: " << pool.num_allocations() << "\n";
 
     return 0;
 }
