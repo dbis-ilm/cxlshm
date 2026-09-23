@@ -22,4 +22,4 @@ cbindgen = "0.29.4"
 default = []
 
 [lib]
-crate-type = ["rlib", "cdylib"]
+crate-type = ["cdylib"]

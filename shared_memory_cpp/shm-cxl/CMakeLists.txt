@@ -30,14 +30,26 @@ target_include_directories(shm-cxl
 # Rust library
 # ---------------------------------------------------------------------------
 
+if(APPLE)
+    set(RUST_LIB_NAME "libshm_cxl.dylib")
+elseif(UNIX)
+    set(RUST_LIB_NAME "libshm_cxl.so")
+else()
+    message(FATAL_ERROR "Unsupported platform")
+endif()
+
+set(RUST_LIB_DIR
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../shared_memory_rs/shm-cxl/target"
+)
+
 add_library(shm-cxl-rust SHARED IMPORTED GLOBAL)
 
 set_target_properties(shm-cxl-rust PROPERTIES
     IMPORTED_LOCATION_DEBUG
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../shared_memory_rs/shm-cxl/target/debug/libshm_cxl.dylib"
+        "${RUST_LIB_DIR}/debug/${RUST_LIB_NAME}"
 
     IMPORTED_LOCATION_RELEASE
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../shared_memory_rs/shm-cxl/target/release/libshm_cxl.dylib"
+        "${RUST_LIB_DIR}/release/${RUST_LIB_NAME}"
 )
 
 target_include_directories(shm-cxl
