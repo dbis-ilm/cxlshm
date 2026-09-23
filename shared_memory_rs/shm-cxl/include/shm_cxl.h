@@ -52,9 +52,7 @@ struct CXLDev {
   uintptr_t size;
 };
 
-struct CXLSharedSegmentHandle {
-  uint8_t _private[0];
-};
+using CXLSharedSegmentHandle = void;
 
 using PeerMachineID = uint16_t;
 
@@ -66,5 +64,17 @@ extern "C" {
 CXLDev open_cxl_daxdev_default();
 
 CXLSharedSegmentHandle *cxl_shared_segment_create(Cacheline *base_cl, uintptr_t size);
+
+void cxl_shared_segment_destroy(CXLSharedSegmentHandle *handle);
+
+uint16_t cxl_shared_segment_id(CXLSharedSegmentHandle *handle);
+
+bool cxl_shared_segment_is_leader(CXLSharedSegmentHandle *handle);
+
+uintptr_t cxl_shared_segment_num_hosts(CXLSharedSegmentHandle *handle);
+
+Cacheline *cxl_shared_segment_next_free_cl(CXLSharedSegmentHandle *handle);
+
+void cxl_shared_segment_barrier_all(CXLSharedSegmentHandle *handle);
 
 }  // extern "C"

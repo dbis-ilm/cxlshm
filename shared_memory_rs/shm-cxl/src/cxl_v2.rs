@@ -320,6 +320,20 @@ impl CXLSharedMemSegment {
         self.config.num_hosts
     }
 
+    /// Returns base_cl + size
+    pub fn next_free_cl(&self) -> *mut Cacheline {
+        unsafe { self.base_cl.add(self.config.required_cachelines()) }
+    }
+
+    /// Wait for all other hosts to join this barrier call
+    pub fn barrier_all(&self) {
+        self.com.barrier.wait_for_all();
+    }
+
+    //  ------------
+    // Experimental
+    //  ------------
+
     /// Use this to check if the shared state structure has the expected magic value when
     /// trying to recover.
     pub fn recovery_magic(&self) -> u64 {
@@ -330,16 +344,6 @@ impl CXLSharedMemSegment {
     /// Instead of sharing u64 and calling from_cl we could offer this to make cross thread sharing easier?
     pub fn local_clone() {
         // Call from_cl on all active elements?
-    }
-
-    /// Returns base_cl + size
-    pub fn next_free_cl(&self) -> *mut Cacheline {
-        unsafe { self.base_cl.add(self.config.required_cachelines()) }
-    }
-
-    /// Wait for all other hosts to join this barrier call
-    pub fn barrier_all(&self) {
-        self.com.barrier.wait_for_all();
     }
 }
 
