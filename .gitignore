@@ -539,3 +539,6 @@ data/
 results/
 
 *.metrics*
+
+
+NOTES.md
