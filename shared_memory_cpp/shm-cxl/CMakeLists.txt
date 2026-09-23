@@ -26,10 +26,28 @@ target_include_directories(shm-cxl
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
-# Rust-generated C API
+# ---------------------------------------------------------------------------
+# Rust library
+# ---------------------------------------------------------------------------
+
+add_library(shm-cxl-rust SHARED IMPORTED GLOBAL)
+
+set_target_properties(shm-cxl-rust PROPERTIES
+    IMPORTED_LOCATION_DEBUG
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../shared_memory_rs/shm-cxl/target/debug/libshm_cxl.dylib"
+
+    IMPORTED_LOCATION_RELEASE
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../shared_memory_rs/shm-cxl/target/release/libshm_cxl.dylib"
+)
+
 target_include_directories(shm-cxl
   PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/../../shared_memory_rs/shm-cxl/include
+)
+
+target_link_libraries(shm-cxl
+    PRIVATE
+        shm-cxl-rust
 )
 
 # ---------------------------------------------------------------------------

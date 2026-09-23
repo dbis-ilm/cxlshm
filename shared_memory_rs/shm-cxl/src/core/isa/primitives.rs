@@ -1,6 +1,7 @@
 use crate::core::Cacheline;
 
 // Call a flush on the given address to ensure data is written to the backing memory
+#[allow(unused_variables)]
 #[inline]
 pub fn flush(ptr: *const Cacheline) {
     #[cfg(target_arch = "x86_64")]
@@ -15,6 +16,7 @@ pub fn flush(ptr: *const Cacheline) {
 }
 
 // Call an invalidate to ensure data currently present in caches will be loaded from the backing memory on next access
+#[allow(unused_variables)]
 #[inline]
 pub fn invalidate(ptr: *const Cacheline) {
     #[cfg(target_arch = "x86_64")]
@@ -28,6 +30,8 @@ pub fn invalidate(ptr: *const Cacheline) {
     }
 }
 
+#[allow(unused_variables)]
+#[inline]
 pub fn prefetch_into_l0(ptr: *const Cacheline) {
     #[cfg(target_arch = "x86_64")]
     {
