@@ -48,11 +48,12 @@ add_executable(${PROJECT_NAME}
     src/main.cpp
 )
 
+# this is needed for some reason...
+get_target_property(ARROW_INCLUDES arrow_static INCLUDE_DIRECTORIES)
+target_include_directories(${PROJECT_NAME} PRIVATE "${ARROW_INCLUDES}")
+
 target_link_libraries(${PROJECT_NAME}
   PRIVATE
     shm-cxl::shm-cxl
     arrow_static
 )
-
-get_target_property(ARROW_INCLUDES arrow_static INCLUDE_DIRECTORIES)
-message(STATUS "the f***ing headers? ${ARROW_INCLUDES}")
