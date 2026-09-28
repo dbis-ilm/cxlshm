@@ -77,7 +77,6 @@ pub struct ComManager {
     pub ipc: CXLIpc,
     //
     pub named_pipes: Option<NamedPipes>,
-
     //
     pub options: SharedMemSegmentOptions,
 }

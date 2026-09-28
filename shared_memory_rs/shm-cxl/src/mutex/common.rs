@@ -30,6 +30,8 @@ impl<'a, L: TreesLock> Drop for CXLMutexGuard<'a, L> {
 
 /// A convenience Feature
 pub trait CXLMutexGuarded: TreesLock + Sized {
+
+    #[must_use = "Not using the return value drops the lock immediatly!"]
     fn lock_guard(&self) -> CXLMutexGuard<'_, Self> {
         CXLMutexGuard::new(self)
     }

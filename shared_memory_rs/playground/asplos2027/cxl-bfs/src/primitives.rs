@@ -4,7 +4,6 @@
 pub use shm_cxl::core::structs::shm_array::{
     ShmSegmentedU64Array, ShmU64Array, alloc_cachelines, alloc_u64_region,
 };
-pub use shm_cxl::mutex::{HostSharedGuard, HostSharedLock};
 
 /// Segment length for the shared frontier arrays. A frontier is allocated twice
 /// for double buffering and reallocated per run, so short segments waste less of

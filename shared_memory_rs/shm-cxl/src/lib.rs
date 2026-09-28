@@ -1,16 +1,22 @@
 pub mod cxl;
 pub mod cxl_v2;
-pub mod api;
+/// The C API entrypoint
+mod c_api;
 
-// The base crate
-pub mod allocator;
-pub mod com;
+/// Lowest level primitives
 pub mod core;
+
+pub mod com;
+
 pub mod mutex;
+
+//
+pub mod allocator;
+pub use allocator_api2;
+
+/// Generic utilities that could use some cleanup
 pub mod utils;
 
+// Things we dont really use so could be removed
 pub mod error;
-
 pub use error::{Result, ShmError};
-
-pub use allocator_api2;

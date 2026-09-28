@@ -4,7 +4,6 @@
 pub use shm_cxl::core::structs::shm_array::{
     ShmSegmentedU64Array, ShmU64Array, alloc_cachelines, alloc_u64_region,
 };
-pub use shm_cxl::mutex::{HostSharedGuard, HostSharedLock};
 
 pub const UNVISITED: u64 = u64::MAX;
 

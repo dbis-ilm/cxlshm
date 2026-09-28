@@ -6,7 +6,7 @@ use crate::com::{ipc::CXLIpc, pipe::NamedPipes};
 use crate::core::core::set_global_offset;
 use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID, get_machine_id};
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
-use crate::cxl_v2::SharedMemSegmentOptions;
+use crate::cxl_v2::{CXLSizedObject, SharedMemSegmentOptions};
 use crate::cxl_write_sync;
 use crate::utils::timestamps::SpinCounter;
 use log::debug;
@@ -133,7 +133,7 @@ impl CXLSharedObjectState {
 
 /// Header to describe persistent allocation state stored within CXL shared memory.
 /// Using this struct will yield a copy which represents the state during intial read.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 #[repr(C, align(64))]
 pub struct CXLSharedStateHeader {
     /// A magic number used to check if the persistent memory contains the allocator state
@@ -221,16 +221,22 @@ impl CXLSharedStateHeader {
 
 impl CXLSharedState for CXLSharedStateHeader {
     fn required_cxl_shared_state_cachelines_static() -> usize {
-        1
+        unimplemented!()
     }
     fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        CXLSharedStateHeader::required_cxl_shared_state_cachelines_static()
+        unimplemented!()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        1
+        unimplemented!()
     }
     fn get_cxl_type_id() -> u64 {
         CXLSharedStateHeader::MAGIC
+    }
+}
+
+impl CXLSizedObject for CXLSharedStateHeader {
+    fn required_cachelines(&self) -> usize {
+        1
     }
 }
 
@@ -327,7 +333,7 @@ impl PersistantDataStructs {
         let header_cl = base_cl;
         let header = CXLSharedStateHeader::init(header_cl, cxl_shm_size, options.num_hosts as u16);
         let mut next_cl = unsafe {
-            header_cl.add(CXLSharedStateHeader::required_cxl_shared_state_cachelines_static())
+            header_cl.add(header.required_cachelines())
         };
 
         // Barrier state structure
@@ -409,7 +415,7 @@ impl PersistantDataStructs {
         set_global_offset(base_cl as u64);
 
         let header = CXLSharedStateHeader::blocking_from_cl_sync(base_cl);
-        let mut next_cl = unsafe { base_cl.add(header.required_cxl_shared_state_cachelines()) };
+        let mut next_cl = unsafe { base_cl.add(header.required_cachelines()) };
 
         // Barrier state structure
         let cl_barrier = next_cl;

@@ -18,3 +18,6 @@ pub mod memory_management;
 
 // Deprecated? -> Seems to be used in a bunch of tests
 pub mod os;
+
+/// The C API for this crate
+mod c_api;

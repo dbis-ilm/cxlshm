@@ -41,7 +41,6 @@ public:
         bytes_allocated_ -= size;
     }
 
-    // New required overrides in v25 (weren't pure virtual in 18.x)
     int64_t total_bytes_allocated() const override { return total_bytes_allocated_; }
     int64_t num_allocations() const override { return num_allocations_; }
 
@@ -51,7 +50,7 @@ public:
 
     int64_t bytes_allocated() const override { return bytes_allocated_; }
     int64_t max_memory() const override { return -1; }
-    std::string backend_name() const override { return "cxl"; }
+    std::string backend_name() const override { return "cxl_shared_mem"; }
 
 private:
     int64_t bytes_allocated_ = 0;
@@ -66,25 +65,33 @@ int main() {
 
     CXLMemoryPool pool;
 
-    auto schema = arrow::schema({arrow::field("value", arrow::int64())});
+    if(segment.is_leader()){
+        // Create arrow struct on CXL
+        auto schema = arrow::schema({arrow::field("value", arrow::int64())});
+        arrow::Int64Builder builder(&pool);
+        if (!builder.AppendValues({1, 2, 3, 4, 5}).ok()) {
+            std::cerr << "append failed\n";
+            return 1;
+        }
+        std::shared_ptr<arrow::Array> array;
+        if (!builder.Finish(&array).ok()) {
+            std::cerr << "finish failed\n";
+            return 1;
+        }
+        std::cout << "bytes via pool: " << pool.bytes_allocated() << "\n";
+        std::cout << "total allocations: " << pool.num_allocations() << "\n";
 
-    arrow::Int64Builder builder(&pool);
-    if (!builder.AppendValues({1, 2, 3, 4, 5}).ok()) {
-        std::cerr << "append failed\n";
-        return 1;
+        auto batch = arrow::RecordBatch::Make(schema, array->length(), {array});
+
+        std::cout << "rows: " << batch->num_rows() << "\n";
+    }else{
+        // Read from CXL
+        std::cout << "rows: " << batch->num_rows() << "\n";
+
+        // TODO
     }
 
-    std::shared_ptr<arrow::Array> array;
-    if (!builder.Finish(&array).ok()) {
-        std::cerr << "finish failed\n";
-        return 1;
-    }
-
-    auto batch = arrow::RecordBatch::Make(schema, array->length(), {array});
-
-    std::cout << "rows: " << batch->num_rows() << "\n";
-    std::cout << "bytes via pool: " << pool.bytes_allocated() << "\n";
-    std::cout << "total allocations: " << pool.num_allocations() << "\n";
+    // Compute something
 
     return 0;
 }

@@ -1,0 +1,5 @@
+language = "C"
+autogen_warning = "/* Don't modify this file manually. */"
+include_version = true
+cpp_compat = true
+include_guard = "_SHM_CXL_H_"

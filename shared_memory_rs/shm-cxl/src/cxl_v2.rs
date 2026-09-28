@@ -5,6 +5,7 @@ use crate::com::opts::ComManager;
 use crate::core::host::{LEADER_ID, PeerID, set_machine_id};
 use crate::core::{Cacheline, ShmOffset, set_global_offset};
 use crate::cxl::{CXLSharedState, CXLSharedStateHeader};
+use crate::mutex::{CXLMutexGuarded, CXLMutexImpl};
 use crate::utils::init_n_host_ids;
 use log::debug;
 
@@ -14,9 +15,7 @@ use log::debug;
 
 /// A trait that allows calcuation of the actual size of a CXL resident data structure
 pub trait CXLSizedObject: std::fmt::Debug + Copy + Clone {
-    //
     fn required_cachelines(&self) -> usize;
-
     fn required_bytes(&self) -> usize {
         self.required_cachelines() * 64
     }
@@ -89,7 +88,6 @@ pub struct CXLSegment {
 }
 
 impl CXLSegment {
-
     /// Main entrypoint.
     /// Attach (or create) a `CXLSegment` at the specified location using the given parameters.
     pub fn attach_or_create(_base_cl: *mut Cacheline, _size: usize) -> Option<Self> {
@@ -203,10 +201,14 @@ pub struct CXLSharedMemSegment {
 
     pub header: CXLSharedStateHeader,
 
-    //
+    // Bundles communication primitives
     pub com: ComManager,
-    //
+
+    // Bundles memory management primitives
     pub mem: Option<MemManager>,
+
+    // A segment global used to guard creation of new objects on this segment
+    pub lock: CXLMutexImpl,
 }
 
 /// Creates a CXL shared memory segment starting at `base_cl` with size `size`.
@@ -241,18 +243,22 @@ pub fn create_shared_memory_segment(
         init_n_host_ids(base_cl, options.num_hosts as u16, Some(30_000))
     };
     let context = RuntimeContext {
-        mem_offset: 0, // TODO
         machine_id: PeerID::from_machine_id(machine_id),
+        mem_offset: 0, // TODO
         recover_magic: 0, // TODO
     };
     set_global_offset(base_cl as u64);
 
     // Next is com followed by mem
-    let (header, com, mem) = if context.is_leader() {
+    let (header, global_lock, com, mem) = if context.is_leader() {
         // First Element is the header
         let header_cl = base_cl;
         let header = CXLSharedStateHeader::init(header_cl, size, options.num_hosts as u16);
-        let mut next_cl = unsafe { header_cl.add(header.required_cxl_shared_state_cachelines()) };
+        let mut next_cl = unsafe { header_cl.add(header.required_cachelines()) };
+
+        // Init global lock
+        let global_lock = CXLMutexImpl::init(next_cl, options.num_hosts);
+        next_cl = unsafe { next_cl.add(global_lock.required_cachelines()) };
 
         // Init com
         let com = ComManager::init(next_cl, options, &context);
@@ -268,13 +274,17 @@ pub fn create_shared_memory_segment(
         // Mark as cxl shared state header as correctly initialized
         CXLSharedStateHeader::set_finished(header_cl);
 
-        (header, com, mem)
+        (header, global_lock, com, mem)
     } else {
         // this is still race condition prone...
         std::thread::sleep(std::time::Duration::from_millis(50));
 
         let header = CXLSharedStateHeader::blocking_from_cl_sync(base_cl);
-        let mut next_cl = unsafe { base_cl.add(header.required_cxl_shared_state_cachelines()) };
+        let mut next_cl = unsafe { base_cl.add(header.required_cachelines()) };
+
+        // Init global lock
+        let global_lock = CXLMutexImpl::from_cl_sync(next_cl).unwrap();
+        next_cl = unsafe { next_cl.add(global_lock.required_cachelines()) };
 
         // Init com
         let com = ComManager::from_cl_sync(next_cl, options).unwrap();
@@ -287,7 +297,7 @@ pub fn create_shared_memory_segment(
             None
         };
 
-        (header, com, mem)
+        (header, global_lock, com, mem)
     };
 
     let ctx = CXLSharedMemSegment {
@@ -297,6 +307,7 @@ pub fn create_shared_memory_segment(
         header,
         com,
         mem,
+        lock: global_lock,
     };
 
     ctx.com.barrier.wait_for_all();
@@ -334,6 +345,12 @@ impl CXLSharedMemSegment {
     // Experimental
     //  ------------
 
+    pub fn create_object(&self){
+        let _g = self.lock.lock_guard();
+
+        // TODO
+    }
+
     /// Use this to check if the shared state structure has the expected magic value when
     /// trying to recover.
     pub fn recovery_magic(&self) -> u64 {
@@ -355,7 +372,7 @@ impl CXLSharedState for CXLSharedMemSegment {
         unimplemented!()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        self.header.required_cxl_shared_state_cachelines()
+        self.header.required_cachelines()
             + self.com.required_cxl_shared_state_cachelines()
         //+ match self.mem {
         //    Some(m) => m.required_cxl_shared_state_cachelines(),

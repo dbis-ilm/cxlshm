@@ -1,5 +1,6 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
+use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutexImpl;
 use allocator_api2::alloc::Allocator;
@@ -58,7 +59,7 @@ impl CXLBitMapAlloc {
         let mut next_cl = unsafe { base_cl.add(1) };
         // Locks
         let lock = CXLMutexImpl::init(next_cl, hosts);
-        next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
+        next_cl = unsafe { next_cl.add(lock.required_cachelines()) };
 
         let bit_map_start_cl = next_cl;
         // How many blocks we could alloc
@@ -95,11 +96,11 @@ impl CXLBitMapAlloc {
             let memory_size = meta.d[MEM_SIZE_IDX] as usize;
 
             let mut next_cl = unsafe { base_cl.add(1) };
+
             let lock = CXLMutexImpl::from_cl_sync(next_cl).unwrap();
+            next_cl = unsafe { next_cl.add(lock.required_cachelines()) };
 
             let bit_map_cls = memory_size.div_ceil(block_size).div_ceil((64 * 8) - 1);
-            next_cl = unsafe { next_cl.add(lock.required_cxl_shared_state_cachelines()) };
-
             let free_memory_start = unsafe { next_cl.add(bit_map_cls) };
 
             CXLBitMapAlloc {

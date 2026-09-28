@@ -9,6 +9,7 @@ use shm_cxl::com::barrier::set_global_barrier;
 use shm_cxl::core::host::LEADER_ID;
 use shm_cxl::core::host::get_machine_id;
 use shm_cxl::cxl::CXLSharedState;
+use shm_cxl::cxl_v2::CXLSizedObject;
 use shm_cxl::mutex::common::CXLMutex;
 use shm_cxl::mutex::common::TreesLock;
 use shm_cxl::mutex::n_host::{BakeryLock, TournamentPetersonLock};
@@ -114,7 +115,7 @@ fn run_bakery(cxl_mem: *mut Cacheline, args: &Cli) {
 
     let l = BakeryLock::init(cxl_mem, nhosts);
 
-    let counter_cl = unsafe { cxl_mem.add(l.required_cxl_shared_state_cachelines()) };
+    let counter_cl = unsafe { cxl_mem.add(l.required_cachelines()) };
     cxl_write_sync!((counter_cl, 0));
 
     let stepcnt: usize;

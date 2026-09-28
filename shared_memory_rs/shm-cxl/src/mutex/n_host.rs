@@ -1,6 +1,7 @@
 use crate::core::host::{MAX_HOSTS, PeerID, get_machine_id};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
+use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_sync;
 use crate::mutex::common::CXLMutex;
 use llfree::TreesLock;
@@ -339,7 +340,7 @@ unsafe impl Sync for TournamentPetersonLock {}
 /// Alternative implementation
 /// ---------------------------------
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct BakeryLock {
     myid: u16,
     entering: [*mut Cacheline; MAX_HOSTS],
@@ -445,6 +446,12 @@ impl CXLSharedState for BakeryLock {
     }
     fn get_cxl_type_id() -> u64 {
         0x666
+    }
+}
+
+impl CXLSizedObject for BakeryLock {
+    fn required_cachelines(&self) -> usize {
+        1 + (2 * self.hosts)
     }
 }
 

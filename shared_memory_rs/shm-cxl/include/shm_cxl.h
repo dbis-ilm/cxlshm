@@ -1,69 +1,99 @@
-#pragma once
+#ifndef _SHM_CXL_H_
+#define _SHM_CXL_H_
 
-#include <cstdarg>
-#include <cstdint>
-#include <cstdlib>
-#include <ostream>
-#include <new>
+/* Generated with cbindgen:0.29.4 */
 
-constexpr static const uintptr_t CUSTOM_FIELD_IDX_START = 3;
+/* Don't modify this file manually. */
 
-constexpr static const uintptr_t CUSTOM_FIELD_IDX_END = 7;
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
 
-constexpr static const uintptr_t CXL_ALLOC_MIN_SIZE = (2 << 20);
+#define CUSTOM_FIELD_IDX_START 3
 
-/// Sentinel meaning "this message has no accociated CXL object".
-constexpr static const uint64_t IPC_NO_OFFSET = UINT64_MAX;
+#define CUSTOM_FIELD_IDX_END 7
 
-constexpr static const uintptr_t MAX_PIPES = 12;
+#define CACHELINE_SIZE 64
 
-constexpr static const uintptr_t CACHELINE_SIZE = 64;
+#define MAX_HOSTS 4
 
-constexpr static const uintptr_t MAX_HOSTS = 4;
+#define LEADER_ID 1
 
-constexpr static const uintptr_t LEADER_ID = 1;
+/**
+ * A 0 alloc id means that we just dont care which one
+ */
+#define ALLOC_ID_UNSET 0
 
-/// A 0 alloc id means that we just dont care which one
-constexpr static const uint16_t ALLOC_ID_UNSET = 0;
+#define DEFAULT_RING_CAPACITY 128
 
-constexpr static const uintptr_t DEFAULT_RING_CAPACITY = 128;
+#define DEFAULT_SLOT_SIZE 1
 
-constexpr static const uintptr_t DEFAULT_SLOT_SIZE = 1;
+/**
+ * Default segment length for [`ShmSegmentedU64Array`], in `u64` values.
+ *
+ * One bitmap word of the allocator covers 64 of its blocks, so a segment of
+ * exactly that size stays on the allocator's fast path and within its
+ * single-allocation limit.
+ */
+#define SEGMENT_U64S_DEFAULT ((64 * CXL_ALLOC_MIN_SIZE) / 8)
 
-/// Default segment length for [`ShmSegmentedU64Array`], in `u64` values.
-///
-/// One bitmap word of the allocator covers 64 of its blocks, so a segment of
-/// exactly that size stays on the allocator's fast path and within its
-/// single-allocation limit.
-constexpr static const uintptr_t SEGMENT_U64S_DEFAULT = ((64 * CXL_ALLOC_MIN_SIZE) / 8);
+#define VEC_DEFAULT_CAPACITY 1
 
-constexpr static const uintptr_t VEC_DEFAULT_CAPACITY = 1;
+/**
+ * Sentinel meaning "this message has no accociated CXL object".
+ */
+#define IPC_NO_OFFSET UINT64_MAX
 
-constexpr static const uintptr_t DEFAULT_DEVDAX_MEM_SIZE = (256 << 30);
+#define MAX_PIPES 12
 
-/// Should be created from a pointer created from mmap.
-///
-/// Once a cacheline is loaded even when just the first byte was accessed the whole line should be present in the cache.
-/// So its safe to access any byte when any load has fetched only parts of the line.
-struct Cacheline;
+#define CXL_ALLOC_MIN_SIZE (2 << 20)
 
-struct CXLDev {
-  Cacheline *ptr;
+#define DEFAULT_DEVDAX_MEM_SIZE (256 << 30)
+
+/**
+ * Should be created from a pointer created from mmap.
+ *
+ * Once a cacheline is loaded even when just the first byte was accessed the whole line should be present in the cache.
+ * So its safe to access any byte when any load has fetched only parts of the line.
+ */
+typedef struct Cacheline Cacheline;
+
+typedef struct CXLDev {
+  struct Cacheline *ptr;
   uintptr_t size;
-};
+} CXLDev;
 
-using CXLSharedSegmentHandle = void;
+typedef void CXLSharedSegmentHandle;
 
-using PeerMachineID = uint16_t;
+/**
+ * Pointer to the CXLMutexImpl struct.
+ */
+typedef void CXLMutexHandle;
 
-/// A 0 machine id is considered invalid
-constexpr static const PeerMachineID MACHINE_ID_INVALID = 0;
+typedef uint16_t PeerMachineID;
 
+/**
+ * A 0 machine id is considered invalid
+ */
+#define MACHINE_ID_INVALID 0
+
+#ifdef __cplusplus
 extern "C" {
+#endif // __cplusplus
 
-CXLDev open_cxl_daxdev_default();
+struct CXLDev open_cxl_daxdev_default(void);
 
-CXLSharedSegmentHandle *cxl_shared_segment_create(Cacheline *base_cl, uintptr_t size);
+/**
+ * Blocks until all expected hosts have joined the creation call.
+ *
+ * Creates
+ * - Header with metadata
+ * - barrier
+ * - internal lock
+ * -
+ */
+CXLSharedSegmentHandle *cxl_shared_segment_create(struct Cacheline *base_cl, uintptr_t size);
 
 void cxl_shared_segment_destroy(CXLSharedSegmentHandle *handle);
 
@@ -73,8 +103,48 @@ bool cxl_shared_segment_is_leader(CXLSharedSegmentHandle *handle);
 
 uintptr_t cxl_shared_segment_num_hosts(CXLSharedSegmentHandle *handle);
 
-Cacheline *cxl_shared_segment_next_free_cl(CXLSharedSegmentHandle *handle);
+struct Cacheline *cxl_shared_segment_next_free_cl(CXLSharedSegmentHandle *handle);
 
 void cxl_shared_segment_barrier_all(CXLSharedSegmentHandle *handle);
 
+/**
+ * Grab the global lock, Create object X, tells other that this object exists now
+ */
+void cxl_shared_segment_create_object(CXLSharedSegmentHandle *handle, uintptr_t object_id);
+
+/**
+ * Creates a lock at the given address.
+ * Destructive as we dont check if anything is at the location.
+ */
+CXLMutexHandle *cxl_mutex_create(struct Cacheline *base_cl, uintptr_t num_hosts);
+
+void cxl_mutex_destroy(CXLMutexHandle *mutex_handle);
+
+/**
+ * Expects a lock at the given address.
+ * Returns NULL if address does not point to the expected struct.
+ * Returns a valid host local address otherwise.
+ */
+CXLMutexHandle *cxl_mutex_from_cl(struct Cacheline *base_cl);
+
+/**
+ * Blocking mutex lock
+ */
+void cxl_mutex_lock(CXLMutexHandle *mutex_handle);
+
+/**
+ * Non-blocking mutex lock
+ * WIP!
+ */
+bool cxl_mutex_try_lock(CXLMutexHandle *mutex_handle);
+
+/**
+ * Mutex unlock
+ */
+void cxl_mutex_unlock(CXLMutexHandle *mutex_handle);
+
+#ifdef __cplusplus
 }  // extern "C"
+#endif  // __cplusplus
+
+#endif  /* _SHM_CXL_H_ */

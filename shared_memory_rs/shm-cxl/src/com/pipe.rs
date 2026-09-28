@@ -255,7 +255,7 @@ impl NamedPipes {
         // Init data structures
         let cl_lock = unsafe { base_cl.add(1) };
         let tpl = CXLMutexImpl::init(cl_lock, MAX_HOSTS); // TODO makes this an option?
-        let next_cl = unsafe { cl_lock.add(tpl.required_cxl_shared_state_cachelines()) };
+        let next_cl = unsafe { cl_lock.add(tpl.required_cachelines()) };
 
         for n in 0..pipes {
             // Create pipes without assigning IDs!
@@ -281,7 +281,7 @@ impl NamedPipes {
         cxl_typed_from_cl_sync(base_cl, |meta| {
             let cl_lock = unsafe { base_cl.add(1) };
             let tpl = CXLMutexImpl::from_cl_sync(cl_lock).unwrap();
-            let next_cl = unsafe { cl_lock.add(tpl.required_cxl_shared_state_cachelines()) };
+            let next_cl = unsafe { cl_lock.add(tpl.required_cachelines()) };
 
             NamedPipes {
                 pipes: meta.d[NP_PIPES_IDX] as usize,
