@@ -1,4 +1,5 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
+use crate::cxl::CUSTOM_FIELD_IDX_START;
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_sync;
@@ -10,9 +11,9 @@ use std::{
     ptr::NonNull,
 };
 
-const BLOCK_SIZE_IDX: usize = 7;
-const MEM_SIZE_IDX: usize = 6;
-const ALLOC_COUNTER_IDX: usize = 5;
+const ALLOC_COUNTER_IDX: usize = CUSTOM_FIELD_IDX_START;
+const MEM_SIZE_IDX: usize = CUSTOM_FIELD_IDX_START + 1;
+const BLOCK_SIZE_IDX: usize = CUSTOM_FIELD_IDX_START + 2;
 
 /// A CXL global Block allocator
 /// Bitmap of free blocks.

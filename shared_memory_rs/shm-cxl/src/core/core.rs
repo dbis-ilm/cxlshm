@@ -58,9 +58,11 @@ pub fn set_global_offset(offset_base: ShmOffset) {
         .set(offset_base)
         .expect("GLOBAL_OFFSET_BASE can be set only once");
 }
+#[deprecated = "Use Cacheline::ptr_to_offset() instead"]
 fn cl_to_offset(cl: *mut Cacheline) -> ShmOffset {
     (cl as u64 - GLOBAL_OFFSET_BASE.get().unwrap()) / 64
 }
+#[deprecated = "Use Cacheline::ptr_from_offset() instead"]
 fn offset_to_cl(offset: ShmOffset) -> *mut Cacheline {
     unsafe { (*GLOBAL_OFFSET_BASE.get().unwrap() as *mut Cacheline).add(offset as usize) }
 }
