@@ -86,7 +86,7 @@ int main() {
         std::cout << "rows: " << batch->num_rows() << "\n";
     }else{
         // Read from CXL
-        std::cout << "rows: " << batch->num_rows() << "\n";
+        //std::cout << "rows: " << batch->num_rows() << "\n";
 
         // TODO
     }

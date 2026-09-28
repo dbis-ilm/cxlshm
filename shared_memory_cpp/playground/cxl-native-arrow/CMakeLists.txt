@@ -34,13 +34,12 @@ add_subdirectory(
 #  Arrow
 # # ------
 
-FetchContent_Declare(Arrow
+FetchContent_Declare(arrow_cpp
   GIT_REPOSITORY https://github.com/apache/arrow.git
   GIT_TAG apache-arrow-25.0.1
   GIT_SHALLOW TRUE SOURCE_SUBDIR cpp
-  OVERRIDE_FIND_PACKAGE
 )
-FetchContent_MakeAvailable(Arrow)
+FetchContent_MakeAvailable(arrow_cpp)
 
 # # ------
 
