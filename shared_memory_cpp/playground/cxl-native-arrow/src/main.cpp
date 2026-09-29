@@ -13,6 +13,7 @@ public:
 
   arrow::Status Allocate(int64_t size, int64_t alignment,
                          uint8_t **out) override {
+    std::cout << "Allocate " << size << std::endl;
     *out = static_cast<uint8_t *>(segment_->bump_alloc(size));
     if (*out == nullptr) {
       return arrow::Status::OutOfMemory("CXLMemoryPool alloc failed");
@@ -25,13 +26,13 @@ public:
 
   arrow::Status Reallocate(int64_t old_size, int64_t new_size,
                            int64_t alignment, uint8_t **ptr) override {
-    auto new_ptr =
-        static_cast<uint8_t *>(segment_->bump_alloc(new_size));
+    std::cout << "Reallocate " << new_size << std::endl;
+    auto new_ptr = static_cast<uint8_t *>(segment_->bump_alloc(new_size));
     if (new_ptr == nullptr) {
       return arrow::Status::OutOfMemory("CXLMemoryPool realloc failed");
     }
     std::memcpy(new_ptr, *ptr, std::min(old_size, new_size));
-    std::free(*ptr);
+    // Could free prev mem but we dont :)
     *ptr = new_ptr;
     bytes_allocated_ += (new_size - old_size);
     total_bytes_allocated_ += new_size;
@@ -40,8 +41,8 @@ public:
   }
 
   void Free(uint8_t *buffer, int64_t size, int64_t alignment) override {
-      std::cout << "Want to free " << buffer << std::endl;
-    //std::free(buffer);
+    std::cout << "Want to free " << buffer << std::endl;
+    // std::free(buffer);
     bytes_allocated_ -= size;
   }
 
@@ -73,7 +74,7 @@ int main() {
   auto start_free_cl = segment.next_free_cl();
 
   if (segment.is_leader()) {
-    segment.bump_alloc_create(start_free_cl, 2048);
+    segment.bump_alloc_create(start_free_cl, 2 << 20);
     segment.barrier_all();
 
     CXLMemoryPool pool(&segment);
