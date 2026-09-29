@@ -25,7 +25,6 @@ pub extern "C" fn open_cxl_daxdev_default() -> CXLDev {
     }
 }
 
-//
 pub type CXLSharedSegmentHandle = std::ffi::c_void;
 
 /// Blocks until all expected hosts have joined the creation call.

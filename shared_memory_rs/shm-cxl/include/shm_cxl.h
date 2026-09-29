@@ -71,6 +71,8 @@ typedef void CXLSharedSegmentHandle;
  */
 typedef void CXLMutexHandle;
 
+typedef void CXLMemAllocBumpHandle;
+
 typedef uint16_t PeerMachineID;
 
 /**
@@ -142,6 +144,26 @@ bool cxl_mutex_try_lock(CXLMutexHandle *mutex_handle);
  * Mutex unlock
  */
 void cxl_mutex_unlock(CXLMutexHandle *mutex_handle);
+
+/**
+ *
+ */
+CXLMemAllocBumpHandle *cxl_mm_bump_create(struct Cacheline *base_cl, uintptr_t size);
+
+/**
+ *
+ */
+CXLMemAllocBumpHandle *cxl_mm_bump_attach(struct Cacheline *base_cl);
+
+/**
+ * Allocate `cachelines` of memory if able.
+ */
+struct Cacheline *cxl_mm_bump_alloc(CXLMemAllocBumpHandle *handle, uintptr_t cachelines);
+
+/**
+ * Reset all allocated memory
+ */
+void cxl_mm_bump_reset(CXLMemAllocBumpHandle *handle);
 
 #ifdef __cplusplus
 }  // extern "C"

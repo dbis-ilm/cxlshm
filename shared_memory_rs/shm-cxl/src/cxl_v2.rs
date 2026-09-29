@@ -345,6 +345,7 @@ impl CXLSharedMemSegment {
     // Experimental
     //  ------------
 
+    /// Create the given object
     pub fn create_object(&self){
         let _g = self.lock.lock_guard();
 

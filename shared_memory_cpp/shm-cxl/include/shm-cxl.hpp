@@ -16,6 +16,13 @@ public:
     Cacheline *next_free_cl();
     void barrier_all();
 
+    // Bump Allocator
+    void bump_alloc_create(Cacheline *, uintptr_t);
+    void bump_alloc_attach(Cacheline *);
+    void *bump_alloc(uintptr_t);
+    void bump_alloc_reset();
+
 private:
-    CXLSharedSegmentHandle* handle_;
+    CXLSharedSegmentHandle* handle_ = NULL;
+    CXLMemAllocBumpHandle* bump_handle_ = NULL;
 };

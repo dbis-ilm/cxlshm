@@ -5,6 +5,7 @@
 CXLSharedSegment::CXLSharedSegment() {
     auto dev = open_cxl_daxdev_default();
     handle_ = cxl_shared_segment_create(dev.ptr, dev.size);
+    bump_handle_ = NULL;
 }
 
 CXLSharedSegment::~CXLSharedSegment() {
@@ -23,6 +24,21 @@ uintptr_t CXLSharedSegment::num_hosts(){
 Cacheline *CXLSharedSegment::next_free_cl(){
     return cxl_shared_segment_next_free_cl(handle_);
 }
+
 void CXLSharedSegment::barrier_all(){
     cxl_shared_segment_barrier_all(handle_);
+}
+
+// Bump allocator
+void CXLSharedSegment::bump_alloc_create(Cacheline *base_cl, uintptr_t size){
+    bump_handle_ = cxl_mm_bump_create(base_cl, size);
+}
+void CXLSharedSegment::bump_alloc_attach(Cacheline *base_cl){
+    bump_handle_ = cxl_mm_bump_attach(base_cl);
+}
+void *CXLSharedSegment::bump_alloc(uintptr_t size){
+    return cxl_mm_bump_alloc(bump_handle_, size);
+}
+void CXLSharedSegment::bump_alloc_reset(){
+    cxl_mm_bump_reset(bump_handle_);
 }
