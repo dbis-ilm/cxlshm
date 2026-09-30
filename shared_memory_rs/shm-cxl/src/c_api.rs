@@ -1,7 +1,7 @@
 //! The C API for this library
 //!
 
-use crate::core::{Cacheline, ShmOffset};
+pub use crate::core::{Cacheline, SegmentOffset};
 use crate::cxl_v2::{CXLSharedMemSegment, SharedMemSegmentOptions, create_shared_memory_segment};
 use crate::utils::open_test_cxl_dev;
 
@@ -104,11 +104,11 @@ pub extern "C" fn cxl_shared_segment_next_free_cl(
 }
 
 // <<---------------------------------------->>
-// Default Segment Barrier
+// Conversion between Cacheline pointers and segment offsets
 // <<---------------------------------------->>
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cxl_shared_segment_ptr_to_offset(handle: *mut CXLSharedSegmentHandle, ptr: *mut Cacheline) -> ShmOffset {
+pub extern "C" fn cxl_shared_segment_ptr_to_offset(handle: *mut CXLSharedSegmentHandle, ptr: *mut Cacheline) -> SegmentOffset {
     assert!(
         !handle.is_null(),
         "null handle passed to cxl_shared_segment_barrier_all"
@@ -118,27 +118,13 @@ pub extern "C" fn cxl_shared_segment_ptr_to_offset(handle: *mut CXLSharedSegment
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cxl_shared_segment_offset_to_ptr(handle: *mut CXLSharedSegmentHandle, offset: ShmOffset) -> *mut Cacheline {
+pub extern "C" fn cxl_shared_segment_offset_to_ptr(handle: *mut CXLSharedSegmentHandle, offset: SegmentOffset) -> *mut Cacheline {
     assert!(
         !handle.is_null(),
         "null handle passed to cxl_shared_segment_barrier_all"
     );
     let segment = unsafe { &*(handle as *mut CXLSharedMemSegment) };
     segment.to_ptr(offset)
-}
-
-// <<---------------------------------------->>
-// Default Segment Barrier
-// <<---------------------------------------->>
-
-#[unsafe(no_mangle)]
-pub extern "C" fn cxl_shared_segment_barrier_all(handle: *mut CXLSharedSegmentHandle) {
-    assert!(
-        !handle.is_null(),
-        "null handle passed to cxl_shared_segment_barrier_all"
-    );
-    let segment = unsafe { &*(handle as *mut CXLSharedMemSegment) };
-    segment.barrier_all()
 }
 
 // <<---------------------------------------->>

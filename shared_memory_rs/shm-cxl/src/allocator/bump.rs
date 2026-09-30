@@ -1,6 +1,6 @@
 use log::debug;
 
-use crate::core::{Cacheline, ShmOffset, cxl_read_cacheline_sync};
+use crate::core::{Cacheline, SegmentOffset, cxl_read_cacheline_sync};
 use crate::cxl::CUSTOM_FIELD_IDX_START;
 use crate::cxl::cxl_typed_from_cl_sync;
 use crate::cxl::{CXLSharedState, cxl_typed_new_sync};
@@ -35,16 +35,16 @@ impl CXLBumpAlloc {
         cxl_read_cacheline_sync(self.base_cl)
     }
     #[inline]
-    fn meta_get_free_space_start_offset(cl: &Cacheline) -> ShmOffset {
-        cl.d[FREE_START_OFFSET_IDX] as ShmOffset
+    fn meta_get_free_space_start_offset(cl: &Cacheline) -> SegmentOffset {
+        cl.d[FREE_START_OFFSET_IDX] as SegmentOffset
     }
     #[inline]
-    fn meta_get_bump_offset(cl: &Cacheline) -> ShmOffset {
-        cl.d[BUMP_OFFSET_IDX] as ShmOffset
+    fn meta_get_bump_offset(cl: &Cacheline) -> SegmentOffset {
+        cl.d[BUMP_OFFSET_IDX] as SegmentOffset
     }
     #[inline]
-    fn meta_get_max_offset(cl: &Cacheline) -> ShmOffset {
-        cl.d[MAX_BUMP_OFFSET_IDX] as ShmOffset
+    fn meta_get_max_offset(cl: &Cacheline) -> SegmentOffset {
+        cl.d[MAX_BUMP_OFFSET_IDX] as SegmentOffset
     }
 
     /// Create this allocator at the given starting address `base_cl`.

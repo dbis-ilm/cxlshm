@@ -1,3 +1,15 @@
+#ifndef _CXL_SHM_CACHLINE_H_
+#define _CXL_SHM_CACHLINE_H_
+
+#include <stdint.h>
+
+typedef struct __attribute__((aligned(64))) Cacheline {
+  uint64_t d[8];
+} Cacheline;
+
+#endif /* _CXL_SHM_CACHLINE_H_ */
+
+
 #ifndef _SHM_CXL_H_
 #define _SHM_CXL_H_
 
@@ -51,14 +63,6 @@
 
 #define DEFAULT_DEVDAX_MEM_SIZE (256 << 30)
 
-/**
- * Should be created from a pointer created from mmap.
- *
- * Once a cacheline is loaded even when just the first byte was accessed the whole line should be present in the cache.
- * So its safe to access any byte when any load has fetched only parts of the line.
- */
-typedef struct Cacheline Cacheline;
-
 typedef struct CXLDev {
   struct Cacheline *ptr;
   uintptr_t size;
@@ -66,7 +70,7 @@ typedef struct CXLDev {
 
 typedef void CXLSharedSegmentHandle;
 
-typedef uint64_t ShmOffset;
+typedef uint64_t SegmentOffset;
 
 /**
  * Pointer to the CXLMutexImpl struct.
@@ -109,17 +113,29 @@ uintptr_t cxl_shared_segment_num_hosts(CXLSharedSegmentHandle *handle);
 
 struct Cacheline *cxl_shared_segment_next_free_cl(CXLSharedSegmentHandle *handle);
 
-ShmOffset cxl_shared_segment_ptr_to_offset(CXLSharedSegmentHandle *handle, struct Cacheline *ptr);
+SegmentOffset cxl_shared_segment_ptr_to_offset(CXLSharedSegmentHandle *handle,
+                                               struct Cacheline *ptr);
 
 struct Cacheline *cxl_shared_segment_offset_to_ptr(CXLSharedSegmentHandle *handle,
-                                                   ShmOffset offset);
-
-void cxl_shared_segment_barrier_all(CXLSharedSegmentHandle *handle);
+                                                   SegmentOffset offset);
 
 /**
  * Grab the global lock, Create object X, tells other that this object exists now
  */
 void cxl_shared_segment_create_object(CXLSharedSegmentHandle *handle, uintptr_t object_id);
+
+void cxl_shared_segment_barrier_all(CXLSharedSegmentHandle *handle);
+
+/**
+ * Sends a IPC message to all expected hosts
+ */
+void cxl_shared_segment_ipc_broadcast_cl(CXLSharedSegmentHandle *handle,
+                                         const struct Cacheline *payload);
+
+/**
+ * Blocks until any message has been recieved
+ */
+struct Cacheline cxl_shared_segment_ipc_recv_cl(CXLSharedSegmentHandle *handle);
 
 /**
  * Creates a lock at the given address.

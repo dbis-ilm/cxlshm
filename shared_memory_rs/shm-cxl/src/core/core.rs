@@ -4,6 +4,10 @@ pub const CACHELINE_SIZE: usize = 64;
 ///
 /// Once a cacheline is loaded even when just the first byte was accessed the whole line should be present in the cache.
 /// So its safe to access any byte when any load has fetched only parts of the line.
+///
+/// NOTE: if we change anything here we need to check if the cbindgen code in the cbindgen.toml is still matching.
+/// At the time of writing the tool couldnt emit the type itself.
+/// cbindgen:no-export
 #[repr(C, align(64))]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Cacheline {
@@ -32,11 +36,11 @@ impl Cacheline {
     }
 
     #[deprecated = "Use function on segment instead"]
-    pub fn ptr_to_offset(c: *mut Cacheline) -> ShmOffset {
+    pub fn ptr_to_offset(c: *mut Cacheline) -> SegmentOffset {
         cl_to_offset(c)
     }
     #[deprecated = "Use function on segment instead"]
-    pub fn ptr_from_offset(o: ShmOffset) -> *mut Cacheline {
+    pub fn ptr_from_offset(o: SegmentOffset) -> *mut Cacheline {
         offset_to_cl(o)
     }
     /// Calculates the containing cacheline of the given pointer
@@ -51,20 +55,20 @@ impl Cacheline {
 
 use std::sync::OnceLock;
 
-pub type ShmOffset = u64;
+pub type SegmentOffset = u64;
 
-static GLOBAL_OFFSET_BASE: OnceLock<ShmOffset> = OnceLock::new();
-pub fn set_global_offset(offset_base: ShmOffset) {
+static GLOBAL_OFFSET_BASE: OnceLock<SegmentOffset> = OnceLock::new();
+pub fn set_global_offset(offset_base: SegmentOffset) {
     log::trace!("set_global_offset(offset_base={offset_base:x})");
     GLOBAL_OFFSET_BASE
         .set(offset_base)
         .expect("GLOBAL_OFFSET_BASE can be set only once");
 }
 #[deprecated = "Use Cacheline::ptr_to_offset() instead"]
-fn cl_to_offset(cl: *mut Cacheline) -> ShmOffset {
+fn cl_to_offset(cl: *mut Cacheline) -> SegmentOffset {
     (cl as u64 - GLOBAL_OFFSET_BASE.get().unwrap()) / 64
 }
 #[deprecated = "Use Cacheline::ptr_from_offset() instead"]
-fn offset_to_cl(offset: ShmOffset) -> *mut Cacheline {
+fn offset_to_cl(offset: SegmentOffset) -> *mut Cacheline {
     unsafe { (*GLOBAL_OFFSET_BASE.get().unwrap() as *mut Cacheline).add(offset as usize) }
 }

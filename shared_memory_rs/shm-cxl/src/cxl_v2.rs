@@ -3,7 +3,7 @@ use crate::allocator::opts::MemManager;
 use crate::com::ComOptions;
 use crate::com::opts::ComManager;
 use crate::core::host::{LEADER_ID, PeerID, set_machine_id};
-use crate::core::{Cacheline, ShmOffset, set_global_offset};
+use crate::core::{Cacheline, SegmentOffset, set_global_offset};
 use crate::cxl::{CXLSharedState, CXLSharedStateHeader};
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl};
 use crate::utils::init_n_host_ids;
@@ -40,7 +40,7 @@ pub trait CXLSizedObject: std::fmt::Debug + Copy + Clone {
 #[repr(C)]
 pub struct RuntimeContext {
     //wait_timeout:
-    pub mem_offset: ShmOffset,
+    pub mem_offset: SegmentOffset,
     pub machine_id: PeerID,
     //
     pub recover_magic: u64,
@@ -61,11 +61,11 @@ impl RuntimeContext {
         cfg
     }
     #[inline]
-    pub fn cl_to_offset(&self, cl: *mut Cacheline) -> ShmOffset {
+    pub fn cl_to_offset(&self, cl: *mut Cacheline) -> SegmentOffset {
         (cl as u64 - self.mem_offset) / 64
     }
     #[inline]
-    pub fn offset_to_cl(&self, offset: ShmOffset) -> *mut Cacheline {
+    pub fn offset_to_cl(&self, offset: SegmentOffset) -> *mut Cacheline {
         unsafe { (self.mem_offset as *mut Cacheline).add(offset as usize) }
     }
 
@@ -337,13 +337,13 @@ impl CXLSharedMemSegment {
     }
 
     /// Converts `cl` to an offset within this segment
-    pub fn to_offset(&self, cl: *mut Cacheline) -> ShmOffset {
+    pub fn to_offset(&self, cl: *mut Cacheline) -> SegmentOffset {
         // TODO check if cl is actually pointing into this offset
         (cl as u64 - self.base_cl as u64) / 64
     }
 
     /// Converts `cl` to an offset within this segment
-    pub fn to_ptr(&self, offset: ShmOffset) -> *mut Cacheline {
+    pub fn to_ptr(&self, offset: SegmentOffset) -> *mut Cacheline {
         // TODO check if cl is actually an offset within this segment
         unsafe { self.base_cl.add(offset as usize) }
     }

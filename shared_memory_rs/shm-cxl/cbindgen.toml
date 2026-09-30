@@ -3,3 +3,17 @@ autogen_warning = "/* Don't modify this file manually. */"
 include_version = true
 cpp_compat = true
 include_guard = "_SHM_CXL_H_"
+
+# This is required because the currently used cbindgen version does not emit this due to the align(64) on the actual struct
+header = """
+#ifndef _CXL_SHM_CACHLINE_H_
+#define _CXL_SHM_CACHLINE_H_
+
+#include <stdint.h>
+
+typedef struct __attribute__((aligned(64))) Cacheline {
+  uint64_t d[8];
+} Cacheline;
+
+#endif /* _CXL_SHM_CACHLINE_H_ */
+"""

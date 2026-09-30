@@ -17,14 +17,18 @@ public:
     void barrier_all();
 
     // Offset conversion
-    ShmOffset to_offset(Cacheline *);
-    Cacheline *to_ptr(ShmOffset);
+    SegmentOffset to_offset(Cacheline *);
+    Cacheline *to_ptr(SegmentOffset);
 
     // Bump Allocator
-    void bump_alloc_create(Cacheline *, uintptr_t);
+    void bump_alloc_create(Cacheline *, uint64_t);
     void bump_alloc_attach(Cacheline *);
-    void *bump_alloc(uintptr_t);
+    Cacheline *bump_alloc(uint64_t);
     void bump_alloc_reset();
+
+    // IPC
+    void broadast_cacheline(Cacheline*);
+    Cacheline recv_cacheline();
 
 private:
     CXLSharedSegmentHandle* handle_ = NULL;
