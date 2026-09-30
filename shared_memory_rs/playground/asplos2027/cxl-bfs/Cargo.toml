@@ -5,7 +5,7 @@ edition = "2024"
 default-run = "cxl-bfs"
 
 [dependencies]
-shm_cxl = { path = "../../../shm-cxl" }
+shm_cxl = { path = "../../../shm-cxl" , features = ["metric-timer"] }
 clap = { version = "4.6.1", features = ["derive"] }
 # rsmpi — only pulled in (and only requires an MPI toolchain) when the `mpi`
 # feature is enabled. Matches the version used by cxl-minisat.

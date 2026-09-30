@@ -3,6 +3,7 @@ use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_sync;
+#[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
 use log::debug;
@@ -164,6 +165,7 @@ impl CXLBarrier {
                 self.cached_idx,
                 Cacheline::ptr_to_offset(self.base_cl)
             );
+            #[cfg(feature = "metric-timer")]
             let mut spins = SpinCounter::new();
             /*
             loop {
@@ -200,6 +202,7 @@ impl CXLBarrier {
                 if waitbits == 0 {
                     break;
                 }
+                #[cfg(feature = "metric-timer")]
                 spins.wait();
             }
 
@@ -213,8 +216,10 @@ impl CXLBarrier {
             // I'm another node
             let my_barrier_cl = unsafe { self.start_cl().add(self.cached_idx.into()) };
             cxl_write_sync!((my_barrier_cl, 0, g)); // I'm here
+            #[cfg(feature = "metric-timer")]
             let mut spins = SpinCounter::new();
             while cxl_read_cacheline_sync(self.start_cl()).d[0] < g {
+                #[cfg(feature = "metric-timer")]
                 spins.wait();
             } //wait on coordinator
         }

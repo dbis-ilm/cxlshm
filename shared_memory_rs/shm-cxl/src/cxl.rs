@@ -8,6 +8,7 @@ use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID,
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
 use crate::cxl_v2::{CXLSizedObject, SharedMemSegmentOptions};
 use crate::cxl_write_sync;
+#[cfg(feature =  "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
 use log::debug;
 use std::mem::transmute;
@@ -170,6 +171,7 @@ impl CXLSharedStateHeader {
     /// Transmute Cacheline into the CXLSharedStateHeader
     /// Blocks until init has been finished.
     pub fn blocking_from_cl_sync(base_cl: *mut Cacheline) -> Self {
+        #[cfg(feature =  "metric-timer")]
         let mut spins = SpinCounter::new();
         loop {
             let cl = cxl_read_cacheline_sync(base_cl);
@@ -177,6 +179,7 @@ impl CXLSharedStateHeader {
             if header.is_init_finished() {
                 return header;
             }
+            #[cfg(feature =  "metric-timer")]
             spins.wait();
         }
     }

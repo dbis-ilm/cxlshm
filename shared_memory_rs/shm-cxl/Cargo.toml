@@ -20,6 +20,7 @@ cbindgen = "0.29.4"
 
 [features]
 default = []
+metric-timer = []
 
 [lib]
 crate-type = ["rlib", "cdylib"]

@@ -17,6 +17,7 @@ use crate::core::{CXLRBParams, Cacheline, RBSlice};
 use crate::cxl::cxl_typed_new_sync;
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync};
 use crate::cxl_v2::CXLSizedObject;
+#[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
 use anyhow::{Result, anyhow};
@@ -331,6 +332,7 @@ impl CXLIpc {
 
         let rb = self.peer_to_reader(target_peer);
         let start = Instant::now();
+        #[cfg(feature = "metric-timer")]
         let mut spins = SpinCounter::new();
         loop {
             match rb.try_pop() {
@@ -344,6 +346,7 @@ impl CXLIpc {
                             return Err(anyhow!("try_pop_from: timeout"));
                         }
                     }
+                    #[cfg(feature = "metric-timer")]
                     spins.wait();
                 }
                 Err(e) => return Err(anyhow!("ipc await_from: {:?}", e)),
@@ -406,6 +409,7 @@ impl CXLIpc {
     pub fn await_any_msg(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Cacheline)> {
         trace!("CXLIpc::await_any_msg(timeout={timeout:?})");
         let start = Instant::now();
+        #[cfg(feature = "metric-timer")]
         let mut spins = SpinCounter::new();
         loop {
             if let Some(r) = self.try_pop_any()? {
@@ -417,6 +421,7 @@ impl CXLIpc {
                     return Err(anyhow!("ipc await: timeout"));
                 }
             }
+            #[cfg(feature = "metric-timer")]
             spins.wait();
         }
     }
@@ -501,6 +506,7 @@ impl CXLIpc {
 
         let reader = self.peer_to_reader(target_peer);
         let start = Instant::now();
+        #[cfg(feature = "metric-timer")]
         let mut spins = SpinCounter::new();
         loop {
             match reader.try_pop_slice() {
@@ -511,6 +517,7 @@ impl CXLIpc {
                     {
                         return Err(anyhow!("await_slice_from: timeout"));
                     }
+                    #[cfg(feature = "metric-timer")]
                     spins.wait();
                 }
                 Err(error) => return Err(anyhow!("await_slice_from: {error:?}")),
@@ -521,6 +528,7 @@ impl CXLIpc {
     pub fn await_any_slice(&mut self, timeout: Option<Duration>) -> Result<(PeerID, RBSlice)> {
         trace!("CXLIpc::try_pop_any_slice(timeout={timeout:?})");
         let start = Instant::now();
+        #[cfg(feature = "metric-timer")]
         let mut spins = SpinCounter::new();
         loop {
             if let Some(r) = self.try_pop_any_slice()? {
@@ -532,6 +540,7 @@ impl CXLIpc {
                     return Err(anyhow!("ipc await: timeout"));
                 }
             }
+            #[cfg(feature = "metric-timer")]
             spins.wait();
         }
     }
@@ -563,6 +572,7 @@ impl CXLIpc {
     pub fn await_any_all_slice(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Vec<RBSlice>)> {
         trace!("CXLIpc::await_any_slice_all(timeout={timeout:?})");
         let start = Instant::now();
+        #[cfg(feature = "metric-timer")]
         let mut spins = SpinCounter::new();
         loop {
             if let Some(r) = self.try_pop_any_all_slice()? {
@@ -574,6 +584,7 @@ impl CXLIpc {
                     return Err(anyhow!("ipc await: timeout"));
                 }
             }
+            #[cfg(feature = "metric-timer")]
             spins.wait();
         }
     }

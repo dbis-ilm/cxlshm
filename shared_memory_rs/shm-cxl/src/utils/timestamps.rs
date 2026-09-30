@@ -52,13 +52,19 @@ pub struct CxlMetricTimer {
 }
 
 impl CxlMetricTimer {
+    #[cfg(feature = "metric-timer")]
     pub fn load() -> Self {
         Self::new(MetricKind::Load)
     }
+    #[cfg(not(feature = "metric-timer"))]
+    pub fn load() -> () { () }
 
+    #[cfg(feature = "metric-timer")]
     pub fn store() -> Self {
         Self::new(MetricKind::Store)
     }
+    #[cfg(not(feature = "metric-timer"))]
+    pub fn store() -> () { () }
 
     fn new(kind: MetricKind) -> Self {
         let outer = match kind {

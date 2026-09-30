@@ -5,6 +5,7 @@ use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, opts::MutexOptions};
+#[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
 use anyhow::Result;
@@ -134,12 +135,14 @@ impl Pipe {
 
     /// Loops until a message can be popped.
     pub fn await_pop(&mut self) -> Cacheline {
+        #[cfg(feature = "metric-timer")]
         let mut spins = SpinCounter::new();
         loop {
             let res = self.rx.try_pop();
             if res.is_ok() {
                 return res.unwrap();
             }
+            #[cfg(feature = "metric-timer")]
             spins.wait();
         }
     }

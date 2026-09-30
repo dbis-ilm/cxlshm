@@ -4,6 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-shm_cxl = { path = "../../../shm-cxl" }
+shm_cxl = { path = "../../../shm-cxl" , features = ["metric-timer"] }
 clap = { version = "4.6.1", features = ["derive"] }
 mpi = "0.8.2"
