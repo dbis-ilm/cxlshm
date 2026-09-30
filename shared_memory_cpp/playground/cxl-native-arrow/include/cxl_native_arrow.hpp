@@ -28,10 +28,11 @@ void encode(const arrow::ArrayData &d, CXLSharedSegment *seg,
   w.push_back(d.buffers.size());
   for (const auto &b : d.buffers) {
     if (b) {
-        // TODO is b->size() == 0 a valid edge case we need to handle?
+      // TODO is b->size() == 0 a valid edge case we need to handle?
       auto buffer_data_ptr = const_cast<uint8_t *>(b->data());
-      printf("encode() | buffer at %p", buffer_data_ptr);
-      w.push_back(seg->to_offset(reinterpret_cast<Cacheline *>(buffer_data_ptr)));
+      printf("encode() | buffer at %p \n", buffer_data_ptr);
+      w.push_back(
+          seg->to_offset(reinterpret_cast<Cacheline *>(buffer_data_ptr)));
       w.push_back(static_cast<uint64_t>(b->size()));
     } else {
       w.push_back(NULL_BUF);
@@ -135,17 +136,23 @@ inline SegmentOffset share(std::shared_ptr<arrow::RecordBatch> batch,
   const auto required_bytes = (4 + w.size()) * sizeof(uint64_t);
   const auto cxl_mem_block = seg->bump_alloc(required_bytes);
 
+  printf("share() -> offsets at vaddr %p (offset = %lu)\n", cxl_mem_block, seg->to_offset(cxl_mem_block));
   uint64_t *dst = reinterpret_cast<uint64_t *>(cxl_mem_block);
   dst[0] = MAGIC;
   // Schema pointer and size
   dst[1] = schema_buf->size();
-  dst[2] = seg->to_offset(reinterpret_cast<Cacheline*>(const_cast<uint8_t*>(schema_addr)));
+  dst[2] = seg->to_offset(
+      reinterpret_cast<Cacheline *>(const_cast<uint8_t *>(schema_addr)));
   // Data buffers
   dst[3] = w.size();
   for (size_t i = 0; i < w.size(); ++i) {
     dst[4 + i] = w[i];
   }
   // TODO Maybe add CRC over the range here?
+  printf("%lu %lu %lu %lu %lu %lu \n", dst[-1], dst[0], dst[1], dst[2], dst[3], dst[4]);
+
+  // Flush all cachelines and fence to await completion
+  range_flush_sync(dst, required_bytes);
 
   // Return the offset to the CXL offsets structure
   return seg->to_offset(cxl_mem_block);
@@ -153,12 +160,20 @@ inline SegmentOffset share(std::shared_ptr<arrow::RecordBatch> batch,
 
 // Reconstruct a RecordBatch from a given CXL segment offset.
 // The location is expected to contain a list of sizes and offsets
-// required to reconstruct schema and buffer pointer for the original record batch.
+// required to reconstruct schema and buffer pointer for the original record
+// batch.
 inline arrow::Result<std::shared_ptr<arrow::RecordBatch>>
 from_shared(SegmentOffset offset, CXLSharedSegment *seg) {
   const auto *block = reinterpret_cast<const uint64_t *>(seg->to_ptr(offset));
-  if (block[0] != MAGIC)
+  printf("from_shared() -> offsets at vaddr %p (offset = %lu)\n", block, offset);
+
+  // invalidate the first cacheline which contains the actual information
+  range_invalidate_sync(reinterpret_cast<void*>(const_cast<uint64_t*>(block)), 1);
+
+  printf("%lu %lu %lu %lu %lu %lu \n", block[-1], block[0], block[1], block[2], block[3], block[4]);
+  if (block[0] != MAGIC) {
     return arrow::Status::Invalid("bad magic");
+  }
 
   const int64_t num_rows = static_cast<int64_t>(block[1]);
   const uint64_t schema_len = block[2];
@@ -181,6 +196,6 @@ from_shared(SegmentOffset offset, CXLSharedSegment *seg) {
   return arrow::RecordBatch::Make(std::move(schema), num_rows, std::move(cols));
 }
 
-} // namespace
+} // namespace cxl_batch
 
 #endif /* _CXL_ARROW_ZC_IPC_H_ */

@@ -1,11 +1,12 @@
 language = "C"
-autogen_warning = "/* Don't modify this file manually. */"
 include_version = true
 cpp_compat = true
 include_guard = "_SHM_CXL_H_"
 
 # This is required because the currently used cbindgen version does not emit this due to the align(64) on the actual struct
 header = """
+/* Generated with cbindgen. Don't modify this file manually. */
+
 #ifndef _CXL_SHM_CACHLINE_H_
 #define _CXL_SHM_CACHLINE_H_
 

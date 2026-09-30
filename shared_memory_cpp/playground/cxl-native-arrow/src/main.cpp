@@ -34,19 +34,19 @@ int main() {
       std::cerr << "finish failed\n";
       return 1;
     }
-    std::cout << "bytes via pool: " << cxl_shared_pool.bytes_allocated() << "\n";
-    std::cout << "total allocations: " << cxl_shared_pool.num_allocations() << "\n";
+    std::cout << "bytes via pool: " << cxl_shared_pool.bytes_allocated() << std::endl;
+    std::cout << "total allocations: " << cxl_shared_pool.num_allocations() << std::endl;
 
     auto batch = arrow::RecordBatch::Make(schema, array->length(), {array});
 
-    std::cout << "rows: " << batch->num_rows() << "\n";
+    std::cout << "rows: " << batch->num_rows() << std::endl;
 
     auto ref = cxl_batch::share(batch, &segment, &cxl_shared_pool);
 
     Cacheline cl{};
     cl.d[0] = ref;
 
-    segment.broadast_cacheline(&cl);
+    segment.broadcast_cacheline(&cl);
 
     segment.barrier_all();
   } else {
@@ -58,7 +58,7 @@ int main() {
     auto batch = cxl_batch::from_shared(offset.d[0], &segment).ValueOrDie();
 
     // Read from CXL
-    std::cout << "rows: " << batch->num_rows() << "\n";
+    std::cout << "rows: " << batch->num_rows() << std::endl;
 
     segment.barrier_all();
   }

@@ -1,3 +1,5 @@
+/* Generated with cbindgen. Don't modify this file manually. */
+
 #ifndef _CXL_SHM_CACHLINE_H_
 #define _CXL_SHM_CACHLINE_H_
 
@@ -14,8 +16,6 @@ typedef struct __attribute__((aligned(64))) Cacheline {
 #define _SHM_CXL_H_
 
 /* Generated with cbindgen:0.29.4 */
-
-/* Don't modify this file manually. */
 
 #include <stdarg.h>
 #include <stdbool.h>
@@ -123,6 +123,14 @@ struct Cacheline *cxl_shared_segment_offset_to_ptr(CXLSharedSegmentHandle *handl
  * Grab the global lock, Create object X, tells other that this object exists now
  */
 void cxl_shared_segment_create_object(CXLSharedSegmentHandle *handle, uintptr_t object_id);
+
+void cxl_shared_segment_flush_range(const void *ptr, uintptr_t len_bytes);
+
+void cxl_shared_segment_flush_range_sync(const void *ptr, uintptr_t len_bytes);
+
+void cxl_shared_segment_invalidate_range(const void *ptr, uintptr_t len_bytes);
+
+void cxl_shared_segment_invalidate_range_sync(const void *ptr, uintptr_t len_bytes);
 
 void cxl_shared_segment_barrier_all(CXLSharedSegmentHandle *handle);
 

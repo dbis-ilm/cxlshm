@@ -96,13 +96,13 @@ pub unsafe fn stream_copy_u64(dst: *mut u64, src: *const u64, len: usize) {
 
 // range variants
 
-pub fn range_flush(ptr: *const Cacheline, len: usize) {
-    for i in 0..len {
+pub fn range_flush(ptr: *const Cacheline, n_cls: usize) {
+    for i in 0..n_cls {
         flush(unsafe { ptr.add(i) });
     }
 }
-pub fn range_invalidate(ptr: *const Cacheline, len: usize) {
-    for i in 0..len {
+pub fn range_invalidate(ptr: *const Cacheline, n_cls: usize) {
+    for i in 0..n_cls {
         invalidate(unsafe { ptr.add(i) });
     }
 }

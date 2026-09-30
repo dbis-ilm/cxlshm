@@ -3,60 +3,70 @@
 #include "shm_cxl.h"
 #include <shm-cxl.hpp>
 
+// Primitives
+void range_flush(void *ptr, uint64_t len) {
+  cxl_shared_segment_flush_range(ptr, len);
+}
+void range_flush_sync(void *ptr, uint64_t len) {
+  cxl_shared_segment_flush_range_sync(ptr, len);
+}
+void range_invalidate(void *ptr, uint64_t len) {
+  cxl_shared_segment_invalidate_range(ptr, len);
+}
+void range_invalidate_sync(void *ptr, uint64_t len) {
+  cxl_shared_segment_invalidate_range_sync(ptr, len);
+}
+
+// Segment specifics
+
 CXLSharedSegment::CXLSharedSegment() {
-    auto dev = open_cxl_daxdev_default();
-    handle_ = cxl_shared_segment_create(dev.ptr, dev.size);
-    bump_handle_ = NULL;
+  auto dev = open_cxl_daxdev_default();
+  handle_ = cxl_shared_segment_create(dev.ptr, dev.size);
+  bump_handle_ = NULL;
 }
 
-CXLSharedSegment::~CXLSharedSegment() {
-    cxl_shared_segment_destroy(handle_);
+CXLSharedSegment::~CXLSharedSegment() { cxl_shared_segment_destroy(handle_); }
+
+uint16_t CXLSharedSegment::id() { return cxl_shared_segment_id(handle_); }
+bool CXLSharedSegment::is_leader() {
+  return cxl_shared_segment_is_leader(handle_);
+}
+uintptr_t CXLSharedSegment::num_hosts() {
+  return cxl_shared_segment_num_hosts(handle_);
+}
+Cacheline *CXLSharedSegment::next_free_cl() {
+  return cxl_shared_segment_next_free_cl(handle_);
 }
 
-uint16_t CXLSharedSegment::id(){
-    return cxl_shared_segment_id(handle_);
-}
-bool CXLSharedSegment::is_leader(){
-    return cxl_shared_segment_is_leader(handle_);
-}
-uintptr_t CXLSharedSegment::num_hosts(){
-    return cxl_shared_segment_num_hosts(handle_);
-}
-Cacheline *CXLSharedSegment::next_free_cl(){
-    return cxl_shared_segment_next_free_cl(handle_);
-}
-
-void CXLSharedSegment::barrier_all(){
-    cxl_shared_segment_barrier_all(handle_);
+void CXLSharedSegment::barrier_all() {
+  cxl_shared_segment_barrier_all(handle_);
 }
 
 // Offset conversion
-SegmentOffset CXLSharedSegment::to_offset(Cacheline *cl){
-    return cxl_shared_segment_ptr_to_offset(handle_, cl);
+SegmentOffset CXLSharedSegment::to_offset(Cacheline *cl) {
+  return cxl_shared_segment_ptr_to_offset(handle_, cl);
 }
-Cacheline *CXLSharedSegment::to_ptr(SegmentOffset offset){
-    return cxl_shared_segment_offset_to_ptr(handle_, offset);
+Cacheline *CXLSharedSegment::to_ptr(SegmentOffset offset) {
+  return cxl_shared_segment_offset_to_ptr(handle_, offset);
 }
 
 // Bump allocator
-void CXLSharedSegment::bump_alloc_create(Cacheline *base_cl, uint64_t size){
-    bump_handle_ = cxl_mm_bump_create(base_cl, size);
+void CXLSharedSegment::bump_alloc_create(Cacheline *base_cl, uint64_t size) {
+  bump_handle_ = cxl_mm_bump_create(base_cl, size);
 }
-void CXLSharedSegment::bump_alloc_attach(Cacheline *base_cl){
-    bump_handle_ = cxl_mm_bump_attach(base_cl);
+void CXLSharedSegment::bump_alloc_attach(Cacheline *base_cl) {
+  bump_handle_ = cxl_mm_bump_attach(base_cl);
 }
-Cacheline *CXLSharedSegment::bump_alloc(uint64_t size){
-    return cxl_mm_bump_alloc(bump_handle_, size);
+Cacheline *CXLSharedSegment::bump_alloc(uint64_t size) {
+  return cxl_mm_bump_alloc(bump_handle_, size);
 }
-void CXLSharedSegment::bump_alloc_reset(){
-    cxl_mm_bump_reset(bump_handle_);
-}
+void CXLSharedSegment::bump_alloc_reset() { cxl_mm_bump_reset(bump_handle_); }
 
 // IPC
-void CXLSharedSegment::broadast_cacheline(Cacheline* cl){
-    cxl_shared_segment_ipc_broadcast_cl(handle_, cl);
+void CXLSharedSegment::broadcast_cacheline(Cacheline *cl) {
+  cxl_shared_segment_ipc_broadcast_cl(handle_, cl);
 }
 
-Cacheline CXLSharedSegment::recv_cacheline(){
-    return cxl_shared_segment_ipc_recv_cl(handle_);
+Cacheline CXLSharedSegment::recv_cacheline() {
+  return cxl_shared_segment_ipc_recv_cl(handle_);
 }

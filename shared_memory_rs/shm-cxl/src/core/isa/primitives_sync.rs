@@ -115,9 +115,9 @@ pub fn flush_sync(ptr: *const Cacheline) {
     flush(ptr);
     store_fence();
 }
-pub fn range_flush_sync(ptr: *const Cacheline, len: usize) {
+pub fn range_flush_sync(ptr: *const Cacheline, n_cls: usize) {
     let _timer = CxlMetricTimer::store();
-    for i in 0..len {
+    for i in 0..n_cls {
         flush(unsafe { ptr.add(i) });
     }
     store_fence();
@@ -129,9 +129,9 @@ pub fn invalidate_sync(ptr: *const Cacheline) {
     invalidate(ptr);
     load_and_store_fence();
 }
-pub fn range_invalidate_sync(ptr: *const Cacheline, len: usize) {
+pub fn range_invalidate_sync(ptr: *const Cacheline, n_cls: usize) {
     let _timer = CxlMetricTimer::load();
-    for i in 0..len {
+    for i in 0..n_cls {
         invalidate(unsafe { ptr.add(i) });
     }
     load_and_store_fence();
