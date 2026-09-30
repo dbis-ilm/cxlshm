@@ -336,6 +336,18 @@ impl CXLSharedMemSegment {
         unsafe { self.base_cl.add(self.config.required_cachelines()) }
     }
 
+    /// Converts `cl` to an offset within this segment
+    pub fn to_offset(&self, cl: *mut Cacheline) -> ShmOffset {
+        // TODO check if cl is actually pointing into this offset
+        (cl as u64 - self.base_cl as u64) / 64
+    }
+
+    /// Converts `cl` to an offset within this segment
+    pub fn to_ptr(&self, offset: ShmOffset) -> *mut Cacheline {
+        // TODO check if cl is actually an offset within this segment
+        unsafe { self.base_cl.add(offset as usize) }
+    }
+
     /// Wait for all other hosts to join this barrier call
     pub fn barrier_all(&self) {
         self.com.barrier.wait_for_all();

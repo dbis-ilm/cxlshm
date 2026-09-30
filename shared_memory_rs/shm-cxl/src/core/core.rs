@@ -31,9 +31,11 @@ impl Cacheline {
         println!("");
     }
 
+    #[deprecated = "Use function on segment instead"]
     pub fn ptr_to_offset(c: *mut Cacheline) -> ShmOffset {
         cl_to_offset(c)
     }
+    #[deprecated = "Use function on segment instead"]
     pub fn ptr_from_offset(o: ShmOffset) -> *mut Cacheline {
         offset_to_cl(o)
     }

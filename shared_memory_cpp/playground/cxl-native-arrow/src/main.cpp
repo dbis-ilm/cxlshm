@@ -9,7 +9,7 @@
 
 class CXLMemoryPool : public arrow::MemoryPool {
 public:
-  CXLMemoryPool(CXLSharedSegment *segment) { segment_ = segment; }
+  CXLMemoryPool(CXLSharedSegment *segment) : segment_(segment) {}
 
   arrow::Status Allocate(int64_t size, int64_t alignment,
                          uint8_t **out) override {

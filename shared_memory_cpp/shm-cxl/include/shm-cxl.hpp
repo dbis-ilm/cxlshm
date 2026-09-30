@@ -16,6 +16,10 @@ public:
     Cacheline *next_free_cl();
     void barrier_all();
 
+    // Offset conversion
+    ShmOffset to_offset(Cacheline *);
+    Cacheline *to_ptr(ShmOffset);
+
     // Bump Allocator
     void bump_alloc_create(Cacheline *, uintptr_t);
     void bump_alloc_attach(Cacheline *);

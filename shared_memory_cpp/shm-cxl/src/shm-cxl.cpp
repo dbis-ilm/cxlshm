@@ -1,5 +1,6 @@
 // shm-cxl.cpp
 
+#include "shm_cxl.h"
 #include <shm-cxl.hpp>
 
 CXLSharedSegment::CXLSharedSegment() {
@@ -27,6 +28,14 @@ Cacheline *CXLSharedSegment::next_free_cl(){
 
 void CXLSharedSegment::barrier_all(){
     cxl_shared_segment_barrier_all(handle_);
+}
+
+// Offset conversion
+ShmOffset CXLSharedSegment::to_offset(Cacheline *cl){
+    return cxl_shared_segment_ptr_to_offset(handle_, cl);
+}
+Cacheline *CXLSharedSegment::to_ptr(ShmOffset offset){
+    return cxl_shared_segment_offset_to_ptr(handle_, offset);
 }
 
 // Bump allocator

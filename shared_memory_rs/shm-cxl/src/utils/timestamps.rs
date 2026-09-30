@@ -56,6 +56,7 @@ impl CxlMetricTimer {
     pub fn load() -> Self {
         Self::new(MetricKind::Load)
     }
+    /// No-op
     #[cfg(not(feature = "metric-timer"))]
     pub fn load() -> () { () }
 
@@ -63,6 +64,7 @@ impl CxlMetricTimer {
     pub fn store() -> Self {
         Self::new(MetricKind::Store)
     }
+    /// No-op
     #[cfg(not(feature = "metric-timer"))]
     pub fn store() -> () { () }
 

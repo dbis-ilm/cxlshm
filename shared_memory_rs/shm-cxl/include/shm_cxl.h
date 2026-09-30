@@ -66,6 +66,8 @@ typedef struct CXLDev {
 
 typedef void CXLSharedSegmentHandle;
 
+typedef uint64_t ShmOffset;
+
 /**
  * Pointer to the CXLMutexImpl struct.
  */
@@ -106,6 +108,11 @@ bool cxl_shared_segment_is_leader(CXLSharedSegmentHandle *handle);
 uintptr_t cxl_shared_segment_num_hosts(CXLSharedSegmentHandle *handle);
 
 struct Cacheline *cxl_shared_segment_next_free_cl(CXLSharedSegmentHandle *handle);
+
+ShmOffset cxl_shared_segment_ptr_to_offset(CXLSharedSegmentHandle *handle, struct Cacheline *ptr);
+
+struct Cacheline *cxl_shared_segment_offset_to_ptr(CXLSharedSegmentHandle *handle,
+                                                   ShmOffset offset);
 
 void cxl_shared_segment_barrier_all(CXLSharedSegmentHandle *handle);
 
