@@ -14,70 +14,11 @@
 #include "shm_cxl.h"
 #include "tests.hpp"
 
-/*int main() {
-  // CXL Setup
-  auto segment = CXLSharedSegment();
-  auto start_free_cl = segment.next_free_cl();
-
-  if (segment.is_leader()) {
-    segment.bump_alloc_create(start_free_cl, 2 << 20);
-
-    // ----  Test 0 ---
-    segment.barrier_all();
-
-    CXLMemoryPool cxl_shared_pool(&segment);
-
-    // Create arrow struct on CXL
-    auto schema = arrow::schema({arrow::field("value", arrow::int64())});
-    arrow::Int64Builder builder(&cxl_shared_pool);
-    if (!builder.AppendValues({1, 2, 3, 4, 5}).ok()) {
-      std::cerr << "append failed\n";
-      return 1;
-    }
-    std::shared_ptr<arrow::Array> array;
-    if (!builder.Finish(&array).ok()) {
-      std::cerr << "finish failed\n";
-      return 1;
-    }
-
-    auto batch = arrow::RecordBatch::Make(schema, array->length(), {array});
-
-    arrow::PrettyPrintOptions po;
-    ARROW_CHECK_OK(arrow::PrettyPrint(*batch, po, &std::cout));
-
-    auto ref = cxl_batch::share(batch, &segment, &cxl_shared_pool);
-
-    Cacheline cl{};
-    cl.d[0] = ref;
-
-    segment.broadcast_cacheline(&cl);
-
-    segment.barrier_all();
-  } else {
-    segment.barrier_all();
-    segment.bump_alloc_attach(start_free_cl);
-
-    auto offset = segment.recv_cacheline();
-
-    auto batch = cxl_batch::from_shared(offset.d[0], &segment).ValueOrDie();
-
-    // Read from CXL
-    arrow::PrettyPrintOptions po;
-    ARROW_CHECK_OK(arrow::PrettyPrint(*batch, po, &std::cout));
-
-    segment.barrier_all();
-  }
-
-  // Compute something
-
-  return 0;
-}*/
-
 int main() {
   auto segment = CXLSharedSegment();
   auto coordination_cl = segment.next_free_cl();
   auto start = coordination_cl + 1;
-  size_t total = 1ULL << 32; // 4GB budget — sum of tests + 10k-loop must fit
+  size_t total = 1ULL << 32;
 
   bool leader = segment.is_leader();
   if (leader) {
@@ -88,10 +29,17 @@ int main() {
     segment.bump_alloc_attach(start);
   }
 
-  CXLMemoryPool pool(&segment); // both sides, same as before
+  CXLMemoryPool pool(&segment);
 
   int failed = 0;
   for (auto &t : tests()) {
+    // Init
+    if (leader) {
+      pool.Reset();
+      // Todo some random allocation here?
+    }
+    segment.barrier_all();
+
     bool ok = true;
     if (leader) {
 

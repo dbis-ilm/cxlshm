@@ -1,10 +1,10 @@
 #ifndef _CXL_ARROW_POOL_H_
 #define _CXL_ARROW_POOL_H_
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <algorithm>
 
 #include <shm-cxl.hpp>
 
@@ -17,7 +17,9 @@ public:
 
   arrow::Status Allocate(int64_t size, int64_t alignment,
                          uint8_t **out) override {
-    auto alloced_mem = segment_->bump_alloc(size);
+    printf("CXLMemoryPool::Allocate(size=%lu) \n", size);
+    auto cls = (size+63)/64;
+    auto alloced_mem = segment_->bump_alloc(cls);
     *out = reinterpret_cast<uint8_t *>(alloced_mem);
     if (*out == nullptr) {
       printf("CXLMemoryPool::Allocate(size=%lu) -> OOM\n", size);
@@ -52,7 +54,13 @@ public:
   void Free(uint8_t *buffer, int64_t size, int64_t alignment) override {
     printf("CXLMemoryPool::Free(ptr=%p, size=%lu)\n", buffer, size);
     // we dont to free on a bump alloc for now
-    bytes_allocated_ -= size;
+    // bytes_allocated_ -= size;
+  }
+
+  void Reset() {
+    printf("CXLMemoryPool::Reset()\n");
+    segment_->bump_alloc_reset();
+    bytes_allocated_ = 0;
   }
 
   int64_t total_bytes_allocated() const override {
