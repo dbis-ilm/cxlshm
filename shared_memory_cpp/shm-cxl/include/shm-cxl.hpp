@@ -6,6 +6,7 @@
 #include <shm_cxl.h>
 
 // Primitives
+Cacheline read_cacheline_sync(Cacheline *ptr);
 void range_flush(void *, uint64_t);
 void range_flush_sync(void *, uint64_t);
 void range_invalidate(void *, uint64_t);

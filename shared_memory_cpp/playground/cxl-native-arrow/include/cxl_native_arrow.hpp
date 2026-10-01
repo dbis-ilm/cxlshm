@@ -47,7 +47,7 @@ inline void encode(const arrow::ArrayData &d, CXLSharedSegment *seg,
           seg->to_offset(reinterpret_cast<Cacheline *>(buffer_data_ptr)));
       w.push_back(static_cast<uint64_t>(b->size()));
 
-      printf("encode() -> buffer at %p (size: %lu b)\n", buffer_data_ptr,
+      printf("encode() -> buffer at %p (size: %zu b)\n", buffer_data_ptr,
              b->size());
       range_flush(buffer_data_ptr, b->size());
     } else {
@@ -163,7 +163,7 @@ inline SegmentOffset share(std::shared_ptr<arrow::RecordBatch> batch,
   const auto required_bytes = (8 + 4 + bufferOffsets.size()) * sizeof(uint64_t);
   const auto cxl_mem_block = seg->bump_alloc(required_bytes);
 
-  printf("share() -> offsets at vaddr %p (offset = %lu)\n", cxl_mem_block,
+  printf("share() -> offsets at vaddr %p (offset = %zu)\n", cxl_mem_block,
          seg->to_offset(cxl_mem_block));
   uint64_t *dst = reinterpret_cast<uint64_t *>(cxl_mem_block);
   // Header cacheline
@@ -201,7 +201,7 @@ inline SegmentOffset share(std::shared_ptr<arrow::RecordBatch> batch,
 inline arrow::Result<std::shared_ptr<arrow::RecordBatch>>
 from_shared(SegmentOffset offset, CXLSharedSegment *seg) {
   const auto *block = reinterpret_cast<const uint64_t *>(seg->to_ptr(offset));
-  printf("from_shared() -> offsets at vaddr %p (offset = %lu)\n", block,
+  printf("from_shared() -> offsets at vaddr %p (offset = %zu)\n", block,
          offset);
 
   // invalidate the first cacheline which contains the actual information

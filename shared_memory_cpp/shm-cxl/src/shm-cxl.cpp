@@ -7,6 +7,10 @@
 #include <shm_cxl.h>
 
 // Primitives
+Cacheline read_cacheline_sync(Cacheline *ptr) {
+   return cxl_read_cacheline_sync(ptr);
+}
+
 void range_flush(void *ptr, uint64_t len) {
   cxl_shared_segment_flush_range(ptr, len);
 }

@@ -124,6 +124,8 @@ struct Cacheline *cxl_shared_segment_offset_to_ptr(CXLSharedSegmentHandle *handl
  */
 void cxl_shared_segment_create_object(CXLSharedSegmentHandle *handle, uintptr_t object_id);
 
+struct Cacheline cxl_read_cacheline_sync(const struct Cacheline *addr);
+
 void cxl_shared_segment_flush_range(const void *ptr, uintptr_t len_bytes);
 
 void cxl_shared_segment_flush_range_sync(const void *ptr, uintptr_t len_bytes);
