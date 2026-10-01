@@ -20,7 +20,7 @@ constexpr uint64_t NULL_BUF = UINT64_MAX;
 
 constexpr uint64_t MAGIC = 0x56019;
 
-void encode(const arrow::ArrayData &d, CXLSharedSegment *seg,
+inline void encode(const arrow::ArrayData &d, CXLSharedSegment *seg,
             std::vector<uint64_t> &w) {
   w.push_back(d.length);
   w.push_back(d.null_count.load());
@@ -74,7 +74,7 @@ struct Decoder {
       int64_t size = static_cast<int64_t>(take());
       d->buffers[i] = (off == NULL_BUF)
                           ? nullptr
-                          : arrow::Buffer::Wrap(seg->to_ptr(off), size);
+                          : arrow::Buffer::Wrap(reinterpret_cast<uint8_t*>(seg->to_ptr(off)), size);
     }
 
     size_t nchild = take();
@@ -124,33 +124,40 @@ inline SegmentOffset share(std::shared_ptr<arrow::RecordBatch> batch,
   // We use the arrow IPC traversal to get the schema
   auto schema_buf =
       arrow::ipc::SerializeSchema(*batch->schema(), cxl_pool).ValueOrDie();
+  // TODO this gets dropped to early...
+  // Would be fixed if the actual schema buffer is directly allocated on CXL like the column buffers.
 
   // Collect all buffer
-  std::vector<uint64_t> w;
+  std::vector<uint64_t> bufferOffsets;
   for (int i = 0; i < batch->num_columns(); ++i) {
-    encode(*batch->column_data(i), seg, w);
+    encode(*batch->column_data(i), seg, bufferOffsets);
   }
 
   auto schema_addr = schema_buf->data();
   range_flush(reinterpret_cast<Cacheline *>(const_cast<uint8_t *>(schema_addr)), schema_buf->size());
 
   // Allocate CXL memory to place offsets
-  // Size: Header + SchemaSize+Len + BufferCount+Offset for each
-  const auto required_bytes = (4 + w.size()) * sizeof(uint64_t);
+  // Size: Fixed -> Magic + SchemaPtr + SchemaLen + NumRows + bufferOffsetsLen + 1 * bufferoffset
+  const auto required_bytes = (5 + bufferOffsets.size()) * sizeof(uint64_t);
   const auto cxl_mem_block = seg->bump_alloc(required_bytes);
 
   printf("share() -> offsets at vaddr %p (offset = %lu)\n", cxl_mem_block, seg->to_offset(cxl_mem_block));
   uint64_t *dst = reinterpret_cast<uint64_t *>(cxl_mem_block);
   dst[0] = MAGIC;
+
+  // TODO split this into two parts.
+  // First is only Magic + size
+  // Second is the actual payloads
+
   // Schema pointer and size
   dst[1] = schema_buf->size();
   dst[2] = seg->to_offset(
       reinterpret_cast<Cacheline *>(const_cast<uint8_t *>(schema_addr)));
   // Data buffers
   dst[3] = batch->num_rows();
-  dst[4] = w.size();
-  for (size_t i = 0; i < w.size(); ++i) {
-    dst[5 + i] = w[i];
+  dst[4] = bufferOffsets.size();
+  for (size_t i = 0; i < bufferOffsets.size(); ++i) {
+    dst[5 + i] = bufferOffsets[i];
   }
   // TODO Maybe add CRC over the range here?
 
