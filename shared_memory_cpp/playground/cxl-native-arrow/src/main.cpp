@@ -6,6 +6,7 @@
 
 #include <arrow/api.h>
 #include <arrow/memory_pool.h>
+#include <arrow/pretty_print.h>
 
 #include "cxl_arrow_pool.hpp"
 #include "cxl_native_arrow.hpp"
@@ -34,12 +35,12 @@ int main() {
       std::cerr << "finish failed\n";
       return 1;
     }
-    std::cout << "bytes via pool: " << cxl_shared_pool.bytes_allocated() << std::endl;
-    std::cout << "total allocations: " << cxl_shared_pool.num_allocations() << std::endl;
+    std::cout << "bytes via pool: " << cxl_shared_pool.bytes_allocated() << " total allocations: " << cxl_shared_pool.num_allocations() << std::endl;
 
     auto batch = arrow::RecordBatch::Make(schema, array->length(), {array});
 
-    std::cout << "rows: " << batch->num_rows() << std::endl;
+    arrow::PrettyPrintOptions po;
+    ARROW_CHECK_OK(arrow::PrettyPrint(*batch, po, &std::cout));
 
     auto ref = cxl_batch::share(batch, &segment, &cxl_shared_pool);
 
@@ -58,7 +59,8 @@ int main() {
     auto batch = cxl_batch::from_shared(offset.d[0], &segment).ValueOrDie();
 
     // Read from CXL
-    std::cout << "rows: " << batch->num_rows() << std::endl;
+    arrow::PrettyPrintOptions po;
+    ARROW_CHECK_OK(arrow::PrettyPrint(*batch, po, &std::cout));
 
     segment.barrier_all();
   }

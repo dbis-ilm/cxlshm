@@ -11,6 +11,9 @@ void range_flush_sync(void *, uint64_t);
 void range_invalidate(void *, uint64_t);
 void range_invalidate_sync(void *, uint64_t);
 
+void print_cachelines(const uint8_t*, size_t);
+void print_cachelines(const uint64_t*, size_t);
+
 class CXLSharedSegment {
 public:
   CXLSharedSegment();

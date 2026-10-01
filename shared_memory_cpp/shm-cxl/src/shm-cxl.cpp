@@ -1,7 +1,10 @@
 // shm-cxl.cpp
 
-#include "shm_cxl.h"
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
 #include <shm-cxl.hpp>
+#include <shm_cxl.h>
 
 // Primitives
 void range_flush(void *ptr, uint64_t len) {
@@ -15,6 +18,31 @@ void range_invalidate(void *ptr, uint64_t len) {
 }
 void range_invalidate_sync(void *ptr, uint64_t len) {
   cxl_shared_segment_invalidate_range_sync(ptr, len);
+}
+
+void print_cachelines(const uint8_t *data, size_t len) {
+  constexpr size_t CL = 64;
+
+  for (size_t off = 0; off < len; off += CL) {
+    size_t n = std::min(CL, len - off);
+
+    printf("[%4zu] ", off);
+    for (size_t i = 0; i < n; ++i)
+      printf("%02x ", data[off + i]);
+    printf("\n");
+  }
+}
+void print_cachelines(const uint64_t *data, size_t n) {
+  constexpr size_t WORDS_PER_CL = 64 / sizeof(uint64_t);
+
+  for (size_t i = 0; i < n; i += WORDS_PER_CL) {
+    size_t count = std::min(WORDS_PER_CL, n - i);
+
+    printf("[%4zu] ", i * sizeof(uint64_t));
+    for (size_t j = 0; j < count; ++j)
+      printf("%016lx ", data[i + j]);
+    printf("\n");
+  }
 }
 
 // Segment specifics
