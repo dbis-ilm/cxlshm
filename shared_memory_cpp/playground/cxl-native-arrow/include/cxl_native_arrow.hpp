@@ -30,10 +30,12 @@ void encode(const arrow::ArrayData &d, CXLSharedSegment *seg,
     if (b) {
       // TODO is b->size() == 0 a valid edge case we need to handle?
       auto buffer_data_ptr = const_cast<uint8_t *>(b->data());
-      printf("encode() | buffer at %p \n", buffer_data_ptr);
       w.push_back(
           seg->to_offset(reinterpret_cast<Cacheline *>(buffer_data_ptr)));
       w.push_back(static_cast<uint64_t>(b->size()));
+
+      printf("encode() | buffer at %p (size: %lu)\n", buffer_data_ptr, b->size());
+      range_flush(buffer_data_ptr, b->size());
     } else {
       w.push_back(NULL_BUF);
       w.push_back(0);
@@ -130,6 +132,7 @@ inline SegmentOffset share(std::shared_ptr<arrow::RecordBatch> batch,
   }
 
   auto schema_addr = schema_buf->data();
+  range_flush(reinterpret_cast<Cacheline *>(const_cast<uint8_t *>(schema_addr)), schema_buf->size());
 
   // Allocate CXL memory to place offsets
   // Size: Header + SchemaSize+Len + BufferCount+Offset for each
@@ -144,12 +147,12 @@ inline SegmentOffset share(std::shared_ptr<arrow::RecordBatch> batch,
   dst[2] = seg->to_offset(
       reinterpret_cast<Cacheline *>(const_cast<uint8_t *>(schema_addr)));
   // Data buffers
-  dst[3] = w.size();
+  dst[3] = batch->num_rows();
+  dst[4] = w.size();
   for (size_t i = 0; i < w.size(); ++i) {
-    dst[4 + i] = w[i];
+    dst[5 + i] = w[i];
   }
   // TODO Maybe add CRC over the range here?
-  printf("%lu %lu %lu %lu %lu %lu \n", dst[-1], dst[0], dst[1], dst[2], dst[3], dst[4]);
 
   // Flush all cachelines and fence to await completion
   range_flush_sync(dst, required_bytes);
@@ -170,22 +173,23 @@ from_shared(SegmentOffset offset, CXLSharedSegment *seg) {
   // invalidate the first cacheline which contains the actual information
   range_invalidate_sync(reinterpret_cast<void*>(const_cast<uint64_t*>(block)), 1);
 
-  printf("%lu %lu %lu %lu %lu %lu \n", block[-1], block[0], block[1], block[2], block[3], block[4]);
   if (block[0] != MAGIC) {
     return arrow::Status::Invalid("bad magic");
   }
 
-  const int64_t num_rows = static_cast<int64_t>(block[1]);
-  const uint64_t schema_len = block[2];
-  const uint64_t n_words = block[3];
-  const auto *schema_bytes = reinterpret_cast<const uint8_t *>(block + 4);
-  const uint64_t *words = block + 5; //+ detail::up8(schema_len) / 8;
-
+  // Reconstruct schema
+  const uint64_t schema_len = block[1];
+  auto schema_ptr = reinterpret_cast<void*>(seg->to_ptr(block[2]));
+  range_invalidate_sync(schema_ptr, schema_len);
   arrow::io::BufferReader in(
-      std::make_shared<arrow::Buffer>(schema_bytes, schema_len));
+      std::make_shared<arrow::Buffer>(reinterpret_cast<uint8_t*>(schema_ptr), schema_len));
   arrow::ipc::DictionaryMemo memo;
   ARROW_ASSIGN_OR_RAISE(auto schema, arrow::ipc::ReadSchema(&in, &memo));
 
+  // Reconstrucr buffers
+  const int64_t num_rows = static_cast<int64_t>(block[3]);
+  const uint64_t n_words = block[4];
+  const uint64_t *words = block + 5; //+ detail::up8(schema_len) / 8;
   Decoder dec{words, words + n_words, seg};
   std::vector<std::shared_ptr<arrow::Array>> cols(schema->num_fields());
   for (int i = 0; i < schema->num_fields(); ++i) {
