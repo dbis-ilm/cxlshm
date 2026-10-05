@@ -1,9 +1,11 @@
 //! The C API for CXL communication primitives
 //!
 
+use crate::c_api::CXLSharedSegmentHandle;
+use crate::com::reduce::ReduceOp;
+use crate::com::reduce::all_reduce_sync_barrier;
 use crate::core::Cacheline;
 use crate::cxl_v2::CXLSharedMemSegment;
-use crate::c_api::CXLSharedSegmentHandle;
 
 // <<---------------------------------------->>
 // Default Segment Barrier
@@ -25,7 +27,10 @@ pub extern "C" fn cxl_shared_segment_barrier_all(handle: *mut CXLSharedSegmentHa
 
 /// Sends a IPC message to all expected hosts
 #[unsafe(no_mangle)]
-pub extern "C" fn cxl_shared_segment_ipc_broadcast_cl(handle: *mut CXLSharedSegmentHandle, payload: &Cacheline){
+pub extern "C" fn cxl_shared_segment_ipc_broadcast_cl(
+    handle: *mut CXLSharedSegmentHandle,
+    payload: &Cacheline,
+) {
     assert!(
         !handle.is_null(),
         "null handle passed to cxl_shm_ipc_send_cl"
@@ -43,4 +48,24 @@ pub extern "C" fn cxl_shared_segment_ipc_recv_cl(handle: *mut CXLSharedSegmentHa
     );
     let segment = unsafe { &mut *(handle as *mut CXLSharedMemSegment) };
     segment.com.ipc.await_any_msg(None).unwrap().1
+}
+
+// <<---------------------------------------->>
+// AllReduce
+// <<---------------------------------------->>
+
+///
+#[unsafe(no_mangle)]
+pub extern "C" fn cxl_shared_segment_all_reduce(
+    handle: *mut CXLSharedSegmentHandle,
+    base_cl: *mut Cacheline,
+    local: Cacheline,
+    op: ReduceOp,
+) -> Cacheline {
+    assert!(
+        !handle.is_null(),
+        "null handle passed to cxl_shm_ipc_recv_cl"
+    );
+    let segment = unsafe { &mut *(handle as *mut CXLSharedMemSegment) };
+    all_reduce_sync_barrier(segment, base_cl, local, op)
 }

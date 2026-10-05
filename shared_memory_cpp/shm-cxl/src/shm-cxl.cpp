@@ -102,3 +102,8 @@ void CXLSharedSegment::broadcast_cacheline(Cacheline *cl) {
 Cacheline CXLSharedSegment::recv_cacheline() {
   return cxl_shared_segment_ipc_recv_cl(handle_);
 }
+
+// Reduce
+Cacheline CXLSharedSegment::all_reduce_min(Cacheline* base_cl, Cacheline local) {
+    return cxl_shared_segment_all_reduce(handle_, base_cl, local, U64_0_Min);
+}

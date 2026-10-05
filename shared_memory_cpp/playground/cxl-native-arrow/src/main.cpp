@@ -1,7 +1,7 @@
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
-#include <chrono>
 
 #include <shm-cxl.hpp>
 
@@ -15,11 +15,12 @@
 #include "shm_cxl.h"
 #include "tests.hpp"
 
-void timed_section(std::chrono::time_point<std::chrono::steady_clock> t0, std::string name){
-    double ms = std::chrono::duration<double, std::milli>(
-                    std::chrono::steady_clock::now() - t0)
-                    .count();
-    std::cout << name << " took " << std::fixed << ms << " ms" << std::endl;
+void timed_section(std::chrono::time_point<std::chrono::steady_clock> t0,
+                   std::string name) {
+  double ms = std::chrono::duration<double, std::milli>(
+                  std::chrono::steady_clock::now() - t0)
+                  .count();
+  std::cout << name << " took " << std::fixed << ms << " ms" << std::endl;
 }
 
 int main() {
@@ -53,6 +54,7 @@ int main() {
     segment.barrier_all();
 
     bool ok = true;
+    Cacheline global_result;
     std::shared_ptr<arrow::RecordBatch> batch;
     auto t0 = std::chrono::steady_clock::now();
 
@@ -79,10 +81,11 @@ int main() {
       timed_section(t0, "share");
 
       // --- AllReduce result
-      // IPC await results?
+    global_result =
+          segment.all_reduce_min(reduction_cl, {.d = {ok, 0, 0, 0, 0, 0, 0, 0}});
     } else {
       try {
-          // -- Await sync
+        // -- Await sync
         segment.barrier_all();
         auto coord = read_cacheline_sync(coordination_cl);
         if (coord.d[0] != t.id) {
@@ -109,9 +112,11 @@ int main() {
         std::cerr << e.what() << "\n";
       }
       // --- AllReduce result
-      // // IPC send result?
+       global_result =
+          segment.all_reduce_min(reduction_cl, {.d = {ok, 0, 0, 0, 0, 0, 0, 0}});
     }
 
+    ok = global_result.d[0] == 0;
     double ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0)
                     .count();

@@ -63,6 +63,11 @@ typedef struct __attribute__((aligned(64))) Cacheline {
 
 #define DEFAULT_DEVDAX_MEM_SIZE (256 << 30)
 
+typedef enum ReduceOp {
+  U64_0_Max,
+  U64_0_Min,
+} ReduceOp;
+
 typedef struct CXLDev {
   struct Cacheline *ptr;
   uintptr_t size;
@@ -146,6 +151,14 @@ void cxl_shared_segment_ipc_broadcast_cl(CXLSharedSegmentHandle *handle,
  * Blocks until any message has been recieved
  */
 struct Cacheline cxl_shared_segment_ipc_recv_cl(CXLSharedSegmentHandle *handle);
+
+/**
+ *
+ */
+struct Cacheline cxl_shared_segment_all_reduce(CXLSharedSegmentHandle *handle,
+                                               struct Cacheline *base_cl,
+                                               struct Cacheline local,
+                                               enum ReduceOp op);
 
 /**
  * Creates a lock at the given address.

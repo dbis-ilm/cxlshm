@@ -40,6 +40,9 @@ public:
   void broadcast_cacheline(Cacheline *);
   Cacheline recv_cacheline();
 
+  // Reduce
+  Cacheline all_reduce_min(Cacheline*, Cacheline);
+
 private:
   CXLSharedSegmentHandle *handle_ = NULL;
   CXLMemAllocBumpHandle *bump_handle_ = NULL;
