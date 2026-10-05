@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <chrono>
 
 #include <shm-cxl.hpp>
 
@@ -14,10 +15,21 @@
 #include "shm_cxl.h"
 #include "tests.hpp"
 
+void timed_section(std::chrono::time_point<std::chrono::steady_clock> t0, std::string name){
+    double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0)
+                    .count();
+    std::cout << name << " took " << std::fixed << ms << " ms" << std::endl;
+}
+
 int main() {
   auto segment = CXLSharedSegment();
+  // cacheline to coordinate
   auto coordination_cl = segment.next_free_cl();
-  auto start = coordination_cl + 1;
+  // a few cachelines for reduction
+  auto reduction_cl = coordination_cl + 1;
+  // The rest
+  auto start = coordination_cl + 10;
   size_t total = 1ULL << 32;
 
   bool leader = segment.is_leader();
@@ -41,39 +53,54 @@ int main() {
     segment.barrier_all();
 
     bool ok = true;
+    std::shared_ptr<arrow::RecordBatch> batch;
+    auto t0 = std::chrono::steady_clock::now();
+
     if (leader) {
+      // --- Build step
+      batch = t.build(&pool);
+      timed_section(t0, "Build");
 
-      auto batch = t.build(&pool);
-      arrow::PrettyPrintOptions po;
-      ARROW_CHECK_OK(arrow::PrettyPrint(*batch, po, &std::cout));
+      // --- Verify
       uint64_t h = batch_hash(batch.get());
+      timed_section(t0, "verify");
 
+      // --- Share prep
       Cacheline test_state{.d = {t.id, h, 0, 0, 0, 0, 0, 0}};
       *coordination_cl = test_state;
       range_flush(coordination_cl, 64);
       segment.barrier_all();
+      timed_section(t0, "share prep");
 
+      // --- Share
       auto ref = cxl_batch::share(batch, &segment, &pool);
       Cacheline cl{.d = {ref, h, 0, 0, 0, 0, 0, 0}};
       segment.broadcast_cacheline(&cl);
+      timed_section(t0, "share");
 
+      // --- AllReduce result
       // IPC await results?
     } else {
       try {
+          // -- Await sync
         segment.barrier_all();
         auto coord = read_cacheline_sync(coordination_cl);
         if (coord.d[0] != t.id) {
           throw std::runtime_error("Test ID mismatch");
         }
+        timed_section(t0, "await sync");
 
+        // -- Msg await
         auto cl = segment.recv_cacheline();
+        timed_section(t0, "msg await");
 
-        auto batch = cxl_batch::from_shared(cl.d[0], &segment).ValueOrDie();
+        // --- From shared
+        batch = cxl_batch::from_shared(cl.d[0], &segment).ValueOrDie();
+        timed_section(t0, "from shared");
 
-        arrow::PrettyPrintOptions po;
-        ARROW_CHECK_OK(arrow::PrettyPrint(*batch, po, &std::cout));
-
+        // --- Verify
         uint64_t h = batch_hash(batch.get());
+        timed_section(t0, "verify");
         if (h != coord.d[1]) {
           throw std::runtime_error("hash mismatch");
         }
@@ -81,11 +108,24 @@ int main() {
         ok = false;
         std::cerr << e.what() << "\n";
       }
-      // IPC send result?
+      // --- AllReduce result
+      // // IPC send result?
     }
-    std::cout << (ok ? "PASS " : "FAIL ") << t.name << "\n";
-    if (!ok)
+
+    double ms = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - t0)
+                    .count();
+    std::cout << (ok ? "PASS " : "FAIL ") << t.name << "  (" << std::fixed << ms
+              << " ms, " << (leader ? "leader" : "follower") << ")\n";
+
+    if (!ok) {
       failed++;
+      if (batch) {
+        std::cerr << "--- " << t.name << " ---\n";
+        arrow::PrettyPrintOptions po;
+        (void)arrow::PrettyPrint(*batch, po, &std::cerr);
+      }
+    }
   }
   return failed;
 }
