@@ -116,7 +116,7 @@ int main() {
           segment.all_reduce_min(reduction_cl, {.d = {ok, 0, 0, 0, 0, 0, 0, 0}});
     }
 
-    ok = global_result.d[0] == 0;
+    ok = global_result.d[0] == 1;
     double ms = std::chrono::duration<double, std::milli>(
                     std::chrono::steady_clock::now() - t0)
                     .count();
