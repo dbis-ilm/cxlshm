@@ -10,8 +10,8 @@ use shm_cxl::core::host::LEADER_ID;
 use shm_cxl::core::host::get_machine_id;
 use shm_cxl::cxl::CXLSharedState;
 use shm_cxl::cxl_v2::CXLSizedObject;
-use shm_cxl::mutex::common::CXLMutex;
-use shm_cxl::mutex::common::TreesLock;
+use shm_cxl::mutex::CXLMutex;
+use shm_cxl::mutex::TreesLock;
 use shm_cxl::mutex::n_host::{BakeryLock, TournamentPetersonLock};
 use shm_cxl::mutex::two_host::PetersonLock;
 use shm_cxl::{

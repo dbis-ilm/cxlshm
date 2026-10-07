@@ -5,6 +5,7 @@ members = [
     "playground/test/lock",
     "playground/test/pipe",
     "playground/test/barrier",
+    "playground/test/llfree",
     "playground/dimes2026",
     "playground/cidr2027",
     "playground/asplos2027/cxl-tun",
@@ -24,5 +25,3 @@ members = [
     #"playground/datafusion/distributed_hash_join",
 ]
 resolver = "2"
-
-[patch."https://codeberg.org/Laur1n/cxl-llfree-rs.git"]

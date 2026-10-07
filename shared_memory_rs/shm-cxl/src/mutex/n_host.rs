@@ -3,10 +3,10 @@ use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_writ
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_sync;
-use crate::mutex::common::CXLMutex;
-use llfree::TreesLock;
+use crate::mutex::CXLMutex;
 use log::{debug, trace};
 use std::panic;
+use super::TreesLock;
 
 ///
 /// N Host Locks
@@ -464,7 +464,7 @@ mod test_nhost {
     use super::*;
     use crate::core::{Cacheline, cl_set_sync, cxl_read_cacheline_sync};
     use crate::{core::host, cxl_write_sync, utils::open_test_cxl_dev};
-    use llfree::TreesLock;
+    use crate::mutex::TreesLock;
     use std::thread;
 
     #[test]

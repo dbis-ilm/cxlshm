@@ -14,6 +14,8 @@ pub mod mutex;
 pub mod allocator;
 pub use allocator_api2;
 
+pub use llfree;
+
 /// Generic utilities that could use some cleanup
 pub mod utils;
 

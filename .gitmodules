@@ -1,0 +1,3 @@
+[submodule "llfree-rs"]
+	path = llfree-rs
+	url = https://spp2377-git.uos.de/proj/parperos/llfree-rs.git
