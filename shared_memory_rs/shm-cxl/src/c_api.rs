@@ -38,9 +38,9 @@ pub type CXLSharedSegmentHandle = std::ffi::c_void;
 pub extern "C" fn cxl_shared_segment_create(
     base_cl: *mut Cacheline,
     size: usize,
+    opts: SharedMemSegmentOptions,
 ) -> *mut CXLSharedSegmentHandle {
-    let def_opts = SharedMemSegmentOptions::default_no_mem();
-    let segment = create_shared_memory_segment(base_cl, size, def_opts);
+    let segment = create_shared_memory_segment(base_cl, size, opts);
 
     Box::into_raw(Box::new(segment)) as *mut CXLSharedSegmentHandle
 }

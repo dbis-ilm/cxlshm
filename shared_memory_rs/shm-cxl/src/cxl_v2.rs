@@ -135,7 +135,7 @@ pub struct SharedMemSegmentOptions {
 
     pub com: ComOptions,
 
-    pub mem: Option<MemOptions>,
+    pub mem: MemOptions,
 }
 impl SharedMemSegmentOptions {
     fn hosts_from_env_or_default(self) -> Self {
@@ -145,19 +145,16 @@ impl SharedMemSegmentOptions {
             .unwrap();
         self.with_hosts(num_hosts)
     }
+    /// Default options contain:
+    /// Com:
+    ///     Barrier
+    ///     Lock
+    /// Mem:
+    ///     None
     pub fn default() -> Self {
         let s = SharedMemSegmentOptions {
             com: ComOptions::default(),
-            mem: Some(MemOptions::default()),
-            num_hosts: 0, // invalid here cuz we need to set using the with_hosts so its set correctly in all places
-        };
-        s.hosts_from_env_or_default()
-    }
-    /// Default but without any mem related capabilities
-    pub fn default_no_mem() -> Self {
-        let s = SharedMemSegmentOptions {
-            com: ComOptions::default(),
-            mem: None,
+            mem: MemOptions::default(),
             num_hosts: 0, // invalid here cuz we need to set using the with_hosts so its set correctly in all places
         };
         s.hosts_from_env_or_default()
@@ -173,7 +170,7 @@ impl SharedMemSegmentOptions {
         self
     }
     pub fn with_mem_opts(mut self, mem_opts: MemOptions) -> Self {
-        self.mem = Some(mem_opts);
+        self.mem = mem_opts;
         self
     }
 
@@ -185,7 +182,7 @@ impl SharedMemSegmentOptions {
 
 impl CXLSizedObject for SharedMemSegmentOptions {
     fn required_cachelines(&self) -> usize {
-        self.com.required_cachelines() + self.mem.map_or(0, |m|{m.required_cachelines()})
+        self.com.required_cachelines() + self.mem.required_cachelines()
     }
 }
 
@@ -266,7 +263,7 @@ pub fn create_shared_memory_segment(
         let com = ComManager::init(next_cl, options, &context);
 
         // Init mem
-        let mem = if options.mem.is_some() {
+        let mem = if options.mem.is_enabled() {
             next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
             Some(MemManager::init(next_cl, options))
         } else {
@@ -292,7 +289,7 @@ pub fn create_shared_memory_segment(
         let com = ComManager::from_cl_sync(next_cl, options).unwrap();
 
         // Init mem
-        let mem = if options.mem.is_some() {
+        let mem = if options.mem.is_enabled() {
             next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
             Some(MemManager::from_cl_sync(next_cl, options).unwrap())
         } else {

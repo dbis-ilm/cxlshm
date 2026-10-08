@@ -48,6 +48,7 @@ pub fn set_global_barrier(b: CXLBarrier) {
 // CXLBarrierOptions
 // ------------------------------------------------------
 
+#[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct CXLBarrierOptions {
     pub registered_hosts: usize,

@@ -63,6 +63,18 @@ typedef struct __attribute__((aligned(64))) Cacheline {
 
 #define DEFAULT_DEVDAX_MEM_SIZE (256 << 30)
 
+typedef enum CXLMutexVariant {
+  TournamentPeterson,
+  Bakery,
+} CXLMutexVariant;
+
+typedef enum CXLAllocVariant {
+  NoAlloc,
+  Bump,
+  BitMap,
+  LLfree,
+} CXLAllocVariant;
+
 typedef enum ReduceOp {
   U64_0_Max,
   U64_0_Min,
@@ -74,6 +86,59 @@ typedef struct CXLDev {
 } CXLDev;
 
 typedef void CXLSharedSegmentHandle;
+
+typedef struct CXLBarrierOptions {
+  uintptr_t registered_hosts;
+} CXLBarrierOptions;
+
+typedef struct CXLRBParams {
+  uintptr_t capacity;
+  uintptr_t slot_size_cl;
+} CXLRBParams;
+
+typedef struct CXLIpcOptions {
+  uintptr_t hosts;
+  struct CXLRBParams rb_opts;
+} CXLIpcOptions;
+
+typedef struct PipeOptions {
+  struct CXLRBParams rb_opts;
+} PipeOptions;
+
+typedef struct MutexOptions {
+  uintptr_t hosts;
+  enum CXLMutexVariant variant;
+} MutexOptions;
+
+typedef struct NamedPipeOptions {
+  uintptr_t pipe_count;
+  struct PipeOptions pipe_opts;
+  struct MutexOptions lock_opts;
+} NamedPipeOptions;
+
+typedef struct ComOptions {
+  struct CXLBarrierOptions barrier_opts;
+  struct CXLIpcOptions ipc_opts;
+  bool include_named_pipes;
+  struct NamedPipeOptions named_pipe_options;
+} ComOptions;
+
+typedef struct MemOptions {
+  uintptr_t size_cl;
+  enum CXLAllocVariant alloc;
+} MemOptions;
+
+/**
+ *Options used when creating a CXL Shared Memomry Segment.
+ *
+ * If `num_hosts` is not set it will be derived from the CXL_NUM_HOSTS env var if that is set.
+ *
+ */
+typedef struct SharedMemSegmentOptions {
+  uintptr_t num_hosts;
+  struct ComOptions com;
+  struct MemOptions mem;
+} SharedMemSegmentOptions;
 
 typedef uint64_t SegmentOffset;
 
@@ -106,7 +171,9 @@ struct CXLDev open_cxl_daxdev_default(void);
  * - internal lock
  * -
  */
-CXLSharedSegmentHandle *cxl_shared_segment_create(struct Cacheline *base_cl, uintptr_t size);
+CXLSharedSegmentHandle *cxl_shared_segment_create(struct Cacheline *base_cl,
+                                                  uintptr_t size,
+                                                  struct SharedMemSegmentOptions opts);
 
 void cxl_shared_segment_destroy(CXLSharedSegmentHandle *handle);
 

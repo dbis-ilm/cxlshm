@@ -27,6 +27,7 @@ use std::sync::Arc;
 pub const DEFAULT_RING_CAPACITY: usize = 128;
 pub const DEFAULT_SLOT_SIZE: usize = 1;
 
+#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct CXLRBParams {
     pub capacity: usize,     // How many slots are available

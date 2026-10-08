@@ -11,7 +11,7 @@ use log::{debug, info};
 
 fn main() {
     let (dev, size) = shm_cxl::utils::open_test_cxl_dev();
-    let options = SharedMemSegmentOptions::default_no_mem();
+    let options = SharedMemSegmentOptions::default();
     let segment = create_shared_memory_segment(dev, size, options);
 
     debug!("CXL Range {:?} - {:?}", segment.base_cl, unsafe {

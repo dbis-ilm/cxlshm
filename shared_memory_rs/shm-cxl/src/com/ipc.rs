@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 // CXLIpcOptions
 // ------------------------------------------------------
 
+#[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct CXLIpcOptions {
     // How many hosts are expected
