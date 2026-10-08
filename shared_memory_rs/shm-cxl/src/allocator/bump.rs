@@ -85,7 +85,7 @@ impl CXLBumpAlloc {
     }
 
     ///Reconstruct from shared memory at `base_cl`.
-    pub fn from_cl_sync(base_cl: *mut Cacheline) -> Option<Self> {
+    pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
         cxl_typed_from_cl_sync(base_cl, |_meta| {
             let lock_cl = unsafe { base_cl.add(1) };
             let lock = CXLMutexImpl::from_cl_sync(lock_cl).unwrap();
@@ -185,7 +185,7 @@ mod test {
             "Required cachelines calculation broken"
         );
 
-        let b = CXLBumpAlloc::from_cl_sync(base).expect("from_cl_sync failed");
+        let b = CXLBumpAlloc::from_cl(base).expect("from_cl_sync failed");
         let mut mb = b.read_meta();
         Cacheline::print_hex(&mut mb);
         assert_eq!(

@@ -20,7 +20,10 @@ cbindgen = "0.29.4"
 
 [features]
 default = []
+# Includes timer in primitives
 metric-timer = []
+# Activates the llfree cxl variant which is include as a submodule from a different repo.
+alloc-llfree = []
 
 [lib]
 crate-type = ["rlib", "cdylib"]

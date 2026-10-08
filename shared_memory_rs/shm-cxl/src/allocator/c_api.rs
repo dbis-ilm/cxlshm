@@ -5,9 +5,11 @@ use crate::allocator::bump::CXLBumpAlloc;
 use crate::core::CACHELINE_SIZE;
 use crate::core::Cacheline;
 
+// Bump Alloc API.
+
 pub type CXLMemAllocBumpHandle = std::ffi::c_void;
 
-///
+/// Turns the given memory range in bytes starting from base_cl into allocateable memory using the cxl_mm_bump_* API.
 #[unsafe(no_mangle)]
 pub extern "C" fn cxl_mm_bump_create(
     base_cl: *mut Cacheline,
@@ -24,10 +26,10 @@ pub extern "C" fn cxl_mm_bump_create(
     Box::into_raw(Box::new(alloc)) as *mut CXLMemAllocBumpHandle
 }
 
-///
+/// Expects a CXLBumpAlloc at base_cl creating a valid handle on success.
 #[unsafe(no_mangle)]
 pub extern "C" fn cxl_mm_bump_attach(base_cl: *mut Cacheline) -> *mut CXLMemAllocBumpHandle {
-    let alloc = CXLBumpAlloc::from_cl_sync(base_cl).unwrap();
+    let alloc = CXLBumpAlloc::from_cl(base_cl).unwrap();
 
     Box::into_raw(Box::new(alloc)) as *mut CXLMemAllocBumpHandle
 }
@@ -43,7 +45,7 @@ pub extern "C" fn cxl_mm_bump_alloc(
     alloc.allocate(cachelines)
 }
 
-/// Reset all allocated memory
+/// Reset all allocated memory.
 #[unsafe(no_mangle)]
 pub extern "C" fn cxl_mm_bump_reset(handle: *mut CXLMemAllocBumpHandle) {
     assert!(!handle.is_null(), "null handle passed to cxl_mm_bump_alloc");

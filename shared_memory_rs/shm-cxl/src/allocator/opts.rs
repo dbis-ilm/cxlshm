@@ -1,9 +1,12 @@
 use crate::allocator::bump::CXLBumpAlloc;
-use crate::allocator::opts::CXLAllocVariant::{Bump, LLfree};
-use crate::allocator::opts::{CXLAllocVariant::BitMap, CXLAllocVariant::None};
+#[cfg(feature = "alloc-llfree")]
+use crate::allocator::opts::CXLAllocVariant::LLfree;
+use crate::allocator::opts::CXLAllocVariant::{BitMap, Bump};
 use crate::allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc};
 use crate::core::Cacheline;
-use crate::cxl::{CXLSharedState, cxl_new_sized_obj, cxl_typed_get_size_cl};
+use crate::cxl::{
+    CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync, cxl_typed_get_size_cl,
+};
 use crate::cxl_v2::{CXLSizedObject, SharedMemSegmentOptions};
 
 // ------------------------------------------------------
@@ -12,23 +15,14 @@ use crate::cxl_v2::{CXLSizedObject, SharedMemSegmentOptions};
 
 #[derive(Debug, Clone, Copy)]
 pub struct MemOptions {
-    pub enable: bool,
     size_cl: usize, // Indicates how many cachelines are under control of the MemoryManager
     alloc: CXLAllocVariant,
 }
 impl MemOptions {
     pub fn default() -> Self {
         MemOptions {
-            enable: true,
             size_cl: CXL_ALLOC_MIN_SIZE,
             alloc: BitMap,
-        }
-    }
-    pub fn with_no_mem() -> Self {
-        MemOptions {
-            enable: false,
-            size_cl: 0,
-            alloc: None,
         }
     }
     pub fn with_allocator(mut self, alloc: CXLAllocVariant) -> Self {
@@ -45,9 +39,9 @@ impl CXLSizedObject for MemOptions {
 
 #[derive(Debug, Clone, Copy)]
 pub enum CXLAllocVariant {
-    None,
     Bump,
     BitMap,
+    #[cfg(feature = "alloc-llfree")]
     LLfree,
 }
 
@@ -55,34 +49,40 @@ pub enum CXLAllocVariant {
 // MemManager
 // ------------------------------------------------------
 
+#[derive(Debug, Clone, Copy)]
 pub struct MemManager {
     //
     base_cl: *mut Cacheline,
 
-    pub alloc: CXLBitMapAlloc,
+    pub alloc: CXLAllocVariant,
 
     pub options: SharedMemSegmentOptions,
 }
 
 impl MemManager {
     pub fn init(base_cl: *mut Cacheline, options: SharedMemSegmentOptions) -> Self {
-        let next_cl = base_cl;
-        let remaining_space = options.mem.size_cl - (next_cl as usize - base_cl as usize);
+        // Skip header
+        let next_cl = unsafe { base_cl.add(1) };
+        let remaining_space = options.mem.unwrap().size_cl - (next_cl as usize - base_cl as usize);
 
         let cl_alloc = next_cl;
-        let alloc = match options.mem.alloc {
-            None => unimplemented!(),
-            Bump => unimplemented!(),//CXLBumpAlloc::init(cl_alloc, remaining_space as u64, options.num_hosts),
-            BitMap =>
+        match options.mem.unwrap().alloc {
+            Bump => {
+                CXLBumpAlloc::init(cl_alloc, remaining_space as u64, options.num_hosts);
+            }
+            BitMap => {
                 CXLBitMapAlloc::try_new(
                     cl_alloc,
                     CXL_ALLOC_MIN_SIZE,
                     remaining_space,
                     options.num_hosts,
                 )
-                .unwrap()
-            ,
-            LLfree => unimplemented!(),
+                .unwrap();
+            }
+            #[cfg(feature = "alloc-llfree")]
+            LLfree => {
+                unimplemented!();
+            }
         };
 
         cxl_new_sized_obj::<MemManager>(base_cl, remaining_space as u64);
@@ -90,26 +90,40 @@ impl MemManager {
         MemManager {
             base_cl,
             options,
-            alloc,
+            alloc: options.mem.unwrap().alloc,
         }
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, options: SharedMemSegmentOptions) -> Option<Self> {
-        let alloc = CXLBitMapAlloc::from_cl(base_cl).unwrap();
+        cxl_typed_from_cl_sync(base_cl, |_m| {
+            let alloc_cl = unsafe { base_cl.add(1) };
+            match options.mem.unwrap().alloc {
+                Bump => {
+                    CXLBumpAlloc::from_cl(alloc_cl).unwrap();
+                }
+                BitMap => {
+                    CXLBitMapAlloc::from_cl(alloc_cl).unwrap();
+                }
+                #[cfg(feature = "alloc-llfree")]
+                LLfree => {
+                    unimplemented!();
+                }
+            }
 
-        Some(MemManager {
-            base_cl,
-            options,
-            alloc,
+            MemManager {
+                base_cl,
+                options,
+                alloc: options.mem.unwrap().alloc,
+            }
         })
     }
 
     // Future API
 
+    pub fn mem_alloc() {}
+    // OR
     pub fn mem_reserve() {}
     pub fn mem_commit() {}
-    // OR
-    pub fn mem_alloc() {}
 
     pub fn mem_copy() {}
 
@@ -136,5 +150,11 @@ impl CXLSharedState for MemManager {
     }
     fn get_cxl_type_id() -> u64 {
         0x1337
+    }
+}
+
+impl CXLSizedObject for MemManager {
+    fn required_cachelines(&self) -> usize {
+        cxl_typed_get_size_cl::<MemManager>(self.base_cl) as usize
     }
 }

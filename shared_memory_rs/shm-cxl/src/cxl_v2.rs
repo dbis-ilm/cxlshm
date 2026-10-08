@@ -13,7 +13,9 @@ use log::debug;
 // CXLSizedObject trait
 // ------------------------------------------------------
 
-/// A trait that allows calcuation of the actual size of a CXL resident data structure
+/// A trait that allows calcuation of the actual size of a CXL resident data structure.
+/// Copy + Clone are here to enforece that state for CXL objects actually resides in CXL shared memory
+/// and not in the struct itself.
 pub trait CXLSizedObject: std::fmt::Debug + Copy + Clone {
     fn required_cachelines(&self) -> usize;
     fn required_bytes(&self) -> usize {
@@ -133,7 +135,7 @@ pub struct SharedMemSegmentOptions {
 
     pub com: ComOptions,
 
-    pub mem: MemOptions,
+    pub mem: Option<MemOptions>,
 }
 impl SharedMemSegmentOptions {
     fn hosts_from_env_or_default(self) -> Self {
@@ -146,7 +148,7 @@ impl SharedMemSegmentOptions {
     pub fn default() -> Self {
         let s = SharedMemSegmentOptions {
             com: ComOptions::default(),
-            mem: MemOptions::default(),
+            mem: Some(MemOptions::default()),
             num_hosts: 0, // invalid here cuz we need to set using the with_hosts so its set correctly in all places
         };
         s.hosts_from_env_or_default()
@@ -155,7 +157,7 @@ impl SharedMemSegmentOptions {
     pub fn default_no_mem() -> Self {
         let s = SharedMemSegmentOptions {
             com: ComOptions::default(),
-            mem: MemOptions::with_no_mem(),
+            mem: None,
             num_hosts: 0, // invalid here cuz we need to set using the with_hosts so its set correctly in all places
         };
         s.hosts_from_env_or_default()
@@ -171,7 +173,7 @@ impl SharedMemSegmentOptions {
         self
     }
     pub fn with_mem_opts(mut self, mem_opts: MemOptions) -> Self {
-        self.mem = mem_opts;
+        self.mem = Some(mem_opts);
         self
     }
 
@@ -183,7 +185,7 @@ impl SharedMemSegmentOptions {
 
 impl CXLSizedObject for SharedMemSegmentOptions {
     fn required_cachelines(&self) -> usize {
-        self.com.required_cachelines() + self.mem.required_cachelines()
+        self.com.required_cachelines() + self.mem.map_or(0, |m|{m.required_cachelines()})
     }
 }
 
@@ -264,7 +266,7 @@ pub fn create_shared_memory_segment(
         let com = ComManager::init(next_cl, options, &context);
 
         // Init mem
-        let mem = if options.mem.enable {
+        let mem = if options.mem.is_some() {
             next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
             Some(MemManager::init(next_cl, options))
         } else {
@@ -290,7 +292,7 @@ pub fn create_shared_memory_segment(
         let com = ComManager::from_cl_sync(next_cl, options).unwrap();
 
         // Init mem
-        let mem = if options.mem.enable {
+        let mem = if options.mem.is_some() {
             next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
             Some(MemManager::from_cl_sync(next_cl, options).unwrap())
         } else {

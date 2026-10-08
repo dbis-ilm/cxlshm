@@ -192,12 +192,13 @@ bool cxl_mutex_try_lock(CXLMutexHandle *mutex_handle);
 void cxl_mutex_unlock(CXLMutexHandle *mutex_handle);
 
 /**
- *
+ * Turns the given memory range in bytes starting from base_cl into allocateable memory using the cxl_mm_bump_* API.
  */
-CXLMemAllocBumpHandle *cxl_mm_bump_create(struct Cacheline *base_cl, uintptr_t size);
+CXLMemAllocBumpHandle *cxl_mm_bump_create(struct Cacheline *base_cl,
+                                          uintptr_t size);
 
 /**
- *
+ * Expects a CXLBumpAlloc at base_cl creating a valid handle on success.
  */
 CXLMemAllocBumpHandle *cxl_mm_bump_attach(struct Cacheline *base_cl);
 
@@ -207,7 +208,7 @@ CXLMemAllocBumpHandle *cxl_mm_bump_attach(struct Cacheline *base_cl);
 struct Cacheline *cxl_mm_bump_alloc(CXLMemAllocBumpHandle *handle, uintptr_t cachelines);
 
 /**
- * Reset all allocated memory
+ * Reset all allocated memory.
  */
 void cxl_mm_bump_reset(CXLMemAllocBumpHandle *handle);
 
