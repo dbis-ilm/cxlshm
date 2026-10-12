@@ -1,12 +1,11 @@
-use crate::com::barrier::{CXLBarrier, CXLBarrierOptions};
+use crate::com::barrier::CXLBarrier;
 use crate::com::ipc::{CXLIpc, CXLIpcOptions};
 use crate::com::pipe::{NamedPipeOptions, NamedPipes};
 use crate::core::Cacheline;
-use crate::cxl::CXLSharedState;
-use crate::cxl::cxl_typed_from_cl_sync;
-use crate::cxl::{cxl_new_sized_obj, cxl_typed_get_size_cl};
-use crate::cxl_v2::RuntimeContext;
-use crate::cxl_v2::{CXLSizedObject, SharedMemSegmentOptions};
+use crate::cxl::{
+    CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync, cxl_typed_get_size_cl,
+};
+use crate::cxl_v2::{CXLSizedObject, Ctx};
 use log::debug;
 
 // ------------------------------------------------------
@@ -16,8 +15,6 @@ use log::debug;
 #[derive(Debug, Copy, Clone)]
 #[repr(C)]
 pub struct ComOptions {
-    // Config of the barrier
-    pub barrier_opts: CXLBarrierOptions,
     // Config of the IPC
     pub ipc_opts: CXLIpcOptions,
     //
@@ -29,18 +26,6 @@ impl ComOptions {
     pub fn default() -> Self {
         let ipc_opts = CXLIpcOptions::default();
         ComOptions {
-            barrier_opts: CXLBarrierOptions::from_hosts(ipc_opts.hosts),
-            ipc_opts,
-            include_named_pipes: false,
-            named_pipe_options: NamedPipeOptions::default(),
-        }
-    }
-    ///
-    pub fn for_n_hosts(num_hosts: usize) -> Self {
-        let barrier_opts = CXLBarrierOptions::from_hosts(num_hosts);
-        let ipc_opts = CXLIpcOptions::default().with_hosts(num_hosts);
-        ComOptions {
-            barrier_opts,
             ipc_opts,
             include_named_pipes: false,
             named_pipe_options: NamedPipeOptions::default(),
@@ -77,51 +62,45 @@ pub struct ComManager {
     pub ipc: CXLIpc,
     //
     pub named_pipes: Option<NamedPipes>,
-    //
-    pub options: SharedMemSegmentOptions,
 }
 
 impl ComManager {
-    pub fn init(
-        base_cl: *mut Cacheline,
-        options: SharedMemSegmentOptions,
-        context: &RuntimeContext,
-    ) -> Self {
-        debug!("ComManager::init(base_cl={base_cl:p},options={options:?},context={context:?})");
+    pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+        debug!("ComManager::init(base_cl={base_cl:p},ctx={ctx:?})");
 
         // Skip Metadata
-        let mut next_cl = unsafe{base_cl.add(1)};
+        let mut next_cl = unsafe { base_cl.add(1) };
 
         // Barrier
         let cl_barrier = next_cl;
-        let barrier =
-            CXLBarrier::init(cl_barrier, CXLBarrierOptions::from_hosts(options.num_hosts));
+        let barrier = CXLBarrier::init(cl_barrier, ctx);
         next_cl = unsafe { next_cl.add(barrier.required_cxl_shared_state_cachelines()) };
         debug!(
             "ComManager::init()   Barrier: {} <-> {}",
-            Cacheline::ptr_to_offset(cl_barrier),
-            Cacheline::ptr_to_offset(next_cl)
+            ctx.cl_to_offset(cl_barrier),
+            ctx.cl_to_offset(next_cl)
         );
 
         // IPC state structure
         let cl_ipc = next_cl;
-        let ipc = CXLIpc::init(cl_ipc, options.com.ipc_opts);
+        let ipc = CXLIpc::init(cl_ipc, ctx.config.com.ipc_opts);
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
         debug!(
             "ComManager::init()   IPC: {} <-> {}",
-            Cacheline::ptr_to_offset(cl_ipc),
-            Cacheline::ptr_to_offset(next_cl)
+            ctx.cl_to_offset(cl_ipc),
+            ctx.cl_to_offset(next_cl)
         );
 
         // Named pipes stuff
-        let named_pipes = if options.com.include_named_pipes {
+        let named_pipes = if ctx.config.com.include_named_pipes {
             let cl_named_pipes_base = next_cl;
-            let named_pipes = NamedPipes::init(cl_named_pipes_base, options.com.named_pipe_options);
+            let named_pipes =
+                NamedPipes::init(cl_named_pipes_base, ctx.config.com.named_pipe_options);
             next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
             debug!(
                 "ComManager::init()   NamedPipes: {} <-> {}",
-                Cacheline::ptr_to_offset(cl_named_pipes_base),
-                Cacheline::ptr_to_offset(next_cl)
+                ctx.cl_to_offset(cl_named_pipes_base),
+                ctx.cl_to_offset(next_cl)
             );
             Some(named_pipes)
         } else {
@@ -135,49 +114,50 @@ impl ComManager {
 
         ComManager {
             base_cl,
-            options,
             ipc,
             barrier,
             named_pipes,
         }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, options: SharedMemSegmentOptions) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
         cxl_typed_from_cl_sync::<Self>(base_cl, |_meta| {
             // Skip Metadata
-            let mut next_cl = unsafe{base_cl.add(1)};
+            let mut next_cl = unsafe { base_cl.add(1) };
 
             let cl_barrier = next_cl;
-            let barrier = CXLBarrier::from_cl(cl_barrier, CXLBarrierOptions::from_hosts(options.num_hosts)).unwrap();
+            let barrier = CXLBarrier::from_cl(cl_barrier, ctx).unwrap();
             next_cl = unsafe { next_cl.add(barrier.required_cxl_shared_state_cachelines()) };
             debug!(
                 "ComManager::init()   Barrier: {} <-> {}",
-                Cacheline::ptr_to_offset(cl_barrier),
-                Cacheline::ptr_to_offset(next_cl)
+                ctx.cl_to_offset(cl_barrier),
+                ctx.cl_to_offset(next_cl)
             );
 
             // IPC state
             let cl_ipc = next_cl;
-            let ipc = CXLIpc::from_cl_sync(cl_ipc, options.com.ipc_opts).unwrap();
+            let ipc = CXLIpc::from_cl_sync(cl_ipc, ctx.config.com.ipc_opts).unwrap();
             next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
             debug!(
                 "ComManager::init()   IPC: {} <-> {}",
-                Cacheline::ptr_to_offset(cl_ipc),
-                Cacheline::ptr_to_offset(next_cl)
+                ctx.cl_to_offset(cl_ipc),
+                ctx.cl_to_offset(next_cl)
             );
 
             // Named pipes stuff
-            let named_pipes = if options.com.include_named_pipes {
+            let named_pipes = if ctx.config.com.include_named_pipes {
                 let cl_named_pipes_base = next_cl;
-                let named_pipes =
-                    NamedPipes::from_cl_sync(cl_named_pipes_base, options.com.named_pipe_options)
-                        .unwrap();
+                let named_pipes = NamedPipes::from_cl_sync(
+                    cl_named_pipes_base,
+                    ctx.config.com.named_pipe_options,
+                )
+                .unwrap();
                 next_cl =
                     unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
                 debug!(
                     "ComManager::init()   NamedPipes: {} <-> {}",
-                    Cacheline::ptr_to_offset(cl_named_pipes_base),
-                    Cacheline::ptr_to_offset(next_cl)
+                    ctx.cl_to_offset(cl_named_pipes_base),
+                    ctx.cl_to_offset(next_cl)
                 );
                 Some(named_pipes)
             } else {
@@ -186,7 +166,6 @@ impl ComManager {
 
             ComManager {
                 base_cl,
-                options,
                 ipc,
                 barrier,
                 named_pipes,

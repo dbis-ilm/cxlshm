@@ -64,8 +64,8 @@ typedef struct __attribute__((aligned(64))) Cacheline {
 #define DEFAULT_DEVDAX_MEM_SIZE (256 << 30)
 
 typedef enum CXLMutexVariant {
-  TournamentPeterson,
   Bakery,
+  TournamentPeterson,
 } CXLMutexVariant;
 
 typedef enum CXLAllocVariant {
@@ -87,10 +87,6 @@ typedef struct CXLDev {
 
 typedef void CXLSharedSegmentHandle;
 
-typedef struct CXLBarrierOptions {
-  uintptr_t registered_hosts;
-} CXLBarrierOptions;
-
 typedef struct CXLRBParams {
   uintptr_t capacity;
   uintptr_t slot_size_cl;
@@ -106,8 +102,7 @@ typedef struct PipeOptions {
 } PipeOptions;
 
 typedef struct MutexOptions {
-  uintptr_t hosts;
-  enum CXLMutexVariant variant;
+  enum CXLMutexVariant mutex;
 } MutexOptions;
 
 typedef struct NamedPipeOptions {
@@ -117,7 +112,6 @@ typedef struct NamedPipeOptions {
 } NamedPipeOptions;
 
 typedef struct ComOptions {
-  struct CXLBarrierOptions barrier_opts;
   struct CXLIpcOptions ipc_opts;
   bool include_named_pipes;
   struct NamedPipeOptions named_pipe_options;
@@ -136,6 +130,7 @@ typedef struct MemOptions {
  */
 typedef struct SharedMemSegmentOptions {
   uintptr_t num_hosts;
+  bool use_offset_zero;
   struct ComOptions com;
   struct MemOptions mem;
 } SharedMemSegmentOptions;
@@ -194,7 +189,7 @@ struct Cacheline *cxl_shared_segment_offset_to_ptr(CXLSharedSegmentHandle *handl
 /**
  * Grab the global lock, Create object X, tells other that this object exists now
  */
-void cxl_shared_segment_create_object(CXLSharedSegmentHandle *handle, uintptr_t object_id);
+void cxl_shared_segment_create_object(CXLSharedSegmentHandle *handle, uintptr_t _object_id);
 
 struct Cacheline cxl_read_cacheline_sync(const struct Cacheline *addr);
 

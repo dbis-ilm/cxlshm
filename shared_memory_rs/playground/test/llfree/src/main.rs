@@ -11,7 +11,7 @@ use log::{debug, info};
 
 fn main() {
     let (dev, size) = shm_cxl::utils::open_test_cxl_dev();
-    let options = SharedMemSegmentOptions::default();
+    let options = SharedMemSegmentOptions::default().with_hosts(2);
     let segment = create_shared_memory_segment(dev, size, options);
 
     debug!("CXL Range {:?} - {:?}", segment.base_cl, unsafe {
@@ -49,7 +49,7 @@ fn main() {
     let cores = 1; // core/thread id
     let (classing, request) = llfree::Classing::simple(cores);
 
-    let hosts = options.num_hosts;
+    let hosts = segment.num_hosts();
     let ms = LLFree::metadata_size(hosts, frames, &classing);
 
     let frames = frames - ms.remote.div_ceil(Frame::cache_lines());

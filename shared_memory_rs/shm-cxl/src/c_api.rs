@@ -108,7 +108,10 @@ pub extern "C" fn cxl_shared_segment_next_free_cl(
 // <<---------------------------------------->>
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cxl_shared_segment_ptr_to_offset(handle: *mut CXLSharedSegmentHandle, ptr: *mut Cacheline) -> SegmentOffset {
+pub extern "C" fn cxl_shared_segment_ptr_to_offset(
+    handle: *mut CXLSharedSegmentHandle,
+    ptr: *mut Cacheline,
+) -> SegmentOffset {
     assert!(
         !handle.is_null(),
         "null handle passed to cxl_shared_segment_barrier_all"
@@ -118,7 +121,10 @@ pub extern "C" fn cxl_shared_segment_ptr_to_offset(handle: *mut CXLSharedSegment
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cxl_shared_segment_offset_to_ptr(handle: *mut CXLSharedSegmentHandle, offset: SegmentOffset) -> *mut Cacheline {
+pub extern "C" fn cxl_shared_segment_offset_to_ptr(
+    handle: *mut CXLSharedSegmentHandle,
+    offset: SegmentOffset,
+) -> *mut Cacheline {
     assert!(
         !handle.is_null(),
         "null handle passed to cxl_shared_segment_barrier_all"
@@ -135,7 +141,7 @@ pub extern "C" fn cxl_shared_segment_offset_to_ptr(handle: *mut CXLSharedSegment
 #[unsafe(no_mangle)]
 pub extern "C" fn cxl_shared_segment_create_object(
     handle: *mut CXLSharedSegmentHandle,
-    object_id: usize,
+    _object_id: usize,
 ) {
     assert!(
         !handle.is_null(),

@@ -58,6 +58,7 @@ use std::sync::OnceLock;
 pub type SegmentOffset = u64;
 
 static GLOBAL_OFFSET_BASE: OnceLock<SegmentOffset> = OnceLock::new();
+#[deprecated = "use segment api instead"]
 pub fn set_global_offset(offset_base: SegmentOffset) {
     log::trace!("set_global_offset(offset_base={offset_base:x})");
     GLOBAL_OFFSET_BASE

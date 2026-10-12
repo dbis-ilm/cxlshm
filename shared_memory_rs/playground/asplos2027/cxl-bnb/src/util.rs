@@ -155,7 +155,7 @@ impl Fabric for TransportVariant {
 
                 // Write
                 cxl_write_flush!((sharing_cls.add(id.sub(1).into()), local_result));
-                for i in 0..segment.config.num_hosts {
+                for i in 0..segment.num_hosts() {
                     if i + 1 != id.into() {
                         invalidate(unsafe { sharing_cls.add(i) });
                     }
@@ -168,7 +168,7 @@ impl Fabric for TransportVariant {
                 // Read others
                 {
                     let _timer = CxlMetricTimer::load();
-                    for i in 0..segment.config.num_hosts {
+                    for i in 0..segment.num_hosts() {
                         if i + 1 != id.into() {
                             let v = unsafe { *sharing_cls.add(i) };
                             if v.d[0] > global_result.into() {
@@ -194,7 +194,7 @@ impl Fabric for TransportVariant {
                 match state.lh_state {
                     0 => {
                         // State 1 - invalidate
-                        for i in 0..segment.config.num_hosts {
+                        for i in 0..segment.num_hosts() {
                             if i + 1 != id.into() {
                                 invalidate(unsafe { sharing_cls.add(i) });
                             }
@@ -209,7 +209,7 @@ impl Fabric for TransportVariant {
                     }
                     1 => {
                         // State 2 - Prefetch
-                        for i in 0..segment.config.num_hosts {
+                        for i in 0..segment.num_hosts() {
                             if i + 1 != id.into() {
                                 prefetch_into_l0(unsafe { sharing_cls.add(i) });
                             }
@@ -221,7 +221,7 @@ impl Fabric for TransportVariant {
                         // State 3 - Read
                         {
                             let _timer = CxlMetricTimer::load();
-                            for i in 0..segment.config.num_hosts {
+                            for i in 0..segment.num_hosts() {
                                 if i + 1 != id.into() {
                                     let v = unsafe { *sharing_cls.add(i) };
                                     if v.d[0] > global_result.into() {
@@ -261,7 +261,7 @@ impl Fabric for TransportVariant {
 
                 // Write
                 cxl_write_flush!((sharing_cls.add(id.sub(1).into()), local_terminate));
-                for i in 0..segment.config.num_hosts {
+                for i in 0..segment.num_hosts() {
                     if i + 1 != id.into() {
                         invalidate(unsafe { sharing_cls.add(i) });
                     }
@@ -274,7 +274,7 @@ impl Fabric for TransportVariant {
                 // Read others
                 {
                     let _timer = CxlMetricTimer::load();
-                    for i in 0..segment.config.num_hosts {
+                    for i in 0..segment.num_hosts() {
                         if i + 1 != id.into() {
                             let v = unsafe { *sharing_cls.add(i) };
                             if v.d[0] > global_result.into() {
@@ -298,7 +298,7 @@ impl Fabric for TransportVariant {
 
                 // Write
                 cxl_write_flush!((sharing_cls.add(id.sub(1).into()), local_terminate));
-                for i in 0..segment.config.num_hosts {
+                for i in 0..segment.num_hosts() {
                     if i + 1 != id.into() {
                         invalidate(unsafe { sharing_cls.add(i) });
                     }
@@ -311,7 +311,7 @@ impl Fabric for TransportVariant {
                 // Read others
                 {
                     let _timer = CxlMetricTimer::load();
-                    for i in 0..segment.config.num_hosts {
+                    for i in 0..segment.num_hosts() {
                         if i + 1 != id.into() {
                             let v = unsafe { *sharing_cls.add(i) };
                             if v.d[0] > global_result.into() {

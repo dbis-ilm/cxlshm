@@ -4,8 +4,9 @@ use mpi::{
     traits::{Communicator, CommunicatorCollectives},
 };
 use shm_cxl::{
-    com::barrier::{CXLBarrier, CXLBarrierOptions},
-    core::host::{LEADER_ID, get_machine_cnt, get_machine_id},
+    com::barrier::CXLBarrier,
+    core::host::{LEADER_ID, PeerID, get_machine_cnt, get_machine_id},
+    cxl_v2::{Ctx, RuntimeContext, SharedMemSegmentOptions},
     utils::{init_n_host_ids, open_test_cxl_dev},
 };
 use std::thread;
@@ -49,19 +50,24 @@ fn run_mpi(args: &Cli) -> (u16, Duration, Duration) {
 }
 
 fn run_cxl(args: &Cli) -> (u16, Duration, Duration) {
-    let mut num_hosts = args.num_hosts;
     let start = std::time::Instant::now();
     // -- Init
 
     let (dev, _size) = open_test_cxl_dev();
-    let myid = init_n_host_ids(dev, num_hosts as u16, None); // wait for 2 seconds
-    num_hosts = get_machine_cnt() as usize;
-    let b_otsp = CXLBarrierOptions::from_hosts(num_hosts);
+
+    let myid = init_n_host_ids(dev, args.num_hosts as u16, None); // wait for 2 seconds
+
+    let config = SharedMemSegmentOptions::default().with_hosts(args.num_hosts);
+    let ctx = Ctx::new(&Box::new(RuntimeContext::new(
+        config,
+        0,
+        PeerID::from_machine_id(myid),
+    )));
     let b = if myid == LEADER_ID as u16 {
-        CXLBarrier::init(dev, b_otsp)
+        CXLBarrier::init(dev, ctx)
     } else {
         thread::sleep(Duration::from_millis(10));
-        CXLBarrier::from_cl(dev, b_otsp).unwrap()
+        CXLBarrier::from_cl(dev, ctx).unwrap()
     };
 
     let init_end = start.elapsed();

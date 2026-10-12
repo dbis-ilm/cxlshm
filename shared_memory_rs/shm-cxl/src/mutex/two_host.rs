@@ -1,8 +1,7 @@
+use super::GenericLock;
 use crate::core::host::PeerID;
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
 use crate::cxl_write_sync;
-use crate::mutex::CXLMutex;
-use super::TreesLock;
 use log::trace;
 
 /*
@@ -29,7 +28,7 @@ pub struct DekkersLock {
     wants_to_enter: [*mut Cacheline; MAX_ID],
 }
 
-impl CXLMutex for DekkersLock {
+impl DekkersLock {
     fn init(base_ptr: *mut Cacheline) -> Result<Self, Box<dyn std::error::Error>> {
         let id = PeerID::whoami();
 
@@ -44,7 +43,7 @@ impl CXLMutex for DekkersLock {
         Ok(l)
     }
 }
-impl TreesLock for DekkersLock {
+impl GenericLock for DekkersLock {
     fn lock(&self) {
         let other_id: u64 = self.id as u64 ^ 1;
 
@@ -83,8 +82,8 @@ pub struct PetersonLock {
     flags: [*mut Cacheline; MAX_ID],
     turn: *mut Cacheline,
 }
-impl CXLMutex for PetersonLock {
-    fn init(base_ptr: *mut Cacheline) -> Result<Self, Box<dyn std::error::Error>> {
+impl PetersonLock {
+    pub fn init(base_ptr: *mut Cacheline) -> Result<Self, Box<dyn std::error::Error>> {
         let l = PetersonLock {
             id: (PeerID::whoami().machine_id % 2) as usize,
             turn: base_ptr,
@@ -96,7 +95,7 @@ impl CXLMutex for PetersonLock {
         Ok(l)
     }
 }
-impl TreesLock for PetersonLock {
+impl GenericLock for PetersonLock {
     fn lock(&self) {
         trace!(">> lock({:?})", self.id);
         let other_id: u64 = self.id as u64 ^ 1;

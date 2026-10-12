@@ -1,15 +1,13 @@
 use cidr2027::utils::Cli;
 use clap::Parser;
-use shm_cxl::core::Cacheline;
-use shm_cxl::com::barrier::barrier_wait_all;
-use shm_cxl::com::ipc::CXLIpc;
+use shm_cxl::com::ComOptions;
+use shm_cxl::com::ipc::{CXLIpc, CXLIpcOptions};
 use shm_cxl::core::host::set_machine_id;
 use shm_cxl::core::host::{PeerMachineID, get_machine_id};
-use shm_cxl::cxl::PersistantDataStructs;
-use shm_cxl::utils::init_n_host_ids;
+use shm_cxl::core::{CXLRBParams, Cacheline};
+use shm_cxl::cxl_v2::{SharedMemSegmentOptions, create_shared_memory_segment};
 use shm_cxl::utils::open_test_cxl_dev;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
 use std::{thread, time};
 
 #[derive(Default)]
@@ -116,23 +114,18 @@ fn main() {
 
     let (dev, size) = open_test_cxl_dev();
 
-    init_n_host_ids(dev, args.num_hosts as u16, Some(5000));
-
-    let mut persist: PersistantDataStructs;
-    let this_machine_id = get_machine_id();
-    if this_machine_id == 1 {
-        persist = PersistantDataStructs::init(dev, size);
-    } else {
-        thread::sleep(Duration::from_millis(50));
-        persist = PersistantDataStructs::from_cl_sync(dev);
-    }
-    let base_cl = persist.ipc.get_base_cl() as u64;
-
-    barrier_wait_all();
+    let rb_opts = CXLRBParams::default();
+    let ipc_opts = CXLIpcOptions::default().with_ringbuffer_options(rb_opts);
+    let com_opts = ComOptions::default().with_ipc_options(ipc_opts);
+    let options = SharedMemSegmentOptions::default()
+        .with_com_opts(com_opts)
+        .with_hosts(args.num_hosts);
+    let segment = create_shared_memory_segment(dev, size, options);
+    let this_machine_id = segment.id();
 
     println!(
         "Running... target={} msgs per host init={:?}",
-        args.msgs, persist.header.init_timestamp
+        args.msgs, segment.header.init_timestamp
     );
 
     let rt_prod = Arc::new(RwLock::new(Runtimedata::default()));
@@ -144,7 +137,7 @@ fn main() {
     };
     let rt_consumer = Arc::new(RwLock::new(d));
 
-    let base_cl = persist.ipc.get_base_cl() as u64;
+    let base_cl = segment.com.ipc.get_base_cl() as u64;
 
     // Observer thread
     let timer = timer::Timer::new();
@@ -189,9 +182,7 @@ fn main() {
         let rt_consumer_clone = rt_consumer.clone();
         threads.push(thread::spawn(move || {
             set_machine_id(this_machine_id);
-            let mut ipc =
-                CXLIpc::from_cl_sync(base_cl as *mut Cacheline, persist.options.com.ipc_opts)
-                    .unwrap();
+            let mut ipc = CXLIpc::from_cl_sync(base_cl as *mut Cacheline, ipc_opts).unwrap();
             dist_buffer_consumer(i, &args2, &mut ipc, rt_consumer_clone);
         }));
     }
@@ -203,9 +194,7 @@ fn main() {
 
         threads.push(thread::spawn(move || {
             set_machine_id(this_machine_id);
-            let mut ipc =
-                CXLIpc::from_cl_sync(base_cl as *mut Cacheline, persist.options.com.ipc_opts)
-                    .unwrap();
+            let mut ipc = CXLIpc::from_cl_sync(base_cl as *mut Cacheline, ipc_opts).unwrap();
             dist_buffers_producer(i, &args2, &mut ipc, rt_prod_clone);
         }));
     }

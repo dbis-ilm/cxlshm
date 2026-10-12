@@ -28,6 +28,7 @@ pub fn set_hostname_override(hn: String) {
         .expect("Hostname has to be not set already when doing override.");
 }
 
+#[deprecated = "use segment api instead"]
 pub fn get_machine_cnt() -> u16 {
     let mut r = 0;
     CELL_CNT.with(|cell| {
@@ -36,6 +37,7 @@ pub fn get_machine_cnt() -> u16 {
     r
 }
 
+#[deprecated = "use segment api instead"]
 pub fn set_machine_cnt(cnt: u16) {
     CELL_CNT.with(|cell| cell.set(cnt).unwrap());
 }
@@ -43,6 +45,7 @@ pub fn set_machine_cnt(cnt: u16) {
 /// Used to retrieve the cluster node id.
 ///
 /// Can be set via set_machine_id to any value.
+#[deprecated = "use segment api instead"]
 pub fn get_machine_id() -> u16 {
     let mut r = 0;
     CELL_ID.with(|cell| {
@@ -54,6 +57,7 @@ pub fn get_machine_id() -> u16 {
 }
 
 /// Does nothing if machine_id has already been set
+#[deprecated = "use segment api instead"]
 pub fn set_machine_id(my_id: u16) {
     CELL_ID.with(|cell| cell.set(my_id).unwrap());
 }

@@ -2,7 +2,7 @@ use crate::allocator::MemOptions;
 use crate::allocator::opts::MemManager;
 use crate::com::ComOptions;
 use crate::com::opts::ComManager;
-use crate::core::host::{LEADER_ID, PeerID, set_machine_id};
+use crate::core::host::{LEADER_ID, MAX_HOSTS, PeerID, set_machine_id};
 use crate::core::{Cacheline, SegmentOffset, set_global_offset};
 use crate::cxl::{CXLSharedState, CXLSharedStateHeader};
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl};
@@ -16,7 +16,7 @@ use log::debug;
 /// A trait that allows calcuation of the actual size of a CXL resident data structure.
 /// Copy + Clone are here to enforece that state for CXL objects actually resides in CXL shared memory
 /// and not in the struct itself.
-pub trait CXLSizedObject: std::fmt::Debug + Copy + Clone {
+pub trait CXLSizedObject {
     fn required_cachelines(&self) -> usize;
     fn required_bytes(&self) -> usize {
         self.required_cachelines() * 64
@@ -29,38 +29,137 @@ pub trait CXLSizedObject: std::fmt::Debug + Copy + Clone {
     // During recover of from_cl this should be validated as well
     //fn checksum()->
 
-    //fn create() calls new or from_cl depending on id
-    //fn new(base_cl, options) -> T
-    //fn from_cl(base_cl) -> Option<T>
+    // fn new() calls new or from_cl depending on id
+    // fn new_with_alloc(A: impl Alloc, ctx) -> new()
+    // fn from_cl(base_cl, ctx) -> T Panics if not T
+    // fn init(base_cl, ctx) -> T
+}
+
+// ------------------------------------------------------
+// SharedMemContxtOptions
+// ------------------------------------------------------
+
+/*
+ * ENV Vars
+ *
+ * CXL_NUM_HOSTS = <INT>   How many hosts to expect when running init
+ *
+ */
+
+///Options used when creating a CXL Shared Memomry Segment.
+///
+/// If `num_hosts` is not set it will be derived from the CXL_NUM_HOSTS env var if that is set.
+///
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+pub struct SharedMemSegmentOptions {
+    // How many hosts are expected to join
+    pub num_hosts: usize,
+    // Instead of using the base_cl as the offset we use 0
+    pub use_offset_zero: bool,
+    // Communication (Barrier, Mutex, IPC, Pipes, MPI functions?)
+    pub com: ComOptions,
+    // Memory Management (Allocation)
+    pub mem: MemOptions,
+}
+impl SharedMemSegmentOptions {
+    /// Default options contain:
+    /// Com:
+    ///     Barrier
+    ///     Lock
+    /// Mem:
+    ///     None
+    pub fn default() -> Self {
+        let num_hosts = std::env::var("CXL_NUM_HOSTS")
+            .unwrap_or(MAX_HOSTS.to_string())
+            .parse::<usize>()
+            .unwrap();
+        SharedMemSegmentOptions {
+            com: ComOptions::default(),
+            mem: MemOptions::default(),
+            use_offset_zero: false,
+            num_hosts,
+        }
+    }
+    /// Sets the number of hosts on all relevant option structs
+    pub fn with_hosts(mut self, hosts: usize) -> Self {
+        self.num_hosts = hosts;
+        self.com.ipc_opts.hosts = hosts;
+        self
+    }
+    pub fn with_com_opts(mut self, com_opts: ComOptions) -> Self {
+        self.com = com_opts;
+        self
+    }
+    pub fn with_mem_opts(mut self, mem_opts: MemOptions) -> Self {
+        self.mem = mem_opts;
+        self
+    }
+    pub fn with_zero_offset(mut self) -> Self {
+        self.use_offset_zero = true;
+        self
+    }
+}
+
+impl CXLSizedObject for SharedMemSegmentOptions {
+    fn required_cachelines(&self) -> usize {
+        self.com.required_cachelines() + self.mem.required_cachelines()
+    }
 }
 
 // ------------------------------------------------------
 // Context for an instance of a CXLSharedMemory context
 // ------------------------------------------------------
 
-#[derive(Debug, Copy, Clone)]
 #[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct RuntimeContext {
-    //wait_timeout:
-    pub mem_offset: SegmentOffset,
-    pub machine_id: PeerID,
-    //
+    // Global offset to use when reconstructing pointers or creating SegmentOffsets
+    pub mem_offset: u64,
+    // This machines ID on the segment
+    pub id: PeerID,
+    // TODO used when trying to recover to determine if the segment is the same we expect
     pub recover_magic: u64,
+    // The config used when creating this segment
+    pub config: SharedMemSegmentOptions,
 }
 
 impl RuntimeContext {
-    pub fn default() -> Self {
+    pub fn new(config: SharedMemSegmentOptions, mem_offset: u64, id: PeerID) -> Self {
+        let effective_offset = if config.use_offset_zero {
+            0
+        } else {
+            mem_offset
+        };
         RuntimeContext {
-            mem_offset: 0,
-            machine_id: PeerID::from_machine_id(LEADER_ID as u16),
-            recover_magic: u64::MAX,
+            mem_offset: effective_offset,
+            id,
+            recover_magic: u64::MAX, // unused
+            config,
         }
     }
+
+    pub fn default_segment_options(mem_offset: u64, id: PeerID) -> Self {
+        RuntimeContext {
+            mem_offset,
+            id,
+            recover_magic: u64::MAX, // unused
+            config: SharedMemSegmentOptions::default(),
+        }
+    }
+
+    pub fn default_leader() -> Self {
+        RuntimeContext {
+            mem_offset: 0,
+            id: PeerID::from_machine_id(LEADER_ID as u16),
+            recover_magic: u64::MAX, // unused
+            config: SharedMemSegmentOptions::default(),
+        }
+    }
+
     /// Instead of calling init oder from_cl we try to recover our state after a crash
-    pub fn with_recovery(magic: u64) -> Self {
-        let mut cfg = RuntimeContext::default();
-        cfg.recover_magic = magic;
-        cfg
+    pub fn with_recovery(_magic: u64) -> Self {
+        unimplemented!();
     }
     #[inline]
     pub fn cl_to_offset(&self, cl: *mut Cacheline) -> SegmentOffset {
@@ -68,12 +167,35 @@ impl RuntimeContext {
     }
     #[inline]
     pub fn offset_to_cl(&self, offset: SegmentOffset) -> *mut Cacheline {
-        unsafe { (self.mem_offset as *mut Cacheline).add(offset as usize) }
+        unsafe { (self.mem_offset as *mut Cacheline).byte_add(offset as usize) }
     }
 
     #[inline]
     pub fn is_leader(&self) -> bool {
-        self.machine_id.machine_id == LEADER_ID as u16
+        self.id.machine_id == LEADER_ID as u16
+    }
+}
+
+/// Reference to the process-local RuntimeContext.
+/// SAFETY: the context must be treated as immutable after construction
+/// and must outlive every object holding this inside this library!
+#[derive(Debug, Copy, Clone)]
+pub struct Ctx(*const RuntimeContext);
+
+impl Ctx {
+    pub fn new(ctx: &RuntimeContext) -> Self {
+        Ctx(&*ctx)
+    }
+
+    pub fn num_hosts(&self) -> usize {
+        self.config.num_hosts
+    }
+}
+
+impl std::ops::Deref for Ctx {
+    type Target = RuntimeContext;
+    fn deref(&self) -> &RuntimeContext {
+        unsafe { &*self.0 }
     }
 }
 
@@ -114,89 +236,12 @@ impl CXLSegment {
 }
 
 // ------------------------------------------------------
-// SharedMemContxtOptions
-// ------------------------------------------------------
-
-/*
- * ENV Vars
- *
- * CXL_NUM_HOSTS = <INT>   How many hosts to expect when running init
- *
- */
-
-///Options used when creating a CXL Shared Memomry Segment.
-///
-/// If `num_hosts` is not set it will be derived from the CXL_NUM_HOSTS env var if that is set.
-///
-#[derive(Debug, Clone, Copy)]
-#[repr(C)]
-pub struct SharedMemSegmentOptions {
-    pub num_hosts: usize,
-
-    pub com: ComOptions,
-
-    pub mem: MemOptions,
-}
-impl SharedMemSegmentOptions {
-    fn hosts_from_env_or_default(self) -> Self {
-        let num_hosts = std::env::var("CXL_NUM_HOSTS")
-            .unwrap_or("2".to_string())
-            .parse::<usize>()
-            .unwrap();
-        self.with_hosts(num_hosts)
-    }
-    /// Default options contain:
-    /// Com:
-    ///     Barrier
-    ///     Lock
-    /// Mem:
-    ///     None
-    pub fn default() -> Self {
-        let s = SharedMemSegmentOptions {
-            com: ComOptions::default(),
-            mem: MemOptions::default(),
-            num_hosts: 0, // invalid here cuz we need to set using the with_hosts so its set correctly in all places
-        };
-        s.hosts_from_env_or_default()
-    }
-    /// Sets the number of hosts on all relevant option structs
-    pub fn with_hosts(mut self, hosts: usize) -> Self {
-        self.num_hosts = hosts;
-        self.com.ipc_opts.hosts = hosts;
-        self
-    }
-    pub fn with_com_opts(mut self, com_opts: ComOptions) -> Self {
-        self.com = com_opts;
-        self
-    }
-    pub fn with_mem_opts(mut self, mem_opts: MemOptions) -> Self {
-        self.mem = mem_opts;
-        self
-    }
-
-    ///
-    pub fn checksum() -> u64 {
-        0x42
-    }
-}
-
-impl CXLSizedObject for SharedMemSegmentOptions {
-    fn required_cachelines(&self) -> usize {
-        self.com.required_cachelines() + self.mem.required_cachelines()
-    }
-}
-
-// ------------------------------------------------------
-// CXLSharedMemContext
+// CXLSharedMemSegment
 // ------------------------------------------------------
 
 pub struct CXLSharedMemSegment {
     // Start address of this context
     pub base_cl: *mut Cacheline,
-
-    // The configuration of this context
-    pub context: RuntimeContext,
-    pub config: SharedMemSegmentOptions,
 
     pub header: CXLSharedStateHeader,
 
@@ -207,7 +252,13 @@ pub struct CXLSharedMemSegment {
     pub mem: Option<MemManager>,
 
     // A segment global used to guard creation of new objects on this segment
+    // NOTE not meant to be used outside of this lib. If a user wants a lock they shall create one on the segment.
     pub lock: CXLMutexImpl,
+
+    // The configuration
+    // Also contains offset and id on the segment
+    // NOTE must be last to ensure pointer is valid during lifetime of other members
+    pub context: Box<RuntimeContext>,
 }
 
 /// Creates a CXL shared memory segment starting at `base_cl` with size `size`.
@@ -215,6 +266,9 @@ pub struct CXLSharedMemSegment {
 ///
 /// Panics when invalid options have been set.
 /// Check `SharedMemSegmentOptions`for more information about options.
+///
+/// Env vars:
+///     CXL_NUM_HOSTS
 pub fn create_shared_memory_segment(
     base_cl: *mut Cacheline,
     size: usize,
@@ -236,36 +290,42 @@ pub fn create_shared_memory_segment(
     // TODO implement recovery path
 
     let machine_id = if options.num_hosts == 1 {
-        set_machine_id(LEADER_ID as u16); // TODO remove once all internal structs use runtime context to get machine_id
+        set_machine_id(LEADER_ID as u16); // TODO remove once all internal structs use Ctx to get machine_id
         LEADER_ID as u16
     } else {
+        // Blocking call to sync all participating hosts
         init_n_host_ids(base_cl, options.num_hosts as u16, Some(30_000))
     };
-    let context = RuntimeContext {
-        machine_id: PeerID::from_machine_id(machine_id),
-        mem_offset: 0, // TODO
-        recover_magic: 0, // TODO
-    };
-    set_global_offset(base_cl as u64);
+
+    // Heap context object
+    let boxed_context = Box::new(RuntimeContext::new(
+        options,
+        base_cl as u64,
+        PeerID::from_machine_id(machine_id),
+    ));
+    // Pointer to be stored by created objects
+    let ctx = Ctx(&*boxed_context);
+
+    set_global_offset(ctx.mem_offset); // TODO remove once all internal objects use Ctx
 
     // Next is com followed by mem
-    let (header, global_lock, com, mem) = if context.is_leader() {
+    let (header, global_lock, com, mem) = if boxed_context.is_leader() {
         // First Element is the header
         let header_cl = base_cl;
-        let header = CXLSharedStateHeader::init(header_cl, size, options.num_hosts as u16);
+        let header = CXLSharedStateHeader::init(header_cl, size, ctx.num_hosts() as u16);
         let mut next_cl = unsafe { header_cl.add(header.required_cachelines()) };
 
         // Init global lock
-        let global_lock = CXLMutexImpl::init(next_cl, options.num_hosts);
+        let global_lock = CXLMutexImpl::init(next_cl, ctx.num_hosts());
         next_cl = unsafe { next_cl.add(global_lock.required_cachelines()) };
 
         // Init com
-        let com = ComManager::init(next_cl, options, &context);
+        let com = ComManager::init(next_cl, ctx);
 
         // Init mem
         let mem = if options.mem.is_enabled() {
             next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
-            Some(MemManager::init(next_cl, options))
+            Some(MemManager::init(next_cl, ctx))
         } else {
             None
         };
@@ -286,12 +346,12 @@ pub fn create_shared_memory_segment(
         next_cl = unsafe { next_cl.add(global_lock.required_cachelines()) };
 
         // Init com
-        let com = ComManager::from_cl_sync(next_cl, options).unwrap();
+        let com = ComManager::from_cl_sync(next_cl, ctx).unwrap();
 
         // Init mem
         let mem = if options.mem.is_enabled() {
             next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
-            Some(MemManager::from_cl_sync(next_cl, options).unwrap())
+            Some(MemManager::from_cl_sync(next_cl, ctx).unwrap())
         } else {
             None
         };
@@ -299,25 +359,24 @@ pub fn create_shared_memory_segment(
         (header, global_lock, com, mem)
     };
 
-    let ctx = CXLSharedMemSegment {
+    let segment = CXLSharedMemSegment {
         base_cl,
-        context,
-        config: options,
+        context: boxed_context,
         header,
         com,
         mem,
         lock: global_lock,
     };
 
-    ctx.com.barrier.wait_for_all();
+    segment.com.barrier.wait_for_all();
 
-    ctx
+    segment
 }
 
 impl CXLSharedMemSegment {
     /// Thread local ID
     pub fn id(&self) -> u16 {
-        self.context.machine_id.machine_id
+        self.context.id.machine_id
     }
 
     /// Checks if this Thread local ID is equal to the leader ID
@@ -327,24 +386,22 @@ impl CXLSharedMemSegment {
 
     /// How many hosts are activly participating here
     pub fn num_hosts(&self) -> usize {
-        self.config.num_hosts
+        self.context.config.num_hosts
     }
 
     /// Returns base_cl + size
     pub fn next_free_cl(&self) -> *mut Cacheline {
-        unsafe { self.base_cl.add(self.config.required_cachelines()) }
+        unsafe { self.base_cl.add(self.context.config.required_cachelines()) }
     }
 
     /// Converts `cl` to an offset within this segment
     pub fn to_offset(&self, cl: *mut Cacheline) -> SegmentOffset {
-        // TODO check if cl is actually pointing into this offset
-        (cl as u64 - self.base_cl as u64) / 64
+        self.context.cl_to_offset(cl)
     }
 
     /// Converts `cl` to an offset within this segment
     pub fn to_ptr(&self, offset: SegmentOffset) -> *mut Cacheline {
-        // TODO check if cl is actually an offset within this segment
-        unsafe { self.base_cl.add(offset as usize) }
+        self.context.offset_to_cl(offset)
     }
 
     /// Wait for all other hosts to join this barrier call
@@ -357,10 +414,10 @@ impl CXLSharedMemSegment {
     //  ------------
 
     /// Create the given object
-    pub fn create_object(&self){
+    pub fn create_object(&self) {
         let _g = self.lock.lock_guard();
 
-        // TODO
+        unimplemented!()
     }
 
     /// Use this to check if the shared state structure has the expected magic value when
@@ -384,8 +441,7 @@ impl CXLSharedState for CXLSharedMemSegment {
         unimplemented!()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        self.header.required_cachelines()
-            + self.com.required_cxl_shared_state_cachelines()
+        self.header.required_cachelines() + self.com.required_cxl_shared_state_cachelines()
         //+ match self.mem {
         //    Some(m) => m.required_cxl_shared_state_cachelines(),
         //    None => 0,
@@ -416,7 +472,7 @@ mod test {
         let mem = os_alloc.allocate(mem_request).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        let options = SharedMemSegmentOptions::default().with_hosts(1);
+        let options = SharedMemSegmentOptions::default();
         let cxl_seg = create_shared_memory_segment(base_cl, mem_size, options);
 
         /*

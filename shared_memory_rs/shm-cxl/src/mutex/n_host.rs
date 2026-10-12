@@ -1,12 +1,11 @@
+use super::GenericLock;
 use crate::core::host::{MAX_HOSTS, PeerID, get_machine_id};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_sync;
-use crate::mutex::CXLMutex;
 use log::{debug, trace};
 use std::panic;
-use super::TreesLock;
 
 ///
 /// N Host Locks
@@ -22,6 +21,16 @@ pub struct PetersonLightLock {
 }
 
 impl PetersonLightLock {
+    fn init(base_ptr: *mut Cacheline) -> Result<Self, Box<dyn std::error::Error>> {
+        let l = PetersonLightLock {
+            prev_index: 0,
+            state: base_ptr,
+        };
+        l.clear();
+        trace!("[{:}] init()", Cacheline::ptr_to_offset(l.state));
+        Ok(l)
+    }
+
     pub fn from_ptr(addr: *mut Cacheline, prev_index: usize) -> Self {
         PetersonLightLock {
             prev_index,
@@ -117,18 +126,7 @@ impl CXLSharedState for PetersonLightLock {
     }
 }
 
-impl CXLMutex for PetersonLightLock {
-    fn init(base_ptr: *mut Cacheline) -> Result<Self, Box<dyn std::error::Error>> {
-        let l = PetersonLightLock {
-            prev_index: 0,
-            state: base_ptr,
-        };
-        l.clear();
-        trace!("[{:}] init()", Cacheline::ptr_to_offset(l.state));
-        Ok(l)
-    }
-}
-impl TreesLock for PetersonLightLock {
+impl GenericLock for PetersonLightLock {
     fn lock(&self) {
         trace!(
             "[{:}] [{:?}] >> lock(F{:?})",
@@ -288,7 +286,7 @@ impl TournamentPetersonLock {
     fn lock_specific(&self, index: usize, prev_index: usize) {
         if index != 0 {
             let p = PetersonLightLock::from_ptr(unsafe { self.state.add(index * 3) }, prev_index);
-            TreesLock::lock(&p);
+            GenericLock::lock(&p);
         }
     }
 
@@ -297,7 +295,7 @@ impl TournamentPetersonLock {
             self.unlock_specific(index / 2, index);
 
             let p = PetersonLightLock::from_ptr(unsafe { self.state.add(index * 3) }, prev_index);
-            TreesLock::unlock(&p);
+            GenericLock::unlock(&p);
             // post-order: unlock after recursive call
             // to unlock from root down to leaf
         }
@@ -314,7 +312,7 @@ impl TournamentPetersonLock {
     }
 }
 
-impl TreesLock for TournamentPetersonLock {
+impl GenericLock for TournamentPetersonLock {
     fn lock(&self) {
         // start at the leaf node lock for current thread
         let mut index = self.get_leaf_lock();
@@ -424,7 +422,7 @@ impl BakeryLock {
     }
 }
 
-impl TreesLock for BakeryLock {
+impl GenericLock for BakeryLock {
     fn lock(&self) {
         self.lock();
     }
@@ -463,8 +461,8 @@ impl CXLSizedObject for BakeryLock {
 mod test_nhost {
     use super::*;
     use crate::core::{Cacheline, cl_set_sync, cxl_read_cacheline_sync};
+    use crate::mutex::GenericLock;
     use crate::{core::host, cxl_write_sync, utils::open_test_cxl_dev};
-    use crate::mutex::TreesLock;
     use std::thread;
 
     #[test]

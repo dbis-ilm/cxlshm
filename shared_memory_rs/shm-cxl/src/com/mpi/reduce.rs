@@ -29,13 +29,13 @@ pub enum ReduceOp {
 ///
 /// Returns the full cacheline of the host that matched the ReduceOp.
 pub fn all_reduce_sync_barrier(
-    context: &CXLSharedMemSegment,
+    segment: &CXLSharedMemSegment,
     base_cl: *mut Cacheline,
     local: Cacheline,
     op: ReduceOp,
 ) -> Cacheline {
-    let hosts = context.config.num_hosts;
-    let myid = context.id();
+    let hosts = segment.num_hosts();
+    let myid = segment.id();
 
     // Write ours + locally invalidate theirs
     cxl_write_cl_flush(unsafe { base_cl.add((myid - 1) as usize) }, &local);
@@ -47,7 +47,7 @@ pub fn all_reduce_sync_barrier(
     load_and_store_fence();
 
     // Barrier
-    context.com.barrier.wait_for_all();
+    segment.com.barrier.wait_for_all();
 
     let mut global_result: Cacheline = local;
     // Read others and compare

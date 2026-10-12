@@ -16,7 +16,7 @@ use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::core::{CXLRBParams, Cacheline, RBSlice};
 use crate::cxl::cxl_typed_new_sync;
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync};
-use crate::cxl_v2::CXLSizedObject;
+use crate::cxl_v2::{CXLSizedObject, Ctx};
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
@@ -81,6 +81,7 @@ pub struct CXLIpc {
     readers: Vec<Option<CXLRingBuffer>>,
 
     pub options: CXLIpcOptions,
+    //ctx: Ctx,
 }
 
 impl CXLIpc {
@@ -380,7 +381,9 @@ impl CXLIpc {
         Ok(None)
     }
 
-    pub fn try_pop_all_from_any_with_state_machine(&mut self) -> Result<Option<(PeerID, Vec<Cacheline>)>> {
+    pub fn try_pop_all_from_any_with_state_machine(
+        &mut self,
+    ) -> Result<Option<(PeerID, Vec<Cacheline>)>> {
         trace!("CXLIpc::try_pop_any()");
         let n = self.n_hosts as usize;
         for i in 0..n {
@@ -570,7 +573,10 @@ impl CXLIpc {
         Ok(None)
     }
 
-    pub fn await_any_all_slice(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Vec<RBSlice>)> {
+    pub fn await_any_all_slice(
+        &mut self,
+        timeout: Option<Duration>,
+    ) -> Result<(PeerID, Vec<RBSlice>)> {
         trace!("CXLIpc::await_any_slice_all(timeout={timeout:?})");
         let start = Instant::now();
         #[cfg(feature = "metric-timer")]

@@ -5,6 +5,8 @@ use crate::allocator::bump::CXLBumpAlloc;
 use crate::core::CACHELINE_SIZE;
 use crate::core::Cacheline;
 
+// TODO redo
+
 // Bump Alloc API.
 
 pub type CXLMemAllocBumpHandle = std::ffi::c_void;

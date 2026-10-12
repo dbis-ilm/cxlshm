@@ -7,11 +7,21 @@ use crate::core::Cacheline;
 use crate::cxl::{
     CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync, cxl_typed_get_size_cl,
 };
-use crate::cxl_v2::{CXLSizedObject, SharedMemSegmentOptions};
+use crate::cxl_v2::{CXLSizedObject, Ctx};
 
 // ------------------------------------------------------
 // MemOptions
 // ------------------------------------------------------
+
+#[repr(C)]
+#[derive(PartialEq, Eq, Debug, Clone, Copy)]
+pub enum CXLAllocVariant {
+    NoAlloc,
+    Bump,
+    BitMap,
+    #[cfg(feature = "alloc-llfree")]
+    LLfree,
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -43,56 +53,52 @@ impl CXLSizedObject for MemOptions {
     }
 }
 
-#[repr(C)]
-#[derive(PartialEq, Eq, Debug, Clone, Copy)]
-pub enum CXLAllocVariant {
-    NoAlloc,
-    Bump,
-    BitMap,
-    #[cfg(feature = "alloc-llfree")]
-    LLfree,
-}
-
 // ------------------------------------------------------
 // MemManager
 // ------------------------------------------------------
 
 #[derive(Debug, Clone, Copy)]
 pub struct MemManager {
-    //
     base_cl: *mut Cacheline,
 
     pub alloc: CXLAllocVariant,
-
-    pub options: SharedMemSegmentOptions,
 }
 
 impl MemManager {
-    pub fn init(base_cl: *mut Cacheline, options: SharedMemSegmentOptions) -> Self {
+    pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         // Skip header
         let next_cl = unsafe { base_cl.add(1) };
-        let remaining_space = options.mem.size_cl - (next_cl as usize - base_cl as usize);
+        let remaining_space = ctx.config.mem.size_cl - (next_cl as usize - base_cl as usize);
 
         let cl_alloc = next_cl;
-        match options.mem.alloc {
+        match ctx.config.mem.alloc {
             NoAlloc => {
-                panic!("")
+                panic!("init should not have been called without an alloc variant set")
             }
             Bump => {
-                CXLBumpAlloc::init(cl_alloc, remaining_space as u64, options.num_hosts);
+                CXLBumpAlloc::init(cl_alloc, remaining_space as u64, ctx.num_hosts());
             }
             BitMap => {
                 CXLBitMapAlloc::try_new(
                     cl_alloc,
                     CXL_ALLOC_MIN_SIZE,
                     remaining_space,
-                    options.num_hosts,
+                    ctx.num_hosts(),
                 )
                 .unwrap();
             }
             #[cfg(feature = "alloc-llfree")]
             LLfree => {
                 unimplemented!();
+                /*
+                llfree::LLFree::new(
+                    hosts,
+                    segment.id() as usize - 1,
+                    frames,
+                    Init::FreeAll,
+                    &classing,
+                    meta,
+                )*/
             }
         };
 
@@ -100,17 +106,16 @@ impl MemManager {
 
         MemManager {
             base_cl,
-            options,
-            alloc: options.mem.alloc,
+            alloc: ctx.config.mem.alloc,
         }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, options: SharedMemSegmentOptions) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
         cxl_typed_from_cl_sync(base_cl, |_m| {
             let alloc_cl = unsafe { base_cl.add(1) };
-            match options.mem.alloc {
+            match ctx.config.mem.alloc {
                 NoAlloc => {
-                    panic!("")
+                    panic!("from_cl should not have been called without an alloc variant set")
                 }
                 Bump => {
                     CXLBumpAlloc::from_cl(alloc_cl).unwrap();
@@ -121,13 +126,21 @@ impl MemManager {
                 #[cfg(feature = "alloc-llfree")]
                 LLfree => {
                     unimplemented!();
+                    /*
+                    llfree::LLFree::new(
+                        hosts,
+                        segment.id() as usize - 1,
+                        frames,
+                        Init::Skip,
+                        &classing,
+                        meta,
+                    )*/
                 }
             }
 
             MemManager {
                 base_cl,
-                options,
-                alloc: options.mem.alloc,
+                alloc: ctx.config.mem.alloc,
             }
         })
     }

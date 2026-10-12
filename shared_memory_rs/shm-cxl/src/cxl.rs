@@ -1,14 +1,11 @@
-use crate::allocator::CXL_ALLOC_MIN_SIZE;
 use crate::allocator::bitmap::CXLBitMapAlloc;
-use crate::com::barrier::{CXLBarrier, barrier_wait_all, set_global_barrier};
-use crate::com::pipe::NamedPipeOptions;
+use crate::com::barrier::barrier_wait_all;
 use crate::com::{ipc::CXLIpc, pipe::NamedPipes};
-use crate::core::core::set_global_offset;
-use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID, get_machine_id};
+use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, PeerMachineID, get_machine_id};
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
 use crate::cxl_v2::{CXLSizedObject, SharedMemSegmentOptions};
 use crate::cxl_write_sync;
-#[cfg(feature =  "metric-timer")]
+#[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
 use log::debug;
 use std::mem::transmute;
@@ -171,7 +168,7 @@ impl CXLSharedStateHeader {
     /// Transmute Cacheline into the CXLSharedStateHeader
     /// Blocks until init has been finished.
     pub fn blocking_from_cl_sync(base_cl: *mut Cacheline) -> Self {
-        #[cfg(feature =  "metric-timer")]
+        #[cfg(feature = "metric-timer")]
         let mut spins = SpinCounter::new();
         loop {
             let cl = cxl_read_cacheline_sync(base_cl);
@@ -179,7 +176,7 @@ impl CXLSharedStateHeader {
             if header.is_init_finished() {
                 return header;
             }
-            #[cfg(feature =  "metric-timer")]
+            #[cfg(feature = "metric-timer")]
             spins.wait();
         }
     }
@@ -324,24 +321,27 @@ impl PersistantDataStructs {
         debug!("<------------------------------------------->");
     }
 
-    ///
+    #[deprecated = "Use cxl_v2::create_shared_memory_segment instead"]
     pub fn init(base_cl: *mut Cacheline, cxl_shm_size: usize) -> PersistantDataStructs {
+        unimplemented!();
+        /*
         debug!("PersistantDataStructs::init(base_cl={base_cl:p}, cxl_shm_size={cxl_shm_size})");
 
         set_global_offset(base_cl as u64);
 
-        let options = SharedMemSegmentOptions::default().with_hosts(MAX_HOSTS);
+        let options = SharedMemSegmentOptions::default();
+        let ctx = Box::new(RuntimeContext::new(options, base_cl as u64, id, MAX_HOSTS));
 
         // First Element is the header
         let header_cl = base_cl;
-        let header = CXLSharedStateHeader::init(header_cl, cxl_shm_size, options.num_hosts as u16);
+        let header = CXLSharedStateHeader::init(header_cl, cxl_shm_size, MAX_HOSTS as u16);
         let mut next_cl = unsafe {
             header_cl.add(header.required_cachelines())
         };
 
         // Barrier state structure
         let cl_barrier = next_cl;
-        let barrier = CXLBarrier::init(cl_barrier, options.com.barrier_opts);
+        let barrier = CXLBarrier::init(cl_barrier, &ctx);
         next_cl = unsafe { next_cl.add(barrier.required_cxl_shared_state_cachelines()) };
         set_global_barrier(barrier);
         debug!(
@@ -405,14 +405,18 @@ impl PersistantDataStructs {
             cl_alloc,
             options,
         }
+        */
     }
 
     /// Treats `base_cl` as a pointer to a PersistantDataStructs.
     /// Blocks until header is marked as correctly init.
+    #[deprecated = "Use cxl_v2::create_shared_memory_segment instead"]
     pub fn from_cl_sync(base_cl: *mut Cacheline) -> PersistantDataStructs {
+        unimplemented!("");
+        /*
         debug!("PersistantDataStructs::from_cl_sync(base_cl={base_cl:p})");
 
-        let options = SharedMemSegmentOptions::default().with_hosts(MAX_HOSTS);
+        let options = SharedMemSegmentOptions::default();
 
         //#[cfg(not(test))]
         set_global_offset(base_cl as u64);
@@ -459,6 +463,7 @@ impl PersistantDataStructs {
             cl_alloc,
             options,
         }
+         */
     }
 }
 
@@ -467,6 +472,7 @@ impl PersistantDataStructs {
 /// it returns.
 /// To set a fixed offset within the CXL shared memory use environment variable CXL_MAPOFFSET.
 /// `open_test_cxl_dev` uses that. Keep in mind that the offset value but be 2MB aligned.
+#[deprecated = "use segment api"]
 pub fn cxl_init(expected_hosts: u16) -> PersistantDataStructs {
     if expected_hosts < 2 {
         panic!("Must use at least 2 hosts");

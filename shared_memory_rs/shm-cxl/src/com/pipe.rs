@@ -4,7 +4,7 @@ use crate::core::{CXLRBParams, CXLRingBuffer, Cacheline, RingError, cxl_read_cac
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_v2::CXLSizedObject;
 use crate::cxl_write_sync;
-use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, opts::MutexOptions};
+use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
