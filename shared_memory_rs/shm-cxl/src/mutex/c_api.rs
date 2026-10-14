@@ -35,14 +35,8 @@ pub extern "C" fn cxl_mutex_destroy(mutex_handle: *mut CXLMutexHandle)  {
 #[unsafe(no_mangle)]
 pub extern "C" fn cxl_mutex_from_cl(base_cl: *mut Cacheline) -> *mut CXLMutexHandle {
     assert!(!base_cl.is_null(), "null handle passed to cxl_shared_segment_barrier_all");
-    match CXLMutexImpl::from_cl_sync(base_cl) {
-        Some(_lock) => {
-            return base_cl as *mut CXLMutexHandle;
-        }
-        None => {
-            return 0 as *mut CXLMutexHandle;
-        }
-    }
+     let lock = CXLMutexImpl::from_cl_sync(base_cl).unwrap();
+     Box::into_raw(Box::new(lock)) as  *mut CXLMutexHandle
 }
 
 /// Blocking mutex lock
@@ -51,15 +45,6 @@ pub extern "C" fn cxl_mutex_lock(mutex_handle: *mut CXLMutexHandle) {
     assert!(!mutex_handle.is_null(), "null handle passed to cxl_mutex_lock");
     let m = unsafe { &*(mutex_handle as *mut CXLMutexImpl) };
     m.lock();
-}
-
-/// Non-blocking mutex lock
-/// WIP!
-#[unsafe(no_mangle)]
-pub extern "C" fn cxl_mutex_try_lock(mutex_handle: *mut CXLMutexHandle) -> bool {
-    assert!(!mutex_handle.is_null(), "null handle passed to cxl_mutex_try_lock");
-    let _m = unsafe { &*(mutex_handle as *mut CXLMutexImpl) };
-    unimplemented!();
 }
 
 /// Mutex unlock
