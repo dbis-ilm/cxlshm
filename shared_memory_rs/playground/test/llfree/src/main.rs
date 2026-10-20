@@ -1,10 +1,11 @@
 use core::slice;
+use std::ops::Div;
 use shm_cxl::core::isa;
 use shm_cxl::cxl_v2::SharedMemSegmentOptions;
 use shm_cxl::cxl_v2::create_shared_memory_segment;
 use shm_cxl::llfree::{
-    self, Alloc, CacheLine, FrameId, HUGE_FRAMES, Init, LLFree, Uncached, cache::AlignedSized,
-    frame::Frame, util::alloc_buf,
+    self, CacheLine, FrameId, HUGE_FRAMES, Init, LLFree, Uncached,
+    FRAME_SIZE, util::alloc_buf,
 };
 
 use log::{debug, info};
@@ -20,26 +21,26 @@ fn main() {
 
     let next_cl = segment.next_free_cl();
     debug!("Expecting next_cl at {next_cl:p}");
-    let next_huge = unsafe { next_cl.add(next_cl.align_offset(Frame::SIZE * HUGE_FRAMES)) };
+    let next_huge = unsafe { next_cl.add(next_cl.align_offset(FRAME_SIZE * HUGE_FRAMES)) };
     debug!("Expecting next_huge at {next_huge:p}");
 
     let offset = unsafe { next_huge.byte_offset_from(segment.base_cl) };
-    let frames = (size - offset as usize) / Frame::SIZE - 1;
+    let frames = (size - offset as usize) / FRAME_SIZE - 1;
     debug!("Remaining frames: {frames}");
     debug!("End {:?}", unsafe {
-        next_huge.byte_add(frames * Frame::SIZE)
+        next_huge.byte_add(frames * FRAME_SIZE)
     });
-    let a = unsafe { next_huge.byte_add(frames * Frame::SIZE) as usize };
+    let a = unsafe { next_huge.byte_add(frames * FRAME_SIZE) as usize };
     let b = unsafe { segment.base_cl.byte_add(size) as usize };
     assert!(a <= b, "{a:x?} <= {b:x?}");
 
     // Buffer for comparing frames
-    let frame_buffer_frames = (frames * size_of::<FrameId>()).div_ceil(Frame::SIZE);
+    let frame_buffer_frames = (frames * size_of::<FrameId>()).div_ceil(FRAME_SIZE);
     let frames = frames - frame_buffer_frames;
     let frame_buffer = unsafe {
         slice::from_raw_parts_mut(
             next_huge
-                .byte_add(frame_buffer_frames * Frame::SIZE)
+                .byte_add(frame_buffer_frames * FRAME_SIZE)
                 .cast::<FrameId>(),
             frames,
         )
@@ -52,12 +53,12 @@ fn main() {
     let hosts = segment.num_hosts();
     let ms = LLFree::metadata_size(hosts, frames, &classing);
 
-    let frames = frames - ms.remote.div_ceil(Frame::cache_lines());
+    let frames = frames - ms.remote.div_ceil(FRAME_SIZE.div(64));
     debug!("Remaining frames after metadata: {frames}");
     let ms = LLFree::metadata_size(hosts, frames, &classing);
     debug!("ms size {ms:?}");
 
-    let remote_start = unsafe { next_huge.byte_add(frames * Frame::SIZE) };
+    let remote_start = unsafe { next_huge.byte_add(frames * FRAME_SIZE) };
     assert!(remote_start.is_aligned(), "meta buffer not aligned");
 
     debug!("remote_start {remote_start:p} (next_huge {next_huge:p}");
