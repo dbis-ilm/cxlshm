@@ -5,10 +5,6 @@ pub use crate::core::{Cacheline, SegmentOffset};
 use crate::cxl_v2::{CXLSharedMemSegment, SharedMemSegmentOptions, create_shared_memory_segment};
 use crate::utils::open_test_cxl_dev;
 
-// <<---------------------------------------->>
-// A cbindgen variant that compiles on rebuild
-// <<---------------------------------------->>
-
 // Workaround as cbindgen cant generate code for tuples
 #[repr(C)]
 pub struct CXLDev {
@@ -56,10 +52,6 @@ pub extern "C" fn cxl_shared_segment_destroy(handle: *mut CXLSharedSegmentHandle
     }
     // TODO deref / drop segment as well!
 }
-
-//
-// Simple function wrapper
-//
 
 #[unsafe(no_mangle)]
 pub extern "C" fn cxl_shared_segment_id(handle: *mut CXLSharedSegmentHandle) -> u16 {
@@ -131,25 +123,4 @@ pub extern "C" fn cxl_shared_segment_offset_to_ptr(
     );
     let segment = unsafe { &*(handle as *mut CXLSharedMemSegment) };
     segment.to_ptr(offset)
-}
-
-// <<---------------------------------------->>
-// Object creation on a shared segment
-// <<---------------------------------------->>
-
-/// Grab the global lock, Create object X, tells other that this object exists now
-#[unsafe(no_mangle)]
-pub extern "C" fn cxl_shared_segment_create_object(
-    handle: *mut CXLSharedSegmentHandle,
-    _object_id: usize,
-) {
-    assert!(
-        !handle.is_null(),
-        "null handle passed to cxl_shared_segment_create_object"
-    );
-    let segment = unsafe { &*(handle as *mut CXLSharedMemSegment) };
-    segment.create_object();
-    // TODO
-    // enum and switch for now?
-    //
 }

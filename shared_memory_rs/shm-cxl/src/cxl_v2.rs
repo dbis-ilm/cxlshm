@@ -16,7 +16,7 @@ use log::debug;
 /// A trait that allows calcuation of the actual size of a CXL resident data structure.
 /// Copy + Clone are here to enforece that state for CXL objects actually resides in CXL shared memory
 /// and not in the struct itself.
-pub trait CXLSizedObject {
+pub trait CXLSizedObject: std::fmt::Debug {
     fn required_cachelines(&self) -> usize;
     fn required_bytes(&self) -> usize {
         self.required_cachelines() * 64
@@ -249,7 +249,7 @@ pub struct CXLSharedMemSegment {
     pub com: ComManager,
 
     // Bundles memory management primitives
-    pub mem: Option<MemManager>,
+    pub mem: MemManager,
 
     // A segment global used to guard creation of new objects on this segment
     // NOTE not meant to be used outside of this lib. If a user wants a lock they shall create one on the segment.
@@ -321,14 +321,10 @@ pub fn create_shared_memory_segment(
 
         // Init com
         let com = ComManager::init(next_cl, ctx);
+        next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
 
         // Init mem
-        let mem = if options.mem.is_enabled() {
-            next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
-            Some(MemManager::init(next_cl, ctx))
-        } else {
-            None
-        };
+        let mem = MemManager::init(next_cl, ctx);
 
         // Mark as cxl shared state header as correctly initialized
         CXLSharedStateHeader::set_finished(header_cl);
@@ -347,14 +343,10 @@ pub fn create_shared_memory_segment(
 
         // Init com
         let com = ComManager::from_cl_sync(next_cl, ctx).unwrap();
+        next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
 
         // Init mem
-        let mem = if options.mem.is_enabled() {
-            next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
-            Some(MemManager::from_cl_sync(next_cl, ctx).unwrap())
-        } else {
-            None
-        };
+        let mem = MemManager::from_cl_sync(next_cl, ctx).unwrap();
 
         (header, global_lock, com, mem)
     };

@@ -186,11 +186,6 @@ SegmentOffset cxl_shared_segment_ptr_to_offset(CXLSharedSegmentHandle *handle,
 struct Cacheline *cxl_shared_segment_offset_to_ptr(CXLSharedSegmentHandle *handle,
                                                    SegmentOffset offset);
 
-/**
- * Grab the global lock, Create object X, tells other that this object exists now
- */
-void cxl_shared_segment_create_object(CXLSharedSegmentHandle *handle, uintptr_t _object_id);
-
 struct Cacheline cxl_read_cacheline_sync(const struct Cacheline *addr);
 
 void cxl_shared_segment_flush_range(const void *ptr, uintptr_t len_bytes);
@@ -243,15 +238,23 @@ CXLMutexHandle *cxl_mutex_from_cl(struct Cacheline *base_cl);
 void cxl_mutex_lock(CXLMutexHandle *mutex_handle);
 
 /**
- * Non-blocking mutex lock
- * WIP!
- */
-bool cxl_mutex_try_lock(CXLMutexHandle *mutex_handle);
-
-/**
  * Mutex unlock
  */
 void cxl_mutex_unlock(CXLMutexHandle *mutex_handle);
+
+/**
+ * Allocates `cachelines` of cachelines if able. Returns a non zero address on success.
+ *
+ * NOTE If the segment was not configured with memory management options this call will panic.
+ */
+struct Cacheline *cxl_shared_segment_cl_alloc(CXLSharedSegmentHandle *handle, uintptr_t cachelines);
+
+/**
+ * Frees the given pointer.
+ *
+ * NOTE If the segment was not configured with memory management options this call will panic.
+ */
+void cxl_shared_segment_cl_free(CXLSharedSegmentHandle *handle, struct Cacheline *ptr);
 
 /**
  * Turns the given memory range in bytes starting from base_cl into allocateable memory using the cxl_mm_bump_* API.

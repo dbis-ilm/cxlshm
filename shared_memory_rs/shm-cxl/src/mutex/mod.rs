@@ -114,6 +114,8 @@ pub struct CXLLock {
     base_cl: *mut Cacheline,
 
     pub variant: CXLMutexVariant,
+
+    // TODO box the struct of the lock somehow and ppu the box here
 }
 
 impl CXLLock {

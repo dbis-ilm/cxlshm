@@ -1,3 +1,5 @@
+use std::panic;
+
 use crate::allocator::bump::CXLBumpAlloc;
 #[cfg(feature = "alloc-llfree")]
 use crate::allocator::opts::CXLAllocVariant::LLfree;
@@ -38,7 +40,7 @@ impl MemOptions {
     pub fn default() -> Self {
         MemOptions {
             size_cl: 0,
-            alloc: NoAlloc,
+            alloc: CXLAllocVariant::NoAlloc,
         }
     }
     pub fn with_allocator(mut self, alloc: CXLAllocVariant) -> Self {
@@ -57,11 +59,21 @@ impl CXLSizedObject for MemOptions {
 // MemManager
 // ------------------------------------------------------
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
+enum CXLAlloc {
+    Bump(CXLBumpAlloc),
+    BitMap(CXLBitMapAlloc),
+    #[cfg(feature = "alloc-llfree")]
+    LLfree(llfree::LLFree<'static>),
+}
+
+#[derive(Debug)]
 pub struct MemManager {
     base_cl: *mut Cacheline,
 
     pub alloc: CXLAllocVariant,
+
+    alloc_impl: CXLAlloc,
 }
 
 impl MemManager {
@@ -71,34 +83,56 @@ impl MemManager {
         let remaining_space = ctx.config.mem.size_cl - (next_cl as usize - base_cl as usize);
 
         let cl_alloc = next_cl;
-        match ctx.config.mem.alloc {
+        let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
             NoAlloc => {
-                panic!("init should not have been called without an alloc variant set")
+                panic!("NoAlloc configured but tried MemManager::init");
             }
             Bump => {
-                CXLBumpAlloc::init(cl_alloc, remaining_space as u64, ctx.num_hosts());
+                CXLAlloc::Bump(CXLBumpAlloc::init(cl_alloc, remaining_space as u64, ctx.num_hosts()))
             }
             BitMap => {
-                CXLBitMapAlloc::try_new(
+                CXLAlloc::BitMap(CXLBitMapAlloc::try_new(
                     cl_alloc,
                     CXL_ALLOC_MIN_SIZE,
                     remaining_space,
                     ctx.num_hosts(),
                 )
-                .unwrap();
+                .unwrap())
             }
             #[cfg(feature = "alloc-llfree")]
             LLfree => {
                 unimplemented!();
-                /*
-                llfree::LLFree::new(
+                /*use crate::llfree::{
+                    self, CacheLine, FrameId, HUGE_FRAMES, Init, LLFree, Uncached,
+                    FRAME_SIZE, util::alloc_buf,
+                };
+
+                let frames = remaining_space / FRAME_SIZE - 1;
+
+                let cores = 1; // core/thread id
+                let (classing, request) = llfree::Classing::simple(cores);
+
+                let hosts = ctx.num_hosts();
+                let ms = LLFree::metadata_size(hosts, frames, &classing);
+
+                let next_huge = unsafe { next_cl.add(base_cl.align_offset(FRAME_SIZE * HUGE_FRAMES)) };
+                let remote_start = unsafe { next_huge.byte_add(frames * FRAME_SIZE) };
+
+                let meta = llfree::MetaData {
+                    local: alloc_buf(ms.local),
+                    remote: unsafe {
+                        Uncached::from_ref(std::slice::from_raw_parts(remote_start.cast(), ms.remote))
+                    },
+                };
+
+                CXLAlloc::LLfree(llfree::LLFree::new(
                     hosts,
                     segment.id() as usize - 1,
                     frames,
                     Init::FreeAll,
                     &classing,
                     meta,
-                )*/
+                ))*/
             }
         };
 
@@ -107,62 +141,97 @@ impl MemManager {
         MemManager {
             base_cl,
             alloc: ctx.config.mem.alloc,
+            alloc_impl,
         }
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
         cxl_typed_from_cl_sync(base_cl, |_m| {
             let alloc_cl = unsafe { base_cl.add(1) };
-            match ctx.config.mem.alloc {
+            let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
                 NoAlloc => {
-                    panic!("from_cl should not have been called without an alloc variant set")
+                    panic!("NoAlloc configured but tried MemManager::from_cl_sync");
                 }
                 Bump => {
-                    CXLBumpAlloc::from_cl(alloc_cl).unwrap();
+                    CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl).unwrap())
                 }
                 BitMap => {
-                    CXLBitMapAlloc::from_cl(alloc_cl).unwrap();
+                    CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl).unwrap())
                 }
                 #[cfg(feature = "alloc-llfree")]
                 LLfree => {
                     unimplemented!();
                     /*
-                    llfree::LLFree::new(
+                    CXLAlloc::LLfree(llfree::LLFree::new(
                         hosts,
                         segment.id() as usize - 1,
                         frames,
                         Init::Skip,
                         &classing,
                         meta,
-                    )*/
+                    ))
+                    */
                 }
-            }
+            };
 
             MemManager {
                 base_cl,
                 alloc: ctx.config.mem.alloc,
+                alloc_impl,
             }
         })
     }
 
     // Future API
 
-    pub fn mem_alloc() {}
+    pub fn mem_alloc(&self, cacheline_count: usize) -> *mut Cacheline {
+        match &self.alloc_impl {
+            CXLAlloc::Bump(alloc) => {
+                alloc.allocate(cacheline_count)
+            }
+            CXLAlloc::BitMap(alloc) => {
+                alloc.try_alloc(cacheline_count*64).unwrap() as *mut Cacheline
+            }
+            #[cfg(feature = "alloc-llfree")]
+            CXLAlloc::LLfree(_alloc) => {
+                unimplemented!()
+            }
+        }
+    }
     // OR
-    pub fn mem_reserve() {}
-    pub fn mem_commit() {}
+    pub fn mem_reserve(&self) {}
+    pub fn mem_commit(&self) {}
 
-    pub fn mem_copy() {}
+    pub fn mem_copy(&self) {}
 
-    pub fn mem_set_owner() {}
+    pub fn mem_set_owner(&self) {}
 
     // Built from the previous API calls
-    pub fn mem_move() {
+    pub fn mem_move(&self) {
         // copy
         // set_owner
     }
 
-    pub fn mem_clone() {}
+    pub fn mem_clone(&self) {}
+
+    /// Calls free on the alloc variant
+    pub fn mem_free(&self, ptr: *mut Cacheline) {
+        match self.alloc {
+            NoAlloc => {
+                panic!("");
+            }
+            Bump => {
+                // TODO
+            }
+            BitMap => {
+                // TODO
+            }
+            #[cfg(feature = "alloc-llfree")]
+            LLfree => {
+                // TODO
+            }
+        }
+    }
 }
 
 impl CXLSharedState for MemManager {
