@@ -17,7 +17,7 @@ void print_cachelines(const uint64_t*, size_t);
 
 class CXLSharedSegment {
 public:
-  CXLSharedSegment();
+  CXLSharedSegment(uint8_t);
   ~CXLSharedSegment();
 
   uint16_t id();

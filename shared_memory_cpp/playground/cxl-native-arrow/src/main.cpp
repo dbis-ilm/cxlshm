@@ -24,7 +24,8 @@ void timed_section(std::chrono::time_point<std::chrono::steady_clock> t0,
 }
 
 int main() {
-  auto segment = CXLSharedSegment();
+  auto expected_hosts = 2;
+  auto segment = CXLSharedSegment(expected_hosts);
   // cacheline to coordinate
   auto coordination_cl = segment.next_free_cl();
   // a few cachelines for reduction
