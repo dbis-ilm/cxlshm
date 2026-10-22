@@ -117,7 +117,7 @@ pub struct RuntimeContext {
     // Global offset to use when reconstructing pointers or creating SegmentOffsets
     pub mem_offset: u64,
     // This machines ID on the segment
-    pub id: PeerID,
+    id: PeerID,
     // TODO used when trying to recover to determine if the segment is the same we expect
     pub recover_magic: u64,
     // The config used when creating this segment
@@ -187,8 +187,20 @@ impl Ctx {
         Ctx(&*ctx)
     }
 
+    /// Number of hosts present
     pub fn num_hosts(&self) -> usize {
         self.config.num_hosts
+    }
+
+    /// id within this context, derived from the PeerID. 1-based.
+    pub fn id(&self) -> usize {
+        self.id.machine_id.into()
+    }
+
+    /// `self.id()` converted to an index. id() is 1-based so just applies -1.
+    #[inline]
+    pub fn idx(&self) -> usize {
+        (self.id() - 1).into()
     }
 }
 

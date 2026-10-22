@@ -5,7 +5,7 @@ use mpi::{
 };
 use shm_cxl::{
     com::barrier::CXLBarrier,
-    core::host::{LEADER_ID, PeerID, get_machine_cnt, get_machine_id},
+    core::host::{LEADER_ID, PeerID},
     cxl_v2::{Ctx, RuntimeContext, SharedMemSegmentOptions},
     utils::{init_n_host_ids, open_test_cxl_dev},
 };
@@ -57,6 +57,8 @@ fn run_cxl(args: &Cli) -> (u16, Duration, Duration) {
 
     let myid = init_n_host_ids(dev, args.num_hosts as u16, None); // wait for 2 seconds
 
+    println!("run_cxl -> init_n_host_ids done");
+
     let config = SharedMemSegmentOptions::default().with_hosts(args.num_hosts);
     let ctx = Ctx::new(&Box::new(RuntimeContext::new(
         config,
@@ -72,6 +74,8 @@ fn run_cxl(args: &Cli) -> (u16, Duration, Duration) {
 
     let init_end = start.elapsed();
 
+    println!("run_cxl -> CXLBarrier creation done");
+
     b.wait_for_all(); //sync before we start the measurement
 
     let loop_start = std::time::Instant::now();
@@ -80,14 +84,13 @@ fn run_cxl(args: &Cli) -> (u16, Duration, Duration) {
     let mut counter = 0;
     loop {
         b.wait_for_all();
-
         counter += 1;
         if counter > args.target {
             break;
         }
     }
 
-    (get_machine_id(), init_end, loop_start.elapsed())
+    (ctx.id.machine_id, init_end, loop_start.elapsed())
 }
 
 fn main() {

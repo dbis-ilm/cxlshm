@@ -1,7 +1,7 @@
 use crate::core::host::{MAX_HOSTS, get_machine_cnt, get_machine_id};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
-use crate::cxl_v2::{CXLSizedObject, Ctx, RuntimeContext};
+use crate::cxl_v2::Ctx;
 use crate::cxl_write_sync;
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
@@ -54,8 +54,6 @@ pub fn set_global_barrier(b: CXLBarrier) {
 pub struct CXLBarrier {
     base_cl: *mut Cacheline,
 
-    cached_idx: u16, // The cacheline index used by this host
-
     generation: AtomicU64,
 
     pub ctx: Ctx,
@@ -88,15 +86,14 @@ impl CXLBarrier {
 
     /// Treats `base_cl` as a `CXLBarrier` for MAX_HOSTS participants.
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        let id = ctx.id.machine_id;
         debug!(
-            "[{:#}] CXLBarrier::init(base_cl={base_cl:p}) -> id:{id}",
-            ctx.cl_to_offset(base_cl)
+            "[{:#}] CXLBarrier::init(base_cl={base_cl:p}) -> id:{}",
+            ctx.cl_to_offset(base_cl),
+            ctx.id()
         );
 
         let p = CXLBarrier {
             base_cl,
-            cached_idx: id,
             generation: AtomicU64::new(0),
             ctx,
         };
@@ -113,7 +110,7 @@ impl CXLBarrier {
 
     /// Tries to create a CXLBarrier from the given `base_cl`.
     pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
-        let id = ctx.id.machine_id;
+        let id = ctx.id();
         debug!(
             "[{:#}] CXLBarrier::from_cl(base_cl={base_cl:p}) -> id:{id}",
             ctx.cl_to_offset(base_cl)
@@ -121,7 +118,6 @@ impl CXLBarrier {
 
         cxl_typed_from_cl_sync::<Self>(base_cl, |_m| CXLBarrier {
             base_cl,
-            cached_idx: id,
             generation: AtomicU64::new(0),
             ctx,
         })
@@ -134,19 +130,18 @@ impl CXLBarrier {
 
     /// Blocks until `nhosts` have entered this barrier.
     pub fn wait_for(&self, nhosts: u16) {
-        let g = self.generation.fetch_add(1, Ordering::Relaxed) + 1; // This breaks when
-        // nhost!=hosts in the system!
-        if self.cached_idx == 0 {
+        let g = self.generation.fetch_add(1, Ordering::Relaxed) + 1; // This breaks when nhost!=hosts in the system!
+        if self.ctx.is_leader() {
+            debug!(
+                "[{:#}] CXLBarrier::waitfor(nhosts={nhosts}) -> Coordinator idx:{}",
+                self.ctx.cl_to_offset(self.base_cl),
+                self.ctx.idx(),
+            );
             // I'm the coordinator
             if nhosts == 1 {
                 // We are the only one in this barrier!
                 return;
             }
-            debug!(
-                "[{:#}] CXLBarrier::waitfor(nhosts={nhosts}) -> Coordinator idx:{}",
-                self.cached_idx,
-                self.ctx.cl_to_offset(self.base_cl)
-            );
             #[cfg(feature = "metric-timer")]
             let mut spins = SpinCounter::new();
             /*
@@ -192,11 +187,11 @@ impl CXLBarrier {
         } else {
             debug!(
                 "[{:#}] CXLBarrier::waitfor(nhosts={nhosts}) -> idx:{}",
-                self.cached_idx,
-                self.ctx.cl_to_offset(self.base_cl)
+                self.ctx.cl_to_offset(self.base_cl),
+                self.ctx.idx(),
             );
             // I'm another node
-            let my_barrier_cl = unsafe { self.start_cl().add(self.cached_idx.into()) };
+            let my_barrier_cl = unsafe { self.start_cl().add(self.ctx.idx()) };
             cxl_write_sync!((my_barrier_cl, 0, g)); // I'm here
             #[cfg(feature = "metric-timer")]
             let mut spins = SpinCounter::new();
@@ -228,6 +223,7 @@ mod test {
     use super::*;
     use crate::allocator::os::OSAlloc;
     use crate::core::host::PeerID;
+    use crate::cxl_v2::RuntimeContext;
     use log::info;
     use std::sync::Arc;
 
