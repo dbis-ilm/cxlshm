@@ -90,7 +90,7 @@ fn run_cxl(args: &Cli) -> (u16, Duration, Duration) {
         }
     }
 
-    (ctx.id.machine_id, init_end, loop_start.elapsed())
+    (ctx.id() as u16, init_end, loop_start.elapsed())
 }
 
 fn main() {
