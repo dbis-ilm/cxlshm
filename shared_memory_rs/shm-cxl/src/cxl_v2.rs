@@ -81,10 +81,8 @@ impl SharedMemSegmentOptions {
             num_hosts,
         }
     }
-    /// Sets the number of hosts on all relevant option structs
     pub fn with_hosts(mut self, hosts: usize) -> Self {
         self.num_hosts = hosts;
-        self.com.ipc_opts.hosts = hosts;
         self
     }
     pub fn with_com_opts(mut self, com_opts: ComOptions) -> Self {
@@ -251,21 +249,22 @@ impl CXLSegment {
 // CXLSharedMemSegment
 // ------------------------------------------------------
 
+#[derive(Debug)]
 pub struct CXLSharedMemSegment {
     // Start address of this context
     pub base_cl: *mut Cacheline,
 
     pub header: CXLSharedStateHeader,
 
+    // A segment global used to guard creation of new objects on this segment
+    // NOTE not meant to be used outside of this lib. If a user wants a lock they shall create one on the segment.
+    pub lock: CXLMutexImpl,
+
     // Bundles communication primitives
     pub com: ComManager,
 
     // Bundles memory management primitives
     pub mem: MemManager,
-
-    // A segment global used to guard creation of new objects on this segment
-    // NOTE not meant to be used outside of this lib. If a user wants a lock they shall create one on the segment.
-    pub lock: CXLMutexImpl,
 
     // The configuration
     // Also contains offset and id on the segment
@@ -395,7 +394,7 @@ impl CXLSharedMemSegment {
 
     /// Returns base_cl + size
     pub fn next_free_cl(&self) -> *mut Cacheline {
-        unsafe { self.base_cl.add(self.context.config.required_cachelines()) }
+        unsafe { self.base_cl.add(self.required_cachelines()) }
     }
 
     /// Converts `cl` to an offset within this segment
@@ -445,14 +444,24 @@ impl CXLSharedState for CXLSharedMemSegment {
         unimplemented!()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        self.header.required_cachelines() + self.com.required_cxl_shared_state_cachelines()
+        //self.header.required_cachelines() + self.com.required_cxl_shared_state_cachelines()
         //+ match self.mem {
         //    Some(m) => m.required_cxl_shared_state_cachelines(),
         //    None => 0,
         //}
+        unimplemented!()
     }
     fn get_cxl_type_id() -> u64 {
         0x11211
+    }
+}
+
+impl CXLSizedObject for CXLSharedMemSegment {
+    fn required_cachelines(&self) -> usize {
+        self.header.required_cachelines()
+            + self.lock.required_cachelines()
+            + self.com.required_cxl_shared_state_cachelines()
+            + self.mem.required_cachelines()
     }
 }
 
