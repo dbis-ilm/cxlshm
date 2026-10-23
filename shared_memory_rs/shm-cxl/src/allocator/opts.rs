@@ -61,6 +61,7 @@ impl CXLSizedObject for MemOptions {
 
 #[derive(Debug)]
 enum CXLAlloc {
+    NoAlloc,
     Bump(CXLBumpAlloc),
     BitMap(CXLBitMapAlloc),
     #[cfg(feature = "llfree")]
@@ -85,10 +86,10 @@ impl MemManager {
         let cl_alloc = next_cl;
         let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
             NoAlloc => {
-                panic!("NoAlloc configured but tried MemManager::init");
+                CXLAlloc::NoAlloc
             }
             Bump => {
-                CXLAlloc::Bump(CXLBumpAlloc::init(cl_alloc, remaining_space as u64, ctx.num_hosts()))
+                CXLAlloc::Bump(CXLBumpAlloc::init(cl_alloc, ctx, remaining_space as u64))
             }
             BitMap => {
                 CXLAlloc::BitMap(CXLBitMapAlloc::try_new(
@@ -150,10 +151,10 @@ impl MemManager {
             let alloc_cl = unsafe { base_cl.add(1) };
             let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
                 NoAlloc => {
-                    panic!("NoAlloc configured but tried MemManager::from_cl_sync");
+                    CXLAlloc::NoAlloc
                 }
                 Bump => {
-                    CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl).unwrap())
+                    CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx).unwrap())
                 }
                 BitMap => {
                     CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl).unwrap())
@@ -186,6 +187,9 @@ impl MemManager {
 
     pub fn mem_alloc(&self, cacheline_count: usize) -> *mut Cacheline {
         match &self.alloc_impl {
+            CXLAlloc::NoAlloc => {
+                panic!("NoAlloc configured but tried MemManager::mem_alloc");
+            }
             CXLAlloc::Bump(alloc) => {
                 alloc.allocate(cacheline_count)
             }
@@ -215,20 +219,20 @@ impl MemManager {
     pub fn mem_clone(&self) {}
 
     /// Calls free on the alloc variant
-    pub fn mem_free(&self, ptr: *mut Cacheline) {
-        match self.alloc {
-            NoAlloc => {
-                panic!("");
+    pub fn mem_free(&self, _ptr: *mut Cacheline) {
+        match &self.alloc_impl {
+            CXLAlloc::NoAlloc => {
+                panic!("NoAlloc configured but tried MemManager::mem_free");
             }
-            Bump => {
-                // TODO
+            CXLAlloc::Bump(_alloc) => {
+                unimplemented!()
             }
-            BitMap => {
-                // TODO
+            CXLAlloc::BitMap(_alloc) => {
+                unimplemented!()
             }
             #[cfg(feature = "llfree")]
-            LLfree => {
-                // TODO
+            CXLAlloc::LLfree(_alloc) => {
+                unimplemented!()
             }
         }
     }
