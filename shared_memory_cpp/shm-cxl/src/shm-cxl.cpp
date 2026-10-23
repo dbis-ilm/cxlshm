@@ -51,10 +51,8 @@ void print_cachelines(const uint64_t *data, size_t n) {
 
 // Segment specifics
 
-CXLSharedSegment::CXLSharedSegment(uint8_t hosts) {
+CXLSharedSegment::CXLSharedSegment(SharedMemSegmentOptions options) {
   auto dev = open_cxl_daxdev_default();
-  auto options = SharedMemSegmentOptions{};
-  options.num_hosts = hosts;
   handle_ = cxl_shared_segment_create(dev.ptr, dev.size, options);
   bump_handle_ = NULL;
 }
