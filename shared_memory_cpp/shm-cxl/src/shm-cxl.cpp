@@ -51,6 +51,8 @@ void print_cachelines(const uint64_t *data, size_t n) {
 
 // Segment specifics
 
+// options must be valid: num_hosts != 0 and mem.alloc != NoAlloc, else the
+// segment constructor panics. A zeroed SharedMemSegmentOptions{} is invalid.
 CXLSharedSegment::CXLSharedSegment(SharedMemSegmentOptions options) {
   auto dev = open_cxl_daxdev_default();
   handle_ = cxl_shared_segment_create(dev.ptr, dev.size, options);

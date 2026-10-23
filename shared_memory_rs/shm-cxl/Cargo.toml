@@ -8,12 +8,14 @@ rust-version = "1.95.0"
 log = { version = "0.4", default-features = false }
 env_logger = { version = "0.11" }
 libc = "0.2.182"
-llfree = { path = "../../llfree-rs/core", features = ["std"] }
 allocator-api2 = {version = "0.2.21"}
 bitflags = "2.11.0"
 anyhow = "1.0.102"
 mid = "5.0.1"
 gethostname = "1.1.0"
+
+# Optional feature, also currently only as submodule in another repo.
+llfree = { path = "../../llfree-rs/core", features = ["std"], optional = true }
 
 [build-dependencies]
 cbindgen = "0.29.4"
@@ -22,8 +24,6 @@ cbindgen = "0.29.4"
 default = []
 # Includes timer in primitives
 metric-timer = []
-# Activates the llfree cxl variant which is include as a submodule from a different repo.
-alloc-llfree = []
 
 [lib]
 crate-type = ["rlib", "cdylib"]
