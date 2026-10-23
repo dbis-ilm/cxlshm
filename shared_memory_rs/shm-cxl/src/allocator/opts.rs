@@ -33,7 +33,7 @@ pub struct MemOptions {
 }
 impl MemOptions {
     pub fn is_enabled(&self) -> bool {
-        self.alloc == CXLAllocVariant::NoAlloc
+        self.alloc != CXLAllocVariant::NoAlloc
     }
 
     /// Default is no allocator
