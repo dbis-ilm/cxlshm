@@ -1,7 +1,7 @@
 use std::panic;
 
 use crate::allocator::bump::CXLBumpAlloc;
-#[cfg(feature = "alloc-llfree")]
+#[cfg(feature = "llfree")]
 use crate::allocator::opts::CXLAllocVariant::LLfree;
 use crate::allocator::opts::CXLAllocVariant::{BitMap, Bump, NoAlloc};
 use crate::allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc};
@@ -21,7 +21,7 @@ pub enum CXLAllocVariant {
     NoAlloc,
     Bump,
     BitMap,
-    #[cfg(feature = "alloc-llfree")]
+    #[cfg(feature = "llfree")]
     LLfree,
 }
 
@@ -63,7 +63,7 @@ impl CXLSizedObject for MemOptions {
 enum CXLAlloc {
     Bump(CXLBumpAlloc),
     BitMap(CXLBitMapAlloc),
-    #[cfg(feature = "alloc-llfree")]
+    #[cfg(feature = "llfree")]
     LLfree(llfree::LLFree<'static>),
 }
 
@@ -99,7 +99,7 @@ impl MemManager {
                 )
                 .unwrap())
             }
-            #[cfg(feature = "alloc-llfree")]
+            #[cfg(feature = "llfree")]
             LLfree => {
                 unimplemented!();
                 /*use crate::llfree::{
@@ -158,7 +158,7 @@ impl MemManager {
                 BitMap => {
                     CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl).unwrap())
                 }
-                #[cfg(feature = "alloc-llfree")]
+                #[cfg(feature = "llfree")]
                 LLfree => {
                     unimplemented!();
                     /*
@@ -192,7 +192,7 @@ impl MemManager {
             CXLAlloc::BitMap(alloc) => {
                 alloc.try_alloc(cacheline_count*64).unwrap() as *mut Cacheline
             }
-            #[cfg(feature = "alloc-llfree")]
+            #[cfg(feature = "llfree")]
             CXLAlloc::LLfree(_alloc) => {
                 unimplemented!()
             }
@@ -226,7 +226,7 @@ impl MemManager {
             BitMap => {
                 // TODO
             }
-            #[cfg(feature = "alloc-llfree")]
+            #[cfg(feature = "llfree")]
             LLfree => {
                 // TODO
             }
