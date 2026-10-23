@@ -1,4 +1,4 @@
-use crate::core::host::{MAX_HOSTS, get_machine_cnt, get_machine_id};
+use crate::core::host::{get_machine_cnt, get_machine_id};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_v2::Ctx;
@@ -100,9 +100,9 @@ impl CXLBarrier {
         // CL[0]
         cxl_typed_new_sync::<Self>(base_cl);
 
-        // CL[1:MAX_HOSTS]
+        // CL[1:hosts]
         let hosts_cl = p.start_cl();
-        for n in 0..MAX_HOSTS {
+        for n in 0..ctx.num_hosts() {
             cl_set_zero_sync(unsafe { hosts_cl.add(n as usize) });
         }
         p
@@ -222,7 +222,7 @@ impl CXLSharedState for CXLBarrier {
 mod test {
     use super::*;
     use crate::allocator::os::OSAlloc;
-    use crate::core::host::PeerID;
+    use crate::core::host::{MAX_HOSTS, PeerID};
     use crate::cxl_v2::RuntimeContext;
     use log::info;
     use std::sync::Arc;
