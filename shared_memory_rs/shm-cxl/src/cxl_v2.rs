@@ -8,6 +8,7 @@ use crate::cxl::{CXLSharedState, CXLSharedStateHeader};
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl};
 use crate::utils::init_n_host_ids;
 use log::debug;
+use std::sync::Arc;
 
 // ------------------------------------------------------
 // CXLSizedObject trait
@@ -168,31 +169,22 @@ impl RuntimeContext {
         unsafe { (self.mem_offset as *mut Cacheline).byte_add(offset as usize) }
     }
 
-    #[inline]
-    pub fn is_leader(&self) -> bool {
-        self.id.machine_id == LEADER_ID as u16
-    }
-}
-
-/// Reference to the process-local RuntimeContext.
-/// SAFETY: the context must be treated as immutable after construction
-/// and must outlive every object holding this inside this library!
-#[derive(Debug, Copy, Clone)]
-pub struct Ctx(*const RuntimeContext);
-
-impl Ctx {
-    pub fn new(ctx: &RuntimeContext) -> Self {
-        Ctx(&*ctx)
-    }
-
     /// Number of hosts present
+     #[inline]
     pub fn num_hosts(&self) -> usize {
         self.config.num_hosts
     }
 
     /// id within this context, derived from the PeerID. 1-based.
+    #[inline]
     pub fn id(&self) -> usize {
         self.id.machine_id.into()
+    }
+
+    /// self.id == LEADER_ID
+    #[inline]
+    pub fn is_leader(&self) -> bool {
+        self.id.machine_id == LEADER_ID as u16
     }
 
     /// `self.id()` converted to an index. id() is 1-based so just applies -1.
@@ -202,10 +194,23 @@ impl Ctx {
     }
 }
 
+/// Reference to the process-local RuntimeContext.
+/// SAFETY: the context must be treated as immutable after construction
+/// and must outlive every object holding this inside this library!
+#[derive(Debug, Clone)]
+pub struct Ctx(Arc<RuntimeContext>);
+
+impl Ctx {
+    pub fn new(rc: RuntimeContext) -> Self {
+        Ctx(Arc::new(rc))
+    }
+}
+
 impl std::ops::Deref for Ctx {
     type Target = RuntimeContext;
+    #[inline]
     fn deref(&self) -> &RuntimeContext {
-        unsafe { &*self.0 }
+        &self.0
     }
 }
 
@@ -269,7 +274,7 @@ pub struct CXLSharedMemSegment {
     // The configuration
     // Also contains offset and id on the segment
     // NOTE must be last to ensure pointer is valid during lifetime of other members
-    pub context: Box<RuntimeContext>,
+    pub context: Ctx,
 }
 
 /// Creates a CXL shared memory segment starting at `base_cl` with size `size`.
@@ -309,18 +314,16 @@ pub fn create_shared_memory_segment(
     };
 
     // Heap context object
-    let boxed_context = Box::new(RuntimeContext::new(
+    let ctx = Ctx::new(RuntimeContext::new(
         options,
         base_cl as u64,
         PeerID::from_machine_id(machine_id),
     ));
-    // Pointer to be stored by created objects
-    let ctx = Ctx(&*boxed_context);
 
     set_global_offset(ctx.mem_offset); // TODO remove once all internal objects use Ctx
 
     // Next is com followed by mem
-    let (header, global_lock, com, mem) = if boxed_context.is_leader() {
+    let (header, global_lock, com, mem) = if ctx.is_leader() {
         // First Element is the header
         let header_cl = base_cl;
         let header = CXLSharedStateHeader::init(header_cl, size, ctx.num_hosts() as u16);
@@ -331,11 +334,11 @@ pub fn create_shared_memory_segment(
         next_cl = unsafe { next_cl.add(global_lock.required_cachelines()) };
 
         // Init com
-        let com = ComManager::init(next_cl, ctx);
+        let com = ComManager::init(next_cl, ctx.clone());
         next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
 
         // Init mem
-        let mem = MemManager::init(next_cl, ctx);
+        let mem = MemManager::init(next_cl, ctx.clone());
 
         // Mark as cxl shared state header as correctly initialized
         CXLSharedStateHeader::set_finished(header_cl);
@@ -353,18 +356,18 @@ pub fn create_shared_memory_segment(
         next_cl = unsafe { next_cl.add(global_lock.required_cachelines()) };
 
         // Init com
-        let com = ComManager::from_cl_sync(next_cl, ctx).unwrap();
+        let com = ComManager::from_cl_sync(next_cl, ctx.clone()).unwrap();
         next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
 
         // Init mem
-        let mem = MemManager::from_cl_sync(next_cl, ctx).unwrap();
+        let mem = MemManager::from_cl_sync(next_cl, ctx.clone()).unwrap();
 
         (header, global_lock, com, mem)
     };
 
     let segment = CXLSharedMemSegment {
         base_cl,
-        context: boxed_context,
+        context: ctx,
         header,
         com,
         mem,

@@ -92,7 +92,7 @@ impl CXLBarrier {
             ctx.id()
         );
 
-        let p = CXLBarrier {
+        let barrier = CXLBarrier {
             base_cl,
             generation: AtomicU64::new(0),
             ctx,
@@ -101,11 +101,11 @@ impl CXLBarrier {
         cxl_typed_new_sync::<Self>(base_cl);
 
         // CL[1:hosts]
-        let hosts_cl = p.start_cl();
-        for n in 0..ctx.num_hosts() {
+        let hosts_cl = barrier.start_cl();
+        for n in 0..barrier.ctx.num_hosts() {
             cl_set_zero_sync(unsafe { hosts_cl.add(n as usize) });
         }
-        p
+        barrier
     }
 
     /// Tries to create a CXLBarrier from the given `base_cl`.
@@ -222,8 +222,8 @@ impl CXLSharedState for CXLBarrier {
 mod test {
     use super::*;
     use crate::allocator::os::OSAlloc;
-    use crate::core::host::{MAX_HOSTS, PeerID};
-    use crate::cxl_v2::RuntimeContext;
+    use crate::core::host::MAX_HOSTS;
+    use crate::utils::test::ctx_for;
     use log::info;
     use std::sync::Arc;
 
@@ -233,34 +233,30 @@ mod test {
 
         let os_alloc = OSAlloc::create();
 
-        let leader_options = Box::new(RuntimeContext::default_leader());
-        let barrier = CXLBarrier::new(Arc::new(os_alloc), Ctx::new(&leader_options));
+        let ctx = ctx_for(0, MAX_HOSTS);
+        let barrier = CXLBarrier::new(Arc::new(os_alloc), ctx.clone());
         let base_cl = barrier.base_cl as u64;
 
         let mut join_handles = vec![];
         for i in 1..MAX_HOSTS {
             join_handles.push(std::thread::spawn(move || {
-                let thread_options = Box::new(RuntimeContext::default_segment_options(
-                    0,
-                    PeerID::from_machine_id(i as u16),
-                ));
-                let b = CXLBarrier::from_cl(base_cl as *mut Cacheline, Ctx::new(&thread_options))
-                    .unwrap();
-                info!("[{}] Now starting to wait in barrier...", get_machine_id());
+                let thread_ctx = ctx_for(i as u16, MAX_HOSTS);
+                let b = CXLBarrier::from_cl(base_cl as *mut Cacheline, thread_ctx).unwrap();
+                info!("[{}] Now starting to wait in barrier...", b.ctx.id());
                 b.wait_for(MAX_HOSTS as u16);
-                info!("[{}] Through the barrier", get_machine_id());
+                info!("[{}] Through the barrier", b.ctx.id());
             }));
         }
 
-        info!("[{}] Now starting to wait in barrier...", get_machine_id());
-        barrier_wait_all();
-        info!("[{}] Through the barrier", get_machine_id());
+        info!("[{}] Now starting to wait in barrier...", ctx.id());
+        barrier.wait_for_all();
+        info!("[{}] Through the barrier", ctx.id());
 
         for i in join_handles {
             i.join().unwrap();
         }
 
-        CXLBarrier::from_cl(base_cl as *mut Cacheline, Ctx::new(&leader_options)).unwrap();
+        CXLBarrier::from_cl(base_cl as *mut Cacheline, ctx).unwrap();
     }
 
     #[test]

@@ -73,7 +73,7 @@ impl ComManager {
 
         // Barrier
         let cl_barrier = next_cl;
-        let barrier = CXLBarrier::init(cl_barrier, ctx);
+        let barrier = CXLBarrier::init(cl_barrier, ctx.clone());
         next_cl = unsafe { next_cl.add(barrier.required_cxl_shared_state_cachelines()) };
         debug!(
             "ComManager::init()   Barrier: {} <-> {}",
@@ -126,7 +126,7 @@ impl ComManager {
             let mut next_cl = unsafe { base_cl.add(1) };
 
             let cl_barrier = next_cl;
-            let barrier = CXLBarrier::from_cl(cl_barrier, ctx).unwrap();
+            let barrier = CXLBarrier::from_cl(cl_barrier, ctx.clone()).unwrap();
             next_cl = unsafe { next_cl.add(barrier.required_cxl_shared_state_cachelines()) };
             debug!(
                 "ComManager::init()   Barrier: {} <-> {}",
@@ -186,5 +186,11 @@ impl CXLSharedState for ComManager {
     }
     fn get_cxl_type_id() -> u64 {
         0x1981
+    }
+}
+
+impl CXLSizedObject for ComManager {
+    fn required_cachelines(&self) -> usize {
+        cxl_typed_get_size_cl::<ComManager>(self.base_cl) as usize
     }
 }
