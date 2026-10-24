@@ -38,24 +38,11 @@ int main() {
   auto start = coordination_cl + 10;
   size_t total = 1ULL << 32;
 
-  bool leader = segment.is_leader();
-  if (leader) {
-    segment.bump_alloc_create(start, total);
-  }
-  segment.barrier_all();
-  if (!leader) {
-    segment.bump_alloc_attach(start);
-  }
-
   CXLMemoryPool pool(&segment);
 
   int failed = 0;
   for (auto &t : tests()) {
     // Init
-    if (leader) {
-      pool.Reset();
-      // Todo some random allocation here?
-    }
     segment.barrier_all();
 
     bool ok = true;
@@ -63,7 +50,7 @@ int main() {
     std::shared_ptr<arrow::RecordBatch> batch;
     auto t0 = std::chrono::steady_clock::now();
 
-    if (leader) {
+    if (segment.is_leader()) {
       // --- Build step
       batch = t.build(&pool);
       timed_section(t0, "Build");
@@ -86,8 +73,8 @@ int main() {
       timed_section(t0, "share");
 
       // --- AllReduce result
-    global_result =
-          segment.all_reduce_min(reduction_cl, {.d = {ok, 0, 0, 0, 0, 0, 0, 0}});
+      global_result = segment.all_reduce_min(reduction_cl,
+                                             {.d = {ok, 0, 0, 0, 0, 0, 0, 0}});
     } else {
       try {
         // -- Await sync
@@ -117,8 +104,8 @@ int main() {
         std::cerr << e.what() << "\n";
       }
       // --- AllReduce result
-       global_result =
-          segment.all_reduce_min(reduction_cl, {.d = {ok, 0, 0, 0, 0, 0, 0, 0}});
+      global_result = segment.all_reduce_min(reduction_cl,
+                                             {.d = {ok, 0, 0, 0, 0, 0, 0, 0}});
     }
 
     ok = global_result.d[0] == 1;
@@ -126,7 +113,7 @@ int main() {
                     std::chrono::steady_clock::now() - t0)
                     .count();
     std::cout << (ok ? "PASS " : "FAIL ") << t.name << "  (" << std::fixed << ms
-              << " ms, " << (leader ? "leader" : "follower") << ")\n";
+              << " ms, " << (segment.is_leader() ? "leader" : "follower") << ")\n";
 
     if (!ok) {
       failed++;

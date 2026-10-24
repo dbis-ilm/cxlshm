@@ -8,7 +8,7 @@
 
 // Primitives
 Cacheline read_cacheline_sync(Cacheline *ptr) {
-   return cxl_read_cacheline_sync(ptr);
+  return cxl_read_cacheline_sync(ptr);
 }
 
 void range_flush(void *ptr, uint64_t len) {
@@ -56,7 +56,6 @@ void print_cachelines(const uint64_t *data, size_t n) {
 CXLSharedSegment::CXLSharedSegment(SharedMemSegmentOptions options) {
   auto dev = open_cxl_daxdev_default();
   handle_ = cxl_shared_segment_create(dev.ptr, dev.size, options);
-  bump_handle_ = NULL;
 }
 
 CXLSharedSegment::~CXLSharedSegment() { cxl_shared_segment_destroy(handle_); }
@@ -84,17 +83,12 @@ Cacheline *CXLSharedSegment::to_ptr(SegmentOffset offset) {
   return cxl_shared_segment_offset_to_ptr(handle_, offset);
 }
 
-// Bump allocator
-void CXLSharedSegment::bump_alloc_create(Cacheline *base_cl, uint64_t size) {
-  bump_handle_ = cxl_mm_bump_create(base_cl, size);
+Cacheline *CXLSharedSegment::cl_alloc(uint64_t cacheline_count) {
+  return cxl_shared_segment_cl_alloc(handle_, cacheline_count);
 }
-void CXLSharedSegment::bump_alloc_attach(Cacheline *base_cl) {
-  bump_handle_ = cxl_mm_bump_attach(base_cl);
+void CXLSharedSegment::cl_free(Cacheline *cl_ptr) {
+  cxl_shared_segment_cl_free(handle_, cl_ptr);
 }
-Cacheline *CXLSharedSegment::bump_alloc(uint64_t size) {
-  return cxl_mm_bump_alloc(bump_handle_, size);
-}
-void CXLSharedSegment::bump_alloc_reset() { cxl_mm_bump_reset(bump_handle_); }
 
 // IPC
 void CXLSharedSegment::broadcast_cacheline(Cacheline *cl) {
@@ -106,6 +100,7 @@ Cacheline CXLSharedSegment::recv_cacheline() {
 }
 
 // Reduce
-Cacheline CXLSharedSegment::all_reduce_min(Cacheline* base_cl, Cacheline local) {
-    return cxl_shared_segment_all_reduce(handle_, base_cl, local, U64_0_Min);
+Cacheline CXLSharedSegment::all_reduce_min(Cacheline *base_cl,
+                                           Cacheline local) {
+  return cxl_shared_segment_all_reduce(handle_, base_cl, local, U64_0_Min);
 }

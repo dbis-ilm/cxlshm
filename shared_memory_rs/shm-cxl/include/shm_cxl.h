@@ -93,7 +93,6 @@ typedef struct CXLRBParams {
 } CXLRBParams;
 
 typedef struct CXLIpcOptions {
-  uintptr_t hosts;
   struct CXLRBParams rb_opts;
 } CXLIpcOptions;
 
@@ -141,8 +140,6 @@ typedef uint64_t SegmentOffset;
  * Pointer to the CXLMutexImpl struct.
  */
 typedef void CXLMutexHandle;
-
-typedef void CXLMemAllocBumpHandle;
 
 typedef uint16_t PeerMachineID;
 
@@ -255,27 +252,6 @@ struct Cacheline *cxl_shared_segment_cl_alloc(CXLSharedSegmentHandle *handle, ui
  * NOTE If the segment was not configured with memory management options this call will panic.
  */
 void cxl_shared_segment_cl_free(CXLSharedSegmentHandle *handle, struct Cacheline *ptr);
-
-/**
- * Turns the given memory range in bytes starting from base_cl into allocateable memory using the cxl_mm_bump_* API.
- */
-CXLMemAllocBumpHandle *cxl_mm_bump_create(struct Cacheline *base_cl,
-                                          uintptr_t size);
-
-/**
- * Expects a CXLBumpAlloc at base_cl creating a valid handle on success.
- */
-CXLMemAllocBumpHandle *cxl_mm_bump_attach(struct Cacheline *base_cl);
-
-/**
- * Allocate `cachelines` of memory if able.
- */
-struct Cacheline *cxl_mm_bump_alloc(CXLMemAllocBumpHandle *handle, uintptr_t cachelines);
-
-/**
- * Reset all allocated memory.
- */
-void cxl_mm_bump_reset(CXLMemAllocBumpHandle *handle);
 
 #ifdef __cplusplus
 }  // extern "C"

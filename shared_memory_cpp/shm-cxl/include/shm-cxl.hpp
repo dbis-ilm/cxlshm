@@ -30,11 +30,9 @@ public:
   SegmentOffset to_offset(Cacheline *);
   Cacheline *to_ptr(SegmentOffset);
 
-  // Bump Allocator
-  void bump_alloc_create(Cacheline *, uint64_t);
-  void bump_alloc_attach(Cacheline *);
-  Cacheline *bump_alloc(uint64_t);
-  void bump_alloc_reset();
+  // Generic Allocator
+  Cacheline* cl_alloc(uint64_t);
+  void cl_free(Cacheline*);
 
   // IPC
   void broadcast_cacheline(Cacheline *);
@@ -45,5 +43,4 @@ public:
 
 private:
   CXLSharedSegmentHandle *handle_ = NULL;
-  CXLMemAllocBumpHandle *bump_handle_ = NULL;
 };
