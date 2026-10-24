@@ -1,12 +1,11 @@
-use log::debug;
-
 use crate::core::{Cacheline, SegmentOffset, cxl_read_cacheline_sync};
-use crate::cxl::CUSTOM_FIELD_IDX_START;
-use crate::cxl::cxl_typed_from_cl_sync;
-use crate::cxl::{CXLSharedState, cxl_typed_new_sync};
-use crate::cxl_v2::CXLSizedObject;
+use crate::cxl::{
+    CUSTOM_FIELD_IDX_START, CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync,
+};
+use crate::cxl_v2::{CXLSizedObject, Ctx};
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl};
+use log::debug;
 
 // Static; offset to the start of the free space where we can alloacte from.
 const FREE_START_OFFSET_IDX: usize = CUSTOM_FIELD_IDX_START;
@@ -20,13 +19,15 @@ const MAX_BUMP_OFFSET_IDX: usize = CUSTOM_FIELD_IDX_START + 2;
 /// Cross host lock.
 /// Allocate cachelines.
 /// Reset function that marks all allocations as freed.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct CXLBumpAlloc {
     /// Start of this structure
     pub base_cl: *mut Cacheline,
 
     /// CXL lock to ensure only a single host edits fields
     lock: CXLMutexImpl,
+
+    ctx: Ctx,
 }
 
 impl CXLBumpAlloc {
@@ -49,9 +50,9 @@ impl CXLBumpAlloc {
 
     /// Create this allocator at the given starting address `base_cl`.
     /// Allows to allocate up to `capacity_cls` cachelines.
-    pub fn init(base_cl: *mut Cacheline, capacity_cls: u64, hosts: usize) -> Self {
+    pub fn init(base_cl: *mut Cacheline, ctx: Ctx, capacity_cls: u64) -> Self {
         debug!(
-            "CXLBumpAlloc::init(base_cl={base_cl:p}, capacity_cls={capacity_cls}, hosts={hosts})"
+            "CXLBumpAlloc::init(base_cl={base_cl:p}, capacity_cls={capacity_cls})"
         );
 
         // Create Header
@@ -59,15 +60,14 @@ impl CXLBumpAlloc {
         let mut next_cl = unsafe { base_cl.add(1) };
 
         // Create Lock
-        let lock = CXLMutexImpl::init(next_cl, hosts);
+        let lock = CXLMutexImpl::init(next_cl, ctx.num_hosts());
         next_cl = unsafe { next_cl.add(lock.required_cachelines()) };
 
         // (Header + Lock) as offset
-        let free_start_offset = Cacheline::ptr_to_offset(next_cl);
+        let free_start_offset = ctx.cl_to_offset(next_cl);
 
         // Max offset is base_cl + capacity_cls
-        let allocator_max_offset =
-            Cacheline::ptr_to_offset(unsafe { base_cl.add(capacity_cls as usize) });
+        let allocator_max_offset = ctx.cl_to_offset(unsafe { base_cl.add(capacity_cls as usize) });
 
         // Store state in CXL
         cxl_write_sync!((
@@ -81,16 +81,16 @@ impl CXLBumpAlloc {
             ]
         ));
 
-        CXLBumpAlloc { base_cl, lock }
+        CXLBumpAlloc { base_cl, lock, ctx }
     }
 
     ///Reconstruct from shared memory at `base_cl`.
-    pub fn from_cl(base_cl: *mut Cacheline) -> Option<Self> {
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
         cxl_typed_from_cl_sync(base_cl, |_meta| {
             let lock_cl = unsafe { base_cl.add(1) };
             let lock = CXLMutexImpl::from_cl_sync(lock_cl).unwrap();
 
-            Self { base_cl, lock }
+            Self { base_cl, lock, ctx }
         })
     }
 
@@ -116,7 +116,7 @@ impl CXLBumpAlloc {
         cxl_write_sync!((self.base_cl, BUMP_OFFSET_IDX, new_bump_offset));
 
         // Return host local pointer to start of allocation
-        Cacheline::ptr_from_offset(current_bump_offset)
+        self.ctx.offset_to_cl(current_bump_offset)
     }
 
     /// Resets the used counter exxentially freeing all controlled memory.
@@ -149,14 +149,14 @@ impl CXLSizedObject for CXLBumpAlloc {
         // Metadata + allocatable memory
         let m = self.read_meta();
         CXLBumpAlloc::meta_get_max_offset(&m) as usize
-            - Cacheline::ptr_to_offset(self.base_cl) as usize
+            - self.ctx.cl_to_offset(self.base_cl) as usize
     }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::core::{host::set_machine_id, set_global_offset};
+    use crate::utils::test::ctx_for;
     use log::*;
     use std::alloc::Layout;
 
@@ -164,19 +164,18 @@ mod test {
     fn base() {
         let _ = env_logger::try_init();
 
-        set_machine_id(1);
-        set_global_offset(0);
-
         // ── Setup ──────────────────────────────────────────────────────────
         let capacity_cls: u64 = 128;
         let heap_bytes = capacity_cls as usize * 64;
         let heap = unsafe { std::alloc::alloc(Layout::from_size_align(heap_bytes, 64).unwrap()) };
         let base = heap as *mut Cacheline;
 
+        let ctx = ctx_for(0, 2);
+
         // ═══════════════════════════════════════════════════════════════════
         // 1. init / from_cl_sync must yield identical views
         // ═══════════════════════════════════════════════════════════════════
-        let a = CXLBumpAlloc::init(base, capacity_cls, 2);
+        let a = CXLBumpAlloc::init(base, ctx.clone(), capacity_cls);
         let mut ma = a.read_meta();
         Cacheline::print_hex(&mut ma);
         assert_eq!(
@@ -185,7 +184,7 @@ mod test {
             "Required cachelines calculation broken"
         );
 
-        let b = CXLBumpAlloc::from_cl(base).expect("from_cl_sync failed");
+        let b = CXLBumpAlloc::from_cl(base, ctx.clone()).expect("from_cl_sync failed");
         let mut mb = b.read_meta();
         Cacheline::print_hex(&mut mb);
         assert_eq!(
@@ -221,7 +220,7 @@ mod test {
         let p1 = a.allocate(8);
         assert_eq!(
             p1,
-            Cacheline::ptr_from_offset(free_start),
+            ctx.offset_to_cl(free_start),
             "first alloc must be at free_start"
         );
 
@@ -235,11 +234,7 @@ mod test {
 
         // B allocates → continues where A left off
         let p2 = b.allocate(16);
-        assert_eq!(
-            p2,
-            Cacheline::ptr_from_offset(free_start + 8),
-            "B continues after A"
-        );
+        assert_eq!(p2, ctx.offset_to_cl(free_start + 8), "B continues after A");
 
         // A reads → sees B's bump too
         let ma2 = a.read_meta();
@@ -253,7 +248,7 @@ mod test {
         // 3. Symmetric: allocate via B → A sees it
         // ═══════════════════════════════════════════════════════════════════
         let p3 = b.allocate(4);
-        assert_eq!(p3, Cacheline::ptr_from_offset(free_start + 24));
+        assert_eq!(p3, ctx.offset_to_cl(free_start + 24));
 
         let ma3 = a.read_meta();
         assert_eq!(
@@ -263,7 +258,7 @@ mod test {
         );
 
         let p4 = a.allocate(2);
-        assert_eq!(p4, Cacheline::ptr_from_offset(free_start + 28));
+        assert_eq!(p4, ctx.offset_to_cl(free_start + 28));
 
         // ═══════════════════════════════════════════════════════════════════
         // 4. Reset via A → B allocates from the start again
@@ -287,7 +282,7 @@ mod test {
         // 5a. Exact-fit: one alloc fills the entire remaining region.
         b.reset();
         let p_exact = a.allocate(allocatable_cls);
-        assert_eq!(p_exact, Cacheline::ptr_from_offset(free_start));
+        assert_eq!(p_exact, ctx.offset_to_cl(free_start));
 
         // 5b. Any further alloc must panic (OOM).
         let oom = std::panic::catch_unwind(|| {
@@ -307,7 +302,7 @@ mod test {
         let p_last = b.allocate(1);
         assert_eq!(
             p_last,
-            Cacheline::ptr_from_offset(free_start + (allocatable_cls as u64 - 1)),
+            ctx.offset_to_cl(free_start + (allocatable_cls as u64 - 1)),
             "exact last CL must succeed"
         );
 
@@ -315,7 +310,7 @@ mod test {
         a.reset();
         let pf_a = a.allocate(1);
         let pf_b = b.allocate(1);
-        assert_eq!(pf_a, Cacheline::ptr_from_offset(free_start));
-        assert_eq!(pf_b, Cacheline::ptr_from_offset(free_start + 1));
+        assert_eq!(pf_a, ctx.offset_to_cl(free_start));
+        assert_eq!(pf_b, ctx.offset_to_cl(free_start + 1));
     }
 }

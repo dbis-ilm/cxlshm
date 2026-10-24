@@ -1,10 +1,10 @@
 use clap::Parser;
 use log::{debug, info};
+use shm_cxl::com::ComOptions;
 use shm_cxl::com::ipc::{CXLIpc, CXLIpcOptions};
-use shm_cxl::core::host::{get_machine_id, set_machine_id};
-use shm_cxl::core::set_global_offset;
+use shm_cxl::core::host::PeerID;
 use shm_cxl::core::{CXLRBParams, Cacheline};
-use shm_cxl::cxl_v2::CXLSizedObject;
+use shm_cxl::cxl_v2::{CXLSizedObject, Ctx, RuntimeContext, SharedMemSegmentOptions};
 use shm_cxl::utils::timestamps::{
     get_bench_metrics, record_wait_spins, reset_bench_metrics, set_bench_metrics_enabled,
 };
@@ -235,9 +235,8 @@ fn main() {
     // Init CXL
     set_safe_mapping_defaults();
     let (dev, _size) = shm_cxl::utils::open_test_cxl_dev();
-    set_global_offset(dev as u64);
-    shm_cxl::utils::init_n_host_ids(dev, args.num_hosts as u16, Some(30_000));
-    let machine_id = get_machine_id();
+    //set_global_offset(dev as u64);
+    let machine_id = shm_cxl::utils::init_n_host_ids(dev, args.num_hosts as u16, Some(30_000));
     let num_hosts = args.num_hosts as u16;
     configure_tun("cxl", machine_id, args.mtu).expect("failed to configure cxl TUN interface");
     drop_sudo_privileges().expect("failed to drop sudo privileges after configuring TUN");
@@ -286,9 +285,13 @@ fn main() {
     let rb_config = CXLRBParams::default()
         .with_slot_size_cl(args.num_rb_slot_cize)
         .with_capacity(args.num_rb_capacity);
-    let ipc_opts = CXLIpcOptions::default()
-        .with_hosts(args.num_hosts)
-        .with_ringbuffer_options(rb_config);
+    let ipc_opts = CXLIpcOptions::default().with_ringbuffer_options(rb_config);
+    let com_opts = ComOptions::default().with_ipc_options(ipc_opts);
+    let options = SharedMemSegmentOptions::default()
+        .with_com_opts(com_opts)
+        .with_hosts(args.num_hosts);
+    let rt = RuntimeContext::new(options, dev as u64, PeerID::from_machine_id(machine_id));
+    let ctx = Ctx::new(rt);
 
     // IPC
     let mut threads: Vec<JoinHandle<_>> = Vec::new();
@@ -296,16 +299,16 @@ fn main() {
         // Create IPC instance
         let base_cl_with_offset = unsafe { dev.add(ipc_opts.required_cachelines() * instance_id) };
         let ipc_base: u64 = if machine_id == 1 {
-            CXLIpc::init(base_cl_with_offset, ipc_opts)
+            CXLIpc::init(base_cl_with_offset, ctx.clone())
         } else {
             thread::sleep(Duration::from_secs(1));
-            CXLIpc::from_cl_sync(base_cl_with_offset, ipc_opts).unwrap()
+            CXLIpc::from_cl_sync(base_cl_with_offset, ctx.clone()).unwrap()
         }
         .get_base_cl() as u64;
 
         println!(
             "[{instance_id}] CXL IPC @ {} init done.",
-            Cacheline::ptr_to_offset(base_cl_with_offset)
+            ctx.cl_to_offset(base_cl_with_offset),
         );
 
         // -- Host to CXL
@@ -319,10 +322,10 @@ fn main() {
         let tx_bytes = tx_bytes_obs.clone();
         let tx_packets = tx_packets_obs.clone();
         let tx_spins = tx_spins_obs.clone();
+        let thread_tx_ctx = ctx.clone();
 
         let tx = std::thread::spawn(move || {
-            set_machine_id(machine_id);
-            let mut ipc = CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, ipc_opts).unwrap();
+            let mut ipc = CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, thread_tx_ctx).unwrap();
             let mut buf = [0u8; IFF_BUF];
 
             info!("[{instance_id}] Host to CXL ready.");
@@ -381,9 +384,11 @@ fn main() {
             let mut tun_writer = unsafe { File::from_raw_fd(libc::dup(tun.as_raw_fd())) };
             let rx_bytes = rx_bytes_obs.clone();
             let rx_packets = rx_packets_obs.clone();
+            let thread_rx_ctx = ctx.clone();
+
             let rx = std::thread::spawn(move || {
-                set_machine_id(machine_id);
-                let mut ipc = CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, ipc_opts).unwrap();
+                let mut ipc =
+                    CXLIpc::from_cl_sync(ipc_base as *mut Cacheline, thread_rx_ctx).unwrap();
 
                 info!("[{instance_id}] CXL to Host from peer {source_id} ready.");
 

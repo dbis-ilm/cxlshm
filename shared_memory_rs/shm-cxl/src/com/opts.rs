@@ -83,7 +83,7 @@ impl ComManager {
 
         // IPC state structure
         let cl_ipc = next_cl;
-        let ipc = CXLIpc::init(cl_ipc, ctx.config.com.ipc_opts);
+        let ipc = CXLIpc::init(cl_ipc, ctx.clone());
         next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
         debug!(
             "ComManager::init()   IPC: {} <-> {}",
@@ -136,7 +136,7 @@ impl ComManager {
 
             // IPC state
             let cl_ipc = next_cl;
-            let ipc = CXLIpc::from_cl_sync(cl_ipc, ctx.config.com.ipc_opts).unwrap();
+            let ipc = CXLIpc::from_cl_sync(cl_ipc, ctx.clone()).unwrap();
             next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
             debug!(
                 "ComManager::init()   IPC: {} <-> {}",

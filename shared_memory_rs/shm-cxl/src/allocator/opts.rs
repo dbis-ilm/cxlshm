@@ -89,7 +89,7 @@ impl MemManager {
                 CXLAlloc::NoAlloc
             }
             Bump => {
-                CXLAlloc::Bump(CXLBumpAlloc::init(cl_alloc, ctx, remaining_space as u64))
+                CXLAlloc::Bump(CXLBumpAlloc::init(cl_alloc, ctx.clone(), remaining_space as u64))
             }
             BitMap => {
                 CXLAlloc::BitMap(CXLBitMapAlloc::try_new(
@@ -154,7 +154,7 @@ impl MemManager {
                     CXLAlloc::NoAlloc
                 }
                 Bump => {
-                    CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx).unwrap())
+                    CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx.clone()).unwrap())
                 }
                 BitMap => {
                     CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl).unwrap())

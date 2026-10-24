@@ -2,8 +2,7 @@ use cidr2027::utils::Cli;
 use clap::Parser;
 use shm_cxl::com::ComOptions;
 use shm_cxl::com::ipc::{CXLIpc, CXLIpcOptions};
-use shm_cxl::core::host::set_machine_id;
-use shm_cxl::core::host::{PeerMachineID, get_machine_id};
+use shm_cxl::core::host::PeerMachineID;
 use shm_cxl::core::{CXLRBParams, Cacheline};
 use shm_cxl::cxl_v2::{SharedMemSegmentOptions, create_shared_memory_segment};
 use shm_cxl::utils::open_test_cxl_dev;
@@ -14,7 +13,7 @@ use std::{thread, time};
 struct Runtimedata {
     msg_counter: u64,
     spin_counter: u64,
-    lock: Mutex<u64>,
+    _lock: Mutex<u64>,
 }
 
 #[derive(Default)]
@@ -22,7 +21,7 @@ struct RuntimedataConsumer {
     msg_counters: Vec<u64>,
     spin_empty_counter: u64,
     spin_err_counter: u64,
-    lock: Mutex<u64>,
+    _lock: Mutex<u64>,
 }
 
 // Jeder Host schickt jedem anderen Host X Werte
@@ -34,7 +33,7 @@ fn dist_buffers_producer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLoc
         // Host IDs start at 1
         for h in 1..=args.num_hosts {
             // Skip send to self
-            if h as u16 == get_machine_id() {
+            if h == ipc.ctx.id() {
                 continue;
             }
             let target_peer = h as PeerMachineID;
@@ -57,6 +56,7 @@ fn dist_buffers_producer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLoc
         rt.read().unwrap().spin_counter
     );
 }
+
 fn dist_buffer_consumer(
     tid: usize,
     args: &Cli,
@@ -121,7 +121,6 @@ fn main() {
         .with_com_opts(com_opts)
         .with_hosts(args.num_hosts);
     let segment = create_shared_memory_segment(dev, size, options);
-    let this_machine_id = segment.id();
 
     println!(
         "Running... target={} msgs per host init={:?}",
@@ -133,7 +132,7 @@ fn main() {
         msg_counters: vec![0u64; args.num_hosts],
         spin_empty_counter: 0,
         spin_err_counter: 0,
-        lock: Mutex::new(0),
+        _lock: Mutex::new(0),
     };
     let rt_consumer = Arc::new(RwLock::new(d));
 
@@ -180,9 +179,9 @@ fn main() {
     for i in 0..args.consumer_threads {
         let args2 = args.clone();
         let rt_consumer_clone = rt_consumer.clone();
+        let ctx = segment.context.clone();
         threads.push(thread::spawn(move || {
-            set_machine_id(this_machine_id);
-            let mut ipc = CXLIpc::from_cl_sync(base_cl as *mut Cacheline, ipc_opts).unwrap();
+            let mut ipc = CXLIpc::from_cl_sync(base_cl as *mut Cacheline, ctx).unwrap();
             dist_buffer_consumer(i, &args2, &mut ipc, rt_consumer_clone);
         }));
     }
@@ -191,10 +190,9 @@ fn main() {
     for i in 0..args.producer_threads {
         let args2 = args.clone();
         let rt_prod_clone = rt_prod.clone();
-
+        let ctx = segment.context.clone();
         threads.push(thread::spawn(move || {
-            set_machine_id(this_machine_id);
-            let mut ipc = CXLIpc::from_cl_sync(base_cl as *mut Cacheline, ipc_opts).unwrap();
+            let mut ipc = CXLIpc::from_cl_sync(base_cl as *mut Cacheline, ctx).unwrap();
             dist_buffers_producer(i, &args2, &mut ipc, rt_prod_clone);
         }));
     }

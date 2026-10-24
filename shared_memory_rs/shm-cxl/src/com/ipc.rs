@@ -11,7 +11,7 @@
 //!   index 5:  3 -> 2
 //!
 
-use crate::core::host::{self, MAX_HOSTS, PeerID, PeerMachineID, get_machine_id};
+use crate::core::host::{self, PeerID, PeerMachineID};
 use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::core::{CXLRBParams, Cacheline, RBSlice};
 use crate::cxl::cxl_typed_new_sync;
@@ -33,21 +33,14 @@ use std::time::{Duration, Instant};
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct CXLIpcOptions {
-    // How many hosts are expected
-    pub hosts: usize,
     // Used for all created ringbuffer
     pub rb_opts: CXLRBParams,
 }
 impl CXLIpcOptions {
     pub fn default() -> Self {
         CXLIpcOptions {
-            hosts: MAX_HOSTS,
             rb_opts: CXLRBParams::default(),
         }
-    }
-    pub fn with_hosts(mut self, num_hosts: usize) -> Self {
-        self.hosts = num_hosts;
-        self
     }
     pub fn with_ringbuffer_options(mut self, rb_opts: CXLRBParams) -> Self {
         self.rb_opts = rb_opts;
@@ -58,7 +51,8 @@ impl CXLIpcOptions {
 impl CXLSizedObject for CXLIpcOptions {
     fn required_cachelines(&self) -> usize {
         // Header + N*(N-1) * RB
-        1 + ((self.hosts * (self.hosts - 1)) * self.rb_opts.required_cachelines())
+        //1 + ((self.hosts * (self.hosts - 1)) * self.rb_opts.required_cachelines())
+        self.rb_opts.required_cachelines()
     }
 }
 
@@ -73,15 +67,12 @@ pub const IPC_NO_OFFSET: u64 = u64::MAX;
 pub struct CXLIpc {
     base_cl: *mut Cacheline,
 
-    n_hosts: usize, // Assumed to be constant during lifetime
-
     rr_cursor: usize, // Round-robin cursor for fairness across multiple peers.
 
     writers: Vec<Option<CXLRingBuffer>>,
     readers: Vec<Option<CXLRingBuffer>>,
 
-    pub options: CXLIpcOptions,
-    //ctx: Ctx,
+    pub ctx: Ctx,
 }
 
 impl CXLIpc {
@@ -122,125 +113,119 @@ impl CXLIpc {
         self.readers[CXLIpc::peer_to_index(peer)].as_mut().unwrap()
     }
 
+    /// Calculate cachline index from given src<->dst parameters.
     fn ring_base_cl(
         base: *mut Cacheline,
         src: PeerMachineID,
         dst: PeerMachineID,
-        config: &CXLIpcOptions,
+        ctx: Ctx,
     ) -> *mut Cacheline {
-        let idx = CXLIpc::ring_index(src, dst, config.hosts as u16);
-        let stride = config.rb_opts.required_cachelines();
+        let idx = CXLIpc::ring_index(src, dst, ctx.num_hosts() as u16);
+        let stride = ctx.config.com.ipc_opts.rb_opts.required_cachelines();
         let result = unsafe { CXLIpc::rb_start(base).add(idx * stride) };
         trace!(
             "ring_base_cl(base={base:p}, src={src}, dst={dst}, n={}) -> {idx} @ {:p}",
-            config.hosts, result,
+            ctx.num_hosts(),
+            result,
         );
         result
     }
 
     /// Create a new IPC strucutre to interconnect `n_hosts` using `alloc` for memory allocations.
     /// Once created this structure remains static.
-    pub fn new(ipc_opts: CXLIpcOptions, alloc: Arc<impl Allocator>) -> Self {
-        debug!("CXLIpc::new(ipc_opts={ipc_opts:?})");
+    pub fn new(ctx: Ctx, alloc: Arc<impl Allocator>) -> Self {
+        debug!("CXLIpc::new(ctx={ctx:?})");
 
-        let mem_layout = Layout::from_size_align(ipc_opts.required_bytes(), 64).unwrap();
+        let mem_layout =
+            Layout::from_size_align(ctx.config.com.ipc_opts.required_bytes(), 64).unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        CXLIpc::init(base_cl, ipc_opts)
+        CXLIpc::init(base_cl, ctx)
     }
 
     /// Creates all necessary data structures for the given number of `n_hosts` starting at `base_cl`.
-    pub fn init(base_cl: *mut Cacheline, ipc_opts: CXLIpcOptions) -> Self {
-        let n_hosts = ipc_opts.hosts;
-        assert!(n_hosts >= 2, "ipc: n_hosts must be >= 2, got {n_hosts}");
-        let host_id = PeerID::whoami().machine_id as usize;
+    pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+        assert!(
+            ctx.num_hosts() >= 2,
+            "ipc: n_hosts must be >= 2, got {}",
+            ctx.num_hosts()
+        );
 
-        debug!("CXLIpc::init(base_cl={base_cl:?}, options={ipc_opts:?}) -> host_id:{host_id}");
+        debug!("CXLIpc::init(base_cl={base_cl:?}, ctx={ctx:?})");
 
         cxl_typed_new_sync::<Self>(base_cl);
 
-        let mut writers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
-        let mut readers: Vec<Option<CXLRingBuffer>> = (0..n_hosts).map(|_| None).collect();
+        let mut writers: Vec<Option<CXLRingBuffer>> = (0..ctx.num_hosts()).map(|_| None).collect();
+        let mut readers: Vec<Option<CXLRingBuffer>> = (0..ctx.num_hosts()).map(|_| None).collect();
 
-        for src in 1..=n_hosts {
-            for dst in 1..=n_hosts {
+        for src in 1..=ctx.num_hosts() {
+            for dst in 1..=ctx.num_hosts() {
                 if src == dst {
                     continue;
                 }
-                let ring_addr = CXLIpc::ring_base_cl(
-                    base_cl,
-                    src as PeerMachineID,
-                    dst as PeerMachineID,
-                    &ipc_opts,
-                );
-                let rb = CXLRingBuffer::init(ring_addr, ipc_opts.rb_opts);
+                let ring_addr =
+                    CXLIpc::ring_base_cl(base_cl, src as PeerMachineID, dst as PeerMachineID, ctx.clone());
+                let rb = CXLRingBuffer::init(ring_addr, ctx.config.com.ipc_opts.rb_opts);
                 trace!("src:{src} -> dst:{dst} @ {ring_addr:?}: {rb:?}");
             }
         }
         // TODO this is not correct... dont use from_cl here
         // Problem is the increasing ref counter when calling from_cl
-        for src in 1..=n_hosts {
-            if src != host_id {
+        for src in 1..=ctx.num_hosts() {
+            if src != ctx.id() {
                 let peer_id = src as u16;
                 let idx = src - 1;
                 writers[idx] = Some(
                     CXLRingBuffer::from_cl_sync(
-                        CXLIpc::ring_base_cl(base_cl, host_id as u16, peer_id, &ipc_opts),
-                        ipc_opts.rb_opts,
+                        CXLIpc::ring_base_cl(base_cl, ctx.id() as u16, peer_id, ctx.clone()),
+                        ctx.config.com.ipc_opts.rb_opts,
                     )
                     .unwrap(),
                 );
-                trace!("Writer self {} -> {peer_id} peer", host_id);
+                trace!("Writer self {} -> {peer_id} peer", ctx.id());
                 readers[idx] = Some(
                     CXLRingBuffer::from_cl_sync(
-                        CXLIpc::ring_base_cl(base_cl, peer_id, host_id as u16, &ipc_opts),
-                        ipc_opts.rb_opts,
+                        CXLIpc::ring_base_cl(base_cl, peer_id, ctx.id() as u16, ctx.clone()),
+                        ctx.config.com.ipc_opts.rb_opts,
                     )
                     .unwrap(),
                 );
-                trace!("Reader peer {peer_id} -> {} self", host_id);
+                trace!("Reader peer {peer_id} -> {} self", ctx.id());
             }
         }
 
         CXLIpc {
             base_cl,
-            n_hosts,
             readers,
             writers,
             rr_cursor: 0,
-            options: ipc_opts,
+            ctx,
         }
     }
 
     /// Creates the Endpoint using `base` assuming that all shared state has already been created.
     /// Uses `base` as a header to derive necessary parameters.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ipc_opts: CXLIpcOptions) -> Option<Self> {
-        let host_id = PeerID::whoami();
-
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
         debug!(
             "CXLIpc::from_cl(base_cl={base_cl:?}) -> host_id:{}",
-            host_id.machine_id
+            ctx.id()
         );
 
-        let res = cxl_typed_from_cl_sync::<Self>(base_cl, |_meta| {
-            let n_hosts = ipc_opts.hosts;
-            CXLIpc {
-                base_cl,
-                n_hosts,
-                writers: (0..n_hosts).map(|_| None).collect(),
-                readers: (0..n_hosts).map(|_| None).collect(),
-                rr_cursor: 0,
-                options: ipc_opts,
-            }
+        let res = cxl_typed_from_cl_sync::<Self>(base_cl, |_meta| CXLIpc {
+            base_cl,
+            writers: (0..ctx.num_hosts()).map(|_| None).collect(),
+            readers: (0..ctx.num_hosts()).map(|_| None).collect(),
+            rr_cursor: 0,
+            ctx,
         });
         if res.is_none() {
             return res;
         }
         let mut ipc = res.unwrap();
 
-        for peer_id_m in 1..(ipc.n_hosts as PeerMachineID) + 1 {
-            if peer_id_m == host_id.machine_id {
+        for peer_id_m in 1..(ipc.ctx.num_hosts() as PeerMachineID) + 1 {
+            if peer_id_m == ipc.ctx.id() as u16 {
                 continue;
             }
             let peer_id = PeerID::from_machine_id(peer_id_m).machine_id;
@@ -248,21 +233,21 @@ impl CXLIpc {
 
             ipc.writers[idx] = Some(
                 CXLRingBuffer::from_cl_sync(
-                    CXLIpc::ring_base_cl(base_cl, host_id.machine_id, peer_id, &ipc_opts),
-                    ipc_opts.rb_opts,
+                    CXLIpc::ring_base_cl(base_cl, ipc.ctx.id() as u16, peer_id, ipc.ctx.clone()),
+                    ipc.ctx.config.com.ipc_opts.rb_opts,
                 )
                 .unwrap(),
             );
-            trace!("Writer self {} -> {peer_id} peer", host_id.machine_id);
+            trace!("Writer self {} -> {peer_id} peer", ipc.ctx.id());
 
             ipc.readers[idx] = Some(
                 CXLRingBuffer::from_cl_sync(
-                    CXLIpc::ring_base_cl(base_cl, peer_id, host_id.machine_id, &ipc_opts),
-                    ipc_opts.rb_opts,
+                    CXLIpc::ring_base_cl(base_cl, peer_id, ipc.ctx.id() as u16, ipc.ctx.clone()),
+                    ipc.ctx.config.com.ipc_opts.rb_opts,
                 )
                 .unwrap(),
             );
-            trace!("Reader peer {peer_id} -> {} self", host_id.machine_id);
+            trace!("Reader peer {peer_id} -> {} self", ipc.ctx.id());
         }
         Some(ipc)
     }
@@ -274,11 +259,11 @@ impl CXLIpc {
         if target_peer == host::MACHINE_ID_INVALID {
             return Err(anyhow!("ipc send: cannot send invalid machine id"));
         }
-        if target_peer as usize > self.n_hosts {
+        if target_peer as usize > self.ctx.num_hosts() {
             return Err(anyhow!(
-                "ipc send: target_host={} out of range (n_hosts={})",
+                "ipc send: target_host={} out of range (num_hosts={})",
                 target_peer,
-                self.n_hosts
+                self.ctx.num_hosts()
             ));
         }
         if CXLIpc::is_this_machine(target_peer) {
@@ -300,13 +285,13 @@ impl CXLIpc {
 
     /// Send `Payload` to each registered host that is not this machine.
     pub fn try_broadcast(&mut self, payload: &Cacheline) -> Result<()> {
-        for i in 0..self.n_hosts {
-            let target = i as u16 + 1u16;
+        for i in 0..self.ctx.num_hosts() {
+            let target = i + 1;
             // Dont send to self
-            if target == get_machine_id() {
+            if target == self.ctx.id() {
                 continue;
             }
-            self.try_send_to(target, payload)?;
+            self.try_send_to(target as u16, payload)?;
         }
         Ok(())
     }
@@ -322,10 +307,10 @@ impl CXLIpc {
         if target_peer == host::MACHINE_ID_INVALID {
             return Err(anyhow!("try_pop_from: cannot pop from invalid machine id"));
         }
-        if target_peer as usize > self.n_hosts {
+        if target_peer as usize > self.ctx.num_hosts() {
             return Err(anyhow!(
                 "try_pop_from: peer={target_peer} out of range (n_hosts={})",
-                self.n_hosts
+                self.ctx.num_hosts()
             ));
         }
         if CXLIpc::is_this_machine(target_peer) {
@@ -359,7 +344,7 @@ impl CXLIpc {
     ///  Non-blocking. Polls all inbox readers round-robin.
     pub fn try_pop_any(&mut self) -> Result<Option<(PeerID, Cacheline)>> {
         trace!("CXLIpc::try_pop_any()");
-        let n = self.n_hosts as usize;
+        let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
             if CXLIpc::is_this_machine((peer + 1) as u16) {
@@ -385,7 +370,7 @@ impl CXLIpc {
         &mut self,
     ) -> Result<Option<(PeerID, Vec<Cacheline>)>> {
         trace!("CXLIpc::try_pop_any()");
-        let n = self.n_hosts as usize;
+        let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
             if CXLIpc::is_this_machine((peer + 1) as u16) {
@@ -413,8 +398,10 @@ impl CXLIpc {
     pub fn await_any_msg(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Cacheline)> {
         trace!("CXLIpc::await_any_msg(timeout={timeout:?})");
         let start = Instant::now();
+
         #[cfg(feature = "metric-timer")]
         let mut spins = SpinCounter::new();
+
         loop {
             if let Some(r) = self.try_pop_any()? {
                 return Ok(r);
@@ -425,6 +412,7 @@ impl CXLIpc {
                     return Err(anyhow!("ipc await: timeout"));
                 }
             }
+
             #[cfg(feature = "metric-timer")]
             spins.wait();
         }
@@ -438,11 +426,11 @@ impl CXLIpc {
         if target_peer == host::MACHINE_ID_INVALID {
             return Err(anyhow!("ipc send: cannot send invalid machine id"));
         }
-        if target_peer as usize > self.n_hosts {
+        if target_peer as usize > self.ctx.num_hosts() {
             return Err(anyhow!(
                 "ipc send: target_host={} out of range (n_hosts={})",
                 target_peer,
-                self.n_hosts
+                self.ctx.num_hosts()
             ));
         }
         if CXLIpc::is_this_machine(target_peer) {
@@ -464,7 +452,7 @@ impl CXLIpc {
 
     pub fn try_pop_any_slice(&mut self) -> Result<Option<(PeerID, RBSlice)>> {
         trace!("CXLIpc::try_pop_any_slice()");
-        let n = self.n_hosts as usize;
+        let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
             if CXLIpc::is_this_machine((peer + 1) as u16) {
@@ -498,10 +486,10 @@ impl CXLIpc {
         if target_peer == host::MACHINE_ID_INVALID {
             return Err(anyhow!("await_slice_from: invalid machine id"));
         }
-        if target_peer as usize > self.n_hosts {
+        if target_peer as usize > self.ctx.num_hosts() {
             return Err(anyhow!(
-                "await_slice_from: peer={target_peer} out of range (n_hosts={})",
-                self.n_hosts
+                "await_slice_from: peer={target_peer} out of range (num_hosts={})",
+                self.ctx.num_hosts()
             ));
         }
         if CXLIpc::is_this_machine(target_peer) {
@@ -551,7 +539,7 @@ impl CXLIpc {
 
     pub fn try_pop_any_all_slice(&mut self) -> Result<Option<(PeerID, Vec<RBSlice>)>> {
         trace!("CXLIpc::try_pop_any_slice()");
-        let n = self.n_hosts as usize;
+        let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
             if CXLIpc::is_this_machine((peer + 1) as u16) {
@@ -607,7 +595,7 @@ impl CXLSharedState for CXLIpc {
         unimplemented!()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        self.options.required_cachelines()
+        self.ctx.config.com.ipc_opts.required_cachelines()
     }
     fn get_cxl_type_id() -> u64 {
         1234
@@ -617,11 +605,11 @@ impl CXLSharedState for CXLIpc {
 #[cfg(test)]
 mod test {
     use crate::allocator::os::OSAlloc;
-    use crate::com::ipc::{CXLIpc, CXLIpcOptions};
+    use crate::com::ipc::CXLIpc;
     use crate::core::Cacheline;
-    use crate::core::host::{PeerID, PeerMachineID, set_machine_id};
-    use crate::core::set_global_offset;
+    use crate::core::host::{PeerID, PeerMachineID};
     use crate::utils::open_test_cxl_dev;
+    use crate::utils::test::ctx_for;
     use std::sync::Arc;
     use std::thread;
 
@@ -631,25 +619,20 @@ mod test {
 
         let os_alloc = OSAlloc::create();
 
-        set_global_offset(0);
-        set_machine_id(1);
+        let hosts = 5;
+        let ctx = ctx_for(0, hosts);
 
-        let hosts: usize = 2;
-        let config = CXLIpcOptions::default().with_hosts(hosts);
-
-        let ipc = CXLIpc::new(config, Arc::new(os_alloc));
+        let ipc = CXLIpc::new(ctx.clone(), Arc::new(os_alloc));
 
         let base_ptr = ipc.base_cl as u64;
         let mut threads = vec![];
         for machine_id in 1..(hosts as PeerMachineID) + 1 {
             threads.push(thread::spawn(move || {
-                set_machine_id(machine_id);
-                let my_id = PeerID::whoami();
-                assert_eq!(my_id.machine_id, machine_id);
+                let thread_ctx = ctx_for(machine_id as u16, hosts);
 
                 let mut my_ipc_ep =
-                    CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, config).unwrap();
-                assert_eq!(hosts, my_ipc_ep.n_hosts);
+                    CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx).unwrap();
+                assert_eq!(hosts, my_ipc_ep.ctx.num_hosts());
 
                 let mut dummy_data = Cacheline::empty();
 
@@ -658,9 +641,9 @@ mod test {
                     let target_machine = PeerID::from_machine_id(i);
                     // Store target in payload -> helps us check if we got the correct message back
                     dummy_data.d[0] = target_machine.machine_id as u64;
-                    dummy_data.d[1] = my_id.machine_id as u64;
+                    dummy_data.d[1] = my_ipc_ep.ctx.id() as u64;
                     let res = my_ipc_ep.try_send_to(target_machine.machine_id, &dummy_data);
-                    if target_machine.eq(&my_id) {
+                    if target_machine.eq(&PeerID::from_machine_id(my_ipc_ep.ctx.id() as u16)) {
                         assert!(res.is_err());
                     } else {
                         res.unwrap();
@@ -672,13 +655,13 @@ mod test {
                     let target_machine = PeerID::from_machine_id(i);
                     let res = my_ipc_ep.try_pop_from(target_machine.machine_id, None);
                     // Expected to fail for i == my_id as we cant wait on messges from our own host
-                    if target_machine.eq(&my_id) {
+                    if target_machine.eq(&PeerID::from_machine_id(my_ipc_ep.ctx.id() as u16)) {
                         assert!(res.is_err());
                     } else {
                         let (res_peer, res_msg) = res.unwrap();
                         assert_eq!(res_peer.machine_id, target_machine.machine_id);
                         // Make sure that payload contains correct host id
-                        assert_eq!(res_msg.d[0], my_id.machine_id as u64);
+                        assert_eq!(res_msg.d[0], my_ipc_ep.ctx.id() as u64);
                         assert_eq!(res_msg.d[1], target_machine.machine_id as u64);
                     }
                 }
@@ -695,34 +678,31 @@ mod test {
 
         base = unsafe { base.add(4096) };
 
-        let hosts: PeerMachineID = 5;
-        let config = CXLIpcOptions::default().with_hosts(hosts as usize);
+        let hosts = 5;
+        let ctx = ctx_for(0, hosts);
 
-        set_machine_id(1);
-        CXLIpc::init(base, config);
+        CXLIpc::init(base, ctx.clone());
 
         let base_ptr = base as usize;
         let mut threads = vec![];
-        for machine_id in 1..hosts + 1 {
+        for machine_id in 1..ctx.num_hosts() + 1 {
             threads.push(thread::spawn(move || {
-                set_machine_id(machine_id);
-                let my_id = PeerID::whoami();
-                assert_eq!(my_id.machine_id, machine_id);
+                let thread_ctx = ctx_for(machine_id as u16, hosts);
 
                 let mut my_ipc_ep =
-                    CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, config).unwrap();
-                assert_eq!(hosts as usize, my_ipc_ep.n_hosts);
+                    CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx).unwrap();
+                assert_eq!(hosts as usize, my_ipc_ep.ctx.num_hosts());
 
                 let mut dummy_data = Cacheline::empty();
 
                 // Send a message to all hosts using their machine_id
                 for i in 1..hosts + 1 {
-                    let target_machine = PeerID::from_machine_id(i);
+                    let target_machine = PeerID::from_machine_id(i as u16);
                     // Store target in payload -> helps us check if we got the correct message back
                     dummy_data.d[0] = target_machine.machine_id as u64;
-                    dummy_data.d[1] = my_id.machine_id as u64;
+                    dummy_data.d[1] = my_ipc_ep.ctx.id() as u64;
                     let res = my_ipc_ep.try_send_to(target_machine.machine_id, &dummy_data);
-                    if target_machine.eq(&my_id) {
+                    if target_machine.eq(&PeerID::from_machine_id(my_ipc_ep.ctx.id() as u16)) {
                         assert!(res.is_err());
                     } else {
                         res.unwrap();
@@ -731,16 +711,16 @@ mod test {
 
                 // Check that we recieved the correct message from all hosts
                 for i in 1..hosts + 1 {
-                    let target_machine = PeerID::from_machine_id(i);
+                    let target_machine = PeerID::from_machine_id(i as u16);
                     let res = my_ipc_ep.try_pop_from(target_machine.machine_id, None);
                     // Expected to fail for i == my_id as we cant wait on messges from our own host
-                    if target_machine.eq(&my_id) {
+                    if target_machine.eq(&PeerID::from_machine_id(my_ipc_ep.ctx.id() as u16)) {
                         assert!(res.is_err());
                     } else {
                         let (res_peer, res_msg) = res.unwrap();
                         assert_eq!(res_peer.machine_id, target_machine.machine_id);
                         // Make sure that payload contains correct host id
-                        assert_eq!(res_msg.d[0], my_id.machine_id as u64);
+                        assert_eq!(res_msg.d[0], my_ipc_ep.ctx.id() as u64);
                         assert_eq!(res_msg.d[1], target_machine.machine_id as u64);
                     }
                 }

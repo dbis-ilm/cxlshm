@@ -60,16 +60,14 @@ fn run_cxl(args: &Cli) -> (u16, Duration, Duration) {
     println!("run_cxl -> init_n_host_ids done");
 
     let config = SharedMemSegmentOptions::default().with_hosts(args.num_hosts);
-    let ctx = Ctx::new(&Box::new(RuntimeContext::new(
-        config,
-        0,
-        PeerID::from_machine_id(myid),
-    )));
+    let rt = RuntimeContext::new(config, dev as u64, PeerID::from_machine_id(myid));
+    let ctx = Ctx::new(rt);
+
     let b = if myid == LEADER_ID as u16 {
-        CXLBarrier::init(dev, ctx)
+        CXLBarrier::init(dev, ctx.clone())
     } else {
         thread::sleep(Duration::from_millis(10));
-        CXLBarrier::from_cl(dev, ctx).unwrap()
+        CXLBarrier::from_cl(dev, ctx.clone()).unwrap()
     };
 
     let init_end = start.elapsed();

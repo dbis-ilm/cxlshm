@@ -1,14 +1,9 @@
-use std::thread;
-use std::time::Duration;
-
 use clap::Parser;
 use shm_cxl::com::barrier::CXLBarrier;
 use shm_cxl::com::barrier::{barrier_wait_all, set_global_barrier};
 use shm_cxl::core::host::PeerID;
 use shm_cxl::cxl::CXLSharedState;
-use shm_cxl::cxl_v2::CXLSizedObject;
-use shm_cxl::cxl_v2::Ctx;
-use shm_cxl::cxl_v2::RuntimeContext;
+use shm_cxl::cxl_v2::{CXLSizedObject, Ctx, RuntimeContext, SharedMemSegmentOptions};
 use shm_cxl::mutex::GenericLock;
 use shm_cxl::mutex::n_host::{BakeryLock, TournamentPetersonLock};
 use shm_cxl::mutex::two_host::PetersonLock;
@@ -17,6 +12,8 @@ use shm_cxl::{
     cxl_write_sync,
     utils::{init_n_host_ids, now_nsec, open_test_cxl_dev},
 };
+use std::thread;
+use std::time::Duration;
 
 fn run_peterson(cxl_mem: *mut Cacheline, args: &Cli, ctx: Ctx) {
     let n = args.n as usize;
@@ -172,16 +169,15 @@ fn main() {
     let (mut dev, _size) = open_test_cxl_dev();
     let myid = init_n_host_ids(dev, num_hosts, Some(5000));
 
-    let boxed_ctx = Box::new(RuntimeContext::default_segment_options(
-        dev as u64,
-        PeerID::from_machine_id(myid),
-    ));
-    let ctx = Ctx::new(&boxed_ctx);
+    let config = SharedMemSegmentOptions::default().with_hosts(num_hosts as usize);
+    let rt = RuntimeContext::new(config, dev as u64, PeerID::from_machine_id(myid));
+    let ctx = Ctx::new(rt);
+
     let b = if ctx.is_leader() {
-        CXLBarrier::init(dev, ctx)
+        CXLBarrier::init(dev, ctx.clone())
     } else {
         thread::sleep(Duration::from_millis(100));
-        CXLBarrier::from_cl(dev, ctx).unwrap()
+        CXLBarrier::from_cl(dev, ctx.clone()).unwrap()
     };
     dev = unsafe { dev.add(b.required_cxl_shared_state_cachelines()) };
 
