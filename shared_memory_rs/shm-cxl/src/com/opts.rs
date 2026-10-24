@@ -66,7 +66,7 @@ pub struct ComManager {
 
 impl ComManager {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        debug!("ComManager::init(base_cl={base_cl:p},ctx={ctx:?})");
+        debug!("ComManager::init(base_cl={base_cl:p}, ctx={ctx:?})");
 
         // Skip Metadata
         let mut next_cl = unsafe { base_cl.add(1) };

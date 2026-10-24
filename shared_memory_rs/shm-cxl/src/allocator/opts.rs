@@ -1,5 +1,3 @@
-use std::panic;
-
 use crate::allocator::bump::CXLBumpAlloc;
 #[cfg(feature = "llfree")]
 use crate::allocator::opts::CXLAllocVariant::LLfree;
@@ -10,6 +8,8 @@ use crate::cxl::{
     CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync, cxl_typed_get_size_cl,
 };
 use crate::cxl_v2::{CXLSizedObject, Ctx};
+use log::debug;
+use std::panic;
 
 // ------------------------------------------------------
 // MemOptions
@@ -79,27 +79,29 @@ pub struct MemManager {
 
 impl MemManager {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+        debug!("MemManager::init(base_cl={base_cl:p}, ctx={ctx:?})");
+
         // Skip header
         let next_cl = unsafe { base_cl.add(1) };
-        let remaining_space = ctx.config.mem.size_cl - (next_cl as usize - base_cl as usize);
+        let remaining_space = ctx.config.mem.size_cl.saturating_sub(next_cl as usize - base_cl as usize);
 
         let cl_alloc = next_cl;
         let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
-            NoAlloc => {
-                CXLAlloc::NoAlloc
-            }
-            Bump => {
-                CXLAlloc::Bump(CXLBumpAlloc::init(cl_alloc, ctx.clone(), remaining_space as u64))
-            }
-            BitMap => {
-                CXLAlloc::BitMap(CXLBitMapAlloc::try_new(
+            NoAlloc => CXLAlloc::NoAlloc,
+            Bump => CXLAlloc::Bump(CXLBumpAlloc::init(
+                cl_alloc,
+                ctx.clone(),
+                remaining_space as u64,
+            )),
+            BitMap => CXLAlloc::BitMap(
+                CXLBitMapAlloc::try_new(
                     cl_alloc,
                     CXL_ALLOC_MIN_SIZE,
                     remaining_space,
                     ctx.num_hosts(),
                 )
-                .unwrap())
-            }
+                .unwrap(),
+            ),
             #[cfg(feature = "llfree")]
             LLfree => {
                 unimplemented!();
@@ -150,15 +152,9 @@ impl MemManager {
         cxl_typed_from_cl_sync(base_cl, |_m| {
             let alloc_cl = unsafe { base_cl.add(1) };
             let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
-                NoAlloc => {
-                    CXLAlloc::NoAlloc
-                }
-                Bump => {
-                    CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx.clone()).unwrap())
-                }
-                BitMap => {
-                    CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl).unwrap())
-                }
+                NoAlloc => CXLAlloc::NoAlloc,
+                Bump => CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx.clone()).unwrap()),
+                BitMap => CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl).unwrap()),
                 #[cfg(feature = "llfree")]
                 LLfree => {
                     unimplemented!();
@@ -190,11 +186,9 @@ impl MemManager {
             CXLAlloc::NoAlloc => {
                 panic!("NoAlloc configured but tried MemManager::mem_alloc");
             }
-            CXLAlloc::Bump(alloc) => {
-                alloc.allocate(cacheline_count)
-            }
+            CXLAlloc::Bump(alloc) => alloc.allocate(cacheline_count),
             CXLAlloc::BitMap(alloc) => {
-                alloc.try_alloc(cacheline_count*64).unwrap() as *mut Cacheline
+                alloc.try_alloc(cacheline_count * 64).unwrap() as *mut Cacheline
             }
             #[cfg(feature = "llfree")]
             CXLAlloc::LLfree(_alloc) => {
