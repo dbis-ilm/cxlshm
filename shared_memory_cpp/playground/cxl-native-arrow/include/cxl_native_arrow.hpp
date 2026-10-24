@@ -161,7 +161,7 @@ inline SegmentOffset share(std::shared_ptr<arrow::RecordBatch> batch,
   // CL0 Header: Magic + Length
   // CLn : SchemaPtr + SchemaLen + NumRows + bufferOffsetsLen + 1 * bufferoffset
   const auto required_bytes = (8 + 4 + bufferOffsets.size()) * sizeof(uint64_t);
-  const auto cxl_mem_block = seg->bump_alloc(required_bytes);
+  const auto cxl_mem_block = seg->cl_alloc(required_bytes);
 
   printf("share() -> offsets at vaddr %p (offset = %zu)\n", cxl_mem_block,
          seg->to_offset(cxl_mem_block));
