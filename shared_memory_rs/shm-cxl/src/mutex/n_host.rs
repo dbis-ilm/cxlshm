@@ -384,7 +384,7 @@ impl BakeryLock {
     pub fn lock(&self) {
         cxl_write_cl_sync(self.entering[self.myid as usize], &Cacheline::from_b0(1));
         let mut m = 0u64;
-        for i in 0..MAX_HOSTS {
+        for i in 0..self.ctx.num_hosts() {
             let n = cxl_read_cacheline_sync(self.number[i]).d[0];
             if n > m {
                 m = n;
@@ -405,7 +405,7 @@ impl BakeryLock {
         //    println!("My number: {m}");
         //}
         cxl_write_cl_sync(self.entering[self.myid as usize], &Cacheline::from_b0(0));
-        for i in 0..MAX_HOSTS {
+        for i in 0..self.ctx.num_hosts() {
             while cxl_read_cacheline_sync(self.entering[i]).d[0] != 0 {}
             let mut num = cxl_read_cacheline_sync(self.number[i]).d[0];
             while (num != 0) && ((num < m) || ((num == m) && (i < self.myid.into()))) {
