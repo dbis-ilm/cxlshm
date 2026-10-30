@@ -2,6 +2,8 @@ use gethostname::gethostname;
 use std::cell::OnceCell;
 use std::sync::OnceLock;
 
+use crate::cxl_v2::Ctx;
+
 thread_local! {
     /// A cell that contains the computed ID
     static CELL_ID: OnceCell<u16> =  OnceCell::new();
@@ -91,6 +93,7 @@ pub const ALLOC_ID_UNSET: u16 = 0;
 
 impl PeerID {
     /// Returns the PeerID of the calling process assuming no specific allocator
+    #[deprecated = "use a Ctx.id() instead"]
     pub fn whoami() -> Self {
         PeerID {
             machine_id: get_machine_id() as u16,

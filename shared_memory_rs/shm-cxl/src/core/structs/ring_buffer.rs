@@ -12,10 +12,11 @@ use crate::core::{
     load_and_store_fence, prefetch_into_l0, range_flush, range_invalidate, store_fence,
 };
 use crate::cxl::{CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync};
-use crate::cxl_v2::CXLSizedObject;
+use crate::cxl_v2::{CXLSizedObject, Ctx};
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::debug;
+use log::trace;
 use std::alloc::Layout;
 use std::slice;
 use std::sync::Arc;
@@ -104,12 +105,16 @@ pub struct CXLRingBuffer {
     local_tail_counter: u64,
     local_head_counter: u64,
 
-    pub options: CXLRBParams,
-
     internal_state: u32,
+
+    pub ctx: Ctx,
 }
 
 impl CXLRingBuffer {
+    #[inline]
+    fn options(&self) -> CXLRBParams {
+        self.ctx.config.com.ipc_opts.rb_opts
+    }
     #[inline]
     fn head_cl(&self) -> *mut Cacheline {
         unsafe { self.base_cl.add(1) }
@@ -129,58 +134,42 @@ impl CXLRingBuffer {
     }
     #[inline]
     fn idx_head(&self) -> usize {
-        (self.local_head_counter as usize) % self.options.capacity
+        (self.local_head_counter as usize) % self.options().capacity
     }
     #[inline]
     fn idx_tail(&self) -> usize {
-        (self.local_tail_counter as usize) % self.options.capacity
+        (self.local_tail_counter as usize) % self.options().capacity
     }
 
     /// Create a ringbuffer structue allocating memory from `alloc`.
-    /// Uses default parameter values.
-    pub fn new_with_defaults(alloc: Arc<impl Allocator>) -> Self {
-        debug!("CXLRingBuffer::new_with_defaults()");
-        let opts = CXLRBParams::default();
+    pub fn new(alloc: Arc<impl Allocator>, ctx: Ctx) -> Self {
+        let rb_options = ctx.config.com.ipc_opts.rb_opts;
+        debug!("CXLRingBuffer::new(params={:?})", rb_options);
 
-        let mem_layout = Layout::from_size_align(opts.required_bytes(), 64).unwrap();
+        let mem_layout = Layout::from_size_align(rb_options.required_bytes(), 64).unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        CXLRingBuffer::init(base_cl, opts)
-    }
-
-    /// Create a ringbuffer structue allocating memory from `alloc`.
-    pub fn new(alloc: Arc<impl Allocator>, options: CXLRBParams) -> Self {
-        debug!("CXLRingBuffer::new(params={options:?})");
-
-        let mem_layout = Layout::from_size_align(options.required_bytes(), 64).unwrap();
-        let mem = alloc.allocate(mem_layout).unwrap();
-        let base_cl = mem.as_ptr() as *mut Cacheline;
-
-        CXLRingBuffer::init(base_cl, options)
-    }
-
-    /// Treat `base_cl` as the start of a CXLRingBuffer.
-    /// Uses default parameters.
-    pub fn init_with_defaults(base_cl: *mut Cacheline) -> Self {
-        CXLRingBuffer::init(base_cl, CXLRBParams::default())
+        CXLRingBuffer::init(base_cl, ctx)
     }
 
     /// Treat `base_cl` as the start of a CXLRingBuffer.
     /// `capacity` indicates how many slots are available
     /// `slot_size` indicates how many cachelines a single slot occupies
-    pub fn init(base_cl: *mut Cacheline, options: CXLRBParams) -> Self {
+    pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+        let rb_options = ctx.config.com.ipc_opts.rb_opts;
         debug!(
-            "[{:#}] CXLRingBuffer::init(base_cl={base_cl:p}, params={options:?})",
-            Cacheline::ptr_to_offset(base_cl)
+            "[{:#}] CXLRingBuffer::init(base_cl={base_cl:p}, params={:?})",
+            ctx.cl_to_offset(base_cl),
+            rb_options,
         );
-        cxl_new_sized_obj::<Self>(base_cl, options.required_cachelines() as u64);
+        cxl_new_sized_obj::<Self>(base_cl, rb_options.required_cachelines() as u64);
         let rb = CXLRingBuffer {
             base_cl,
             msg_counter: 0,
             local_tail_counter: 0,
             local_head_counter: 0,
-            options,
+            ctx,
             internal_state: 0,
         };
         rb.clear_sync();
@@ -189,10 +178,10 @@ impl CXLRingBuffer {
 
     /// Recreate a RingBuffer from its shared state.
     /// Increments the reference counter.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, options: CXLRBParams) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
         debug!(
             "[{:#}] CXLRingBuffer::from_cl_sync(base_cl={base_cl:p})",
-            Cacheline::ptr_to_offset(base_cl)
+            ctx.cl_to_offset(base_cl),
         );
         cxl_typed_from_cl_sync::<Self>(base_cl, |_m| {
             let mut rb = CXLRingBuffer {
@@ -200,7 +189,7 @@ impl CXLRingBuffer {
                 msg_counter: 0,
                 local_tail_counter: 0,
                 local_head_counter: 0,
-                options,
+                ctx,
                 internal_state: 0,
             };
             rb.local_head_counter = cxl_read_cacheline_sync(rb.head_cl()).d[0];
@@ -226,13 +215,13 @@ impl CXLRingBuffer {
         if (self
             .local_tail_counter
             .wrapping_sub(self.local_head_counter)) as usize
-            >= self.options.capacity
+            >= self.options().capacity
         {
             self.local_head_counter = cxl_read_cacheline_sync(self.head_cl()).d[0];
             if (self
                 .local_tail_counter
                 .wrapping_sub(self.local_head_counter)) as usize
-                >= self.options.capacity
+                >= self.options().capacity
             {
                 return true;
             }
@@ -242,10 +231,10 @@ impl CXLRingBuffer {
 
     /// Add an element into the buffer if there is an empty slot
     pub fn try_push(&mut self, entry: &Cacheline) -> Result<(), RingError> {
-        //trace!(
-        //  "[{:#}] CXLRingBuffer::try_push()",
-        //  Cacheline::ptr_to_offset(self.base_cl)
-        //);
+        trace!(
+            "[{:#}] CXLRingBuffer::try_push()",
+            self.ctx.cl_to_offset(self.base_cl),
+        );
         if self.is_full() {
             return Err(RingError::Full);
         }
@@ -265,10 +254,10 @@ impl CXLRingBuffer {
 
     ///
     pub fn try_pop(&mut self) -> Result<Cacheline, RingError> {
-        //trace!(
-        //    "[{:#}] CXLRingBuffer::try_pop()",
-        //    Cacheline::ptr_to_offset(self.base_cl)
-        //);
+        trace!(
+            "[{:#}] CXLRingBuffer::try_pop()",
+            self.ctx.cl_to_offset(self.base_cl),
+        );
         if self.is_empty() {
             return Err(RingError::Empty);
         }
@@ -288,10 +277,10 @@ impl CXLRingBuffer {
     /// Returns all available messages as a single slice.
     /// Race conditions will happen when writes are still faster
     pub fn try_pop_all(&mut self) -> Result<&[Cacheline], RingError> {
-        //trace!(
-        //    "[{:#}] CXLRingBuffer::try_pop()",
-        //    Cacheline::ptr_to_offset(self.base_cl)
-        //);
+        trace!(
+            "[{:#}] CXLRingBuffer::try_pop()",
+            self.ctx.cl_to_offset(self.base_cl),
+        );
 
         if self.is_empty() {
             return Err(RingError::Empty);
@@ -364,16 +353,16 @@ impl CXLRingBuffer {
     /// Push a slice of size up to `params.slot_size_cl` into the rb if able
     pub fn try_push_slice(&mut self, entry: RBSlice) -> Result<(), RingError> {
         // Slice API requires the first Cacheline as a metadata field
-        assert!(64 + entry.len() <= self.options.slot_size_cl * 64);
-        //trace!(
-        //    "[{:#}] CXLRingBuffer::try_push()",
-        //    Cacheline::ptr_to_offset(self.base_cl)
-        //);
+        assert!(64 + entry.len() <= self.options().slot_size_cl * 64);
+        trace!(
+            "[{:#}] CXLRingBuffer::try_push()",
+            self.ctx.cl_to_offset(self.base_cl),
+        );
         if self.is_full() {
             return Err(RingError::Full);
         }
 
-        let tail_idx = self.idx_tail() * self.options.slot_size_cl;
+        let tail_idx = self.idx_tail() * self.options().slot_size_cl;
         let slot_cl = unsafe { self.slots().add(tail_idx) };
         let mut meta = Cacheline::empty();
         meta.d[0] = 0x1010;
@@ -393,8 +382,6 @@ impl CXLRingBuffer {
 
         store_fence();
 
-        //debug!("tail_idx {tail_idx} -> [{}] {:02X?}...", Cacheline::ptr_to_offset(slot_cl), &entry.as_slice()[..8]);
-
         // Update state
         self.local_tail_counter = self.local_tail_counter.wrapping_add(1);
         cxl_write_flush!((self.tail_cl(), self.local_tail_counter));
@@ -404,15 +391,15 @@ impl CXLRingBuffer {
 
     /// Pop a slice of size up to `params.slot_size_cl` from the rb if able
     pub fn try_pop_slice(&mut self) -> Result<RBSlice, RingError> {
-        //trace!(
-        //    "[{:#}] CXLRingBuffer::try_pop_slice()",
-        //    Cacheline::ptr_to_offset(self.base_cl)
-        //);
+        trace!(
+            "[{:#}] CXLRingBuffer::try_pop_slice()",
+            self.ctx.cl_to_offset(self.base_cl),
+        );
         if self.is_empty() {
             return Err(RingError::Empty);
         }
 
-        let head_idx = self.idx_head() * self.options.slot_size_cl;
+        let head_idx = self.idx_head() * self.options().slot_size_cl;
         let slot_cl = unsafe { self.slots().add(head_idx) };
         let cl = cxl_read_cacheline_sync(slot_cl);
         if cl.d[0] != 0x1010 {
@@ -430,8 +417,6 @@ impl CXLRingBuffer {
             len,
         };
 
-        //debug!("head_idx {head_idx} -> [{}] {:02X?}...", Cacheline::ptr_to_offset(slot_cl), &entry.as_slice()[..8]);
-
         // Update state
         self.local_head_counter = self.local_head_counter.wrapping_add(1);
         cxl_write_flush!((self.head_cl(), self.local_head_counter));
@@ -441,19 +426,19 @@ impl CXLRingBuffer {
 
     /// Pop a slice of size up to `params.slot_size_cl` from the rb if able
     pub fn try_pop_all_slice(&mut self) -> Result<Vec<RBSlice>, RingError> {
-        //trace!(
-        //    "[{:#}] CXLRingBuffer::try_pop_slice()",
-        //    Cacheline::ptr_to_offset(self.base_cl)
-        //);
+        trace!(
+            "[{:#}] CXLRingBuffer::try_pop_slice()",
+            self.ctx.cl_to_offset(self.base_cl),
+        );
         if self.is_empty() {
             return Err(RingError::Empty);
         }
 
-        let elems = (self.idx_tail() - self.idx_head()) % self.options.slot_size_cl;
+        let elems = (self.idx_tail() - self.idx_head()) % self.options().slot_size_cl;
         let mut v = Vec::with_capacity(elems);
 
         for _i in 0..elems {
-            let head_idx = self.idx_head() * self.options.slot_size_cl;
+            let head_idx = self.idx_head() * self.options().slot_size_cl;
             let slot_cl = unsafe { self.slots().add(head_idx) };
             let cl = cxl_read_cacheline_sync(slot_cl);
             if cl.d[0] != 0x1010 {
@@ -472,8 +457,6 @@ impl CXLRingBuffer {
             });
         }
 
-        //debug!("head_idx {head_idx} -> [{}] {:02X?}...", Cacheline::ptr_to_offset(slot_cl), &entry.as_slice()[..8]);
-
         // Update state
         self.local_head_counter = self.local_head_counter.wrapping_add(1);
         cxl_write_flush!((self.head_cl(), self.local_head_counter));
@@ -490,7 +473,7 @@ impl CXLSharedState for CXLRingBuffer {
         unimplemented!()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        self.options.required_cachelines()
+        self.options().required_cachelines()
     }
     fn get_cxl_type_id() -> u64 {
         0x12120013
@@ -501,10 +484,13 @@ impl CXLSharedState for CXLRingBuffer {
 mod test {
     use super::*;
     use crate::allocator::os::OSAlloc;
+    use crate::com::ComOptions;
+    use crate::com::ipc::CXLIpcOptions;
     use crate::core::Cacheline;
-    use crate::core::set_global_offset;
+    use crate::cxl_v2::SharedMemSegmentOptions;
     use crate::cxl_write_sync;
     use crate::utils::open_test_cxl_dev;
+    use crate::utils::test::{new_ctx_leader, new_ctx_with_default_options_for_leader};
     use std::thread;
     use std::time::SystemTime;
 
@@ -514,9 +500,8 @@ mod test {
 
         let os_alloc = OSAlloc::create();
 
-        set_global_offset(0);
-
-        let mut rb = CXLRingBuffer::new_with_defaults(Arc::new(os_alloc));
+        let ctx = new_ctx_with_default_options_for_leader(1);
+        let mut rb = CXLRingBuffer::new(Arc::new(os_alloc), ctx);
 
         let mut dummy_data = Cacheline {
             d: [1, 2, 3, 4, 5, 6, 7, 8],
@@ -565,12 +550,16 @@ mod test {
 
         let os_alloc = OSAlloc::create();
 
-        set_global_offset(0);
-
-        let mut rb = CXLRingBuffer::new(
-            Arc::new(os_alloc),
-            CXLRBParams::default().with_slot_size_cl(1024),
-        );
+        let opts = SharedMemSegmentOptions::default()
+            .with_hosts(1)
+            .with_com_opts(
+                ComOptions::default().with_ipc_options(
+                    CXLIpcOptions::default()
+                        .with_ringbuffer_options(CXLRBParams::default().with_slot_size_cl(1024)),
+                ),
+            );
+        let ctx = new_ctx_leader(opts);
+        let mut rb = CXLRingBuffer::new(Arc::new(os_alloc), ctx);
 
         let entry_size_bytes = 65;
         let mut data = os_alloc
@@ -620,12 +609,16 @@ mod test {
 
         let os_alloc = OSAlloc::create();
 
-        set_global_offset(0);
-
-        let mut rb = CXLRingBuffer::new(
-            Arc::new(os_alloc),
-            CXLRBParams::default().with_slot_size_cl(1024),
-        );
+        let opts = SharedMemSegmentOptions::default()
+            .with_hosts(1)
+            .with_com_opts(
+                ComOptions::default().with_ipc_options(
+                    CXLIpcOptions::default()
+                        .with_ringbuffer_options(CXLRBParams::default().with_slot_size_cl(1024)),
+                ),
+            );
+        let ctx = new_ctx_leader(opts);
+        let mut rb = CXLRingBuffer::new(Arc::new(os_alloc), ctx);
 
         rb.try_push(&Cacheline::from_b0(1)).unwrap();
         rb.try_push(&Cacheline::from_b0(2)).unwrap();
@@ -643,12 +636,16 @@ mod test {
 
         let os_alloc = OSAlloc::create();
 
-        set_global_offset(0);
-
-        let mut rb = CXLRingBuffer::new(
-            Arc::new(os_alloc),
-            CXLRBParams::default().with_slot_size_cl(1024),
-        );
+        let opts = SharedMemSegmentOptions::default()
+            .with_hosts(1)
+            .with_com_opts(
+                ComOptions::default().with_ipc_options(
+                    CXLIpcOptions::default()
+                        .with_ringbuffer_options(CXLRBParams::default().with_slot_size_cl(1024)),
+                ),
+            );
+        let ctx = new_ctx_leader(opts);
+        let mut rb = CXLRingBuffer::new(Arc::new(os_alloc), ctx);
 
         rb.try_push(&Cacheline::from_b0(1)).unwrap();
         rb.try_push(&Cacheline::from_b0(2)).unwrap();
@@ -673,7 +670,8 @@ mod test {
     fn cxl_base() {
         let (mem, _) = open_test_cxl_dev();
 
-        let mut rb = CXLRingBuffer::init_with_defaults(mem);
+        let ctx = new_ctx_with_default_options_for_leader(1);
+        let mut rb = CXLRingBuffer::init(mem, ctx);
 
         let mut dummy_data = Cacheline {
             d: [1, 2, 3, 4, 5, 6, 7, 8],
@@ -720,7 +718,8 @@ mod test {
     fn cxl_edge_case() {
         let (mem, _) = open_test_cxl_dev();
 
-        let mut rb = CXLRingBuffer::init_with_defaults(mem);
+        let ctx = new_ctx_with_default_options_for_leader(1);
+        let mut rb = CXLRingBuffer::init(mem, ctx);
 
         assert!(rb.is_empty());
 
@@ -768,12 +767,11 @@ mod test {
         let (mem, _) = open_test_cxl_dev();
         let mem_ptr = mem as usize;
 
-        let config = CXLRBParams::default();
-
         let target = 1000000;
 
         let prod = thread::spawn(move || {
-            let mut rb = CXLRingBuffer::init_with_defaults(mem_ptr as *mut Cacheline);
+            let ctx = new_ctx_with_default_options_for_leader(1);
+            let mut rb = CXLRingBuffer::init(mem_ptr as *mut Cacheline, ctx);
 
             let mut stalled = 0;
             let mut dummy_data = Cacheline {
@@ -798,7 +796,8 @@ mod test {
             );
         });
         let con = thread::spawn(move || {
-            let mut rb = CXLRingBuffer::from_cl_sync(mem_ptr as *mut Cacheline, config).unwrap();
+            let ctx = new_ctx_with_default_options_for_leader(1);
+            let mut rb = CXLRingBuffer::from_cl_sync(mem_ptr as *mut Cacheline, ctx).unwrap();
             let mut stalled = 0;
             let start = SystemTime::now();
             for _i in 0..target {

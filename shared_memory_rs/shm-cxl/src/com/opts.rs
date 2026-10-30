@@ -95,7 +95,7 @@ impl ComManager {
         let named_pipes = if ctx.config.com.include_named_pipes {
             let cl_named_pipes_base = next_cl;
             let named_pipes =
-                NamedPipes::init(cl_named_pipes_base, ctx.config.com.named_pipe_options);
+                NamedPipes::init(cl_named_pipes_base, ctx.clone());
             next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
             debug!(
                 "ComManager::init()   NamedPipes: {} <-> {}",
@@ -149,7 +149,7 @@ impl ComManager {
                 let cl_named_pipes_base = next_cl;
                 let named_pipes = NamedPipes::from_cl_sync(
                     cl_named_pipes_base,
-                    ctx.config.com.named_pipe_options,
+                    ctx.clone(),
                 )
                 .unwrap();
                 next_cl =

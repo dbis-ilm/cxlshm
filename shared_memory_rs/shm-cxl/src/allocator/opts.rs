@@ -47,6 +47,10 @@ impl MemOptions {
         self.alloc = alloc;
         self
     }
+    pub fn with_size_cl(mut self, size_cl: usize) -> Self {
+        self.size_cl = size_cl;
+        self
+    }
 }
 
 impl CXLSizedObject for MemOptions {
@@ -79,7 +83,7 @@ pub struct MemManager {
 
 impl MemManager {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        debug!("MemManager::init(base_cl={base_cl:p}, ctx={ctx:?})");
+        debug!("MemManager::init(base_cl={base_cl:p}, ctx={ctx:?}) -> {:?}", ctx.config.mem);
 
         // Skip header
         let next_cl = unsafe { base_cl.add(1) };

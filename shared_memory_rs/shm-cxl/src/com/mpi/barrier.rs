@@ -223,7 +223,7 @@ mod test {
     use super::*;
     use crate::allocator::os::OSAlloc;
     use crate::core::host::MAX_HOSTS;
-    use crate::utils::test::ctx_for;
+    use crate::utils::test::{new_ctx_with_default_options_for, new_ctx_with_default_options_for_leader};
     use log::info;
     use std::sync::Arc;
 
@@ -233,14 +233,14 @@ mod test {
 
         let os_alloc = OSAlloc::create();
 
-        let ctx = ctx_for(0, MAX_HOSTS);
+        let ctx = new_ctx_with_default_options_for_leader(MAX_HOSTS);
         let barrier = CXLBarrier::new(Arc::new(os_alloc), ctx.clone());
         let base_cl = barrier.base_cl as u64;
 
         let mut join_handles = vec![];
         for i in 1..MAX_HOSTS {
             join_handles.push(std::thread::spawn(move || {
-                let thread_ctx = ctx_for(i as u16, MAX_HOSTS);
+                let thread_ctx = new_ctx_with_default_options_for(i as u16, MAX_HOSTS);
                 let b = CXLBarrier::from_cl(base_cl as *mut Cacheline, thread_ctx).unwrap();
                 info!("[{}] Now starting to wait in barrier...", b.ctx.id());
                 b.wait_for(MAX_HOSTS as u16);

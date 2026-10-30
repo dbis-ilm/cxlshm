@@ -23,6 +23,7 @@ use allocator_api2::alloc::Allocator;
 use anyhow::{Result, anyhow};
 use log::{debug, trace};
 use std::alloc::Layout;
+use std::any::Any;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -101,8 +102,8 @@ impl CXLIpc {
         (id - 1) as usize
     }
     #[inline]
-    fn is_this_machine(peer: PeerMachineID) -> bool {
-        PeerID::whoami().machine_id == peer
+    fn is_this_machine(&self, peer: PeerMachineID) -> bool {
+        self.ctx.id() == peer as usize
     }
     #[inline]
     fn peer_to_writer(&mut self, peer: PeerMachineID) -> &mut CXLRingBuffer {
@@ -164,9 +165,13 @@ impl CXLIpc {
                 if src == dst {
                     continue;
                 }
-                let ring_addr =
-                    CXLIpc::ring_base_cl(base_cl, src as PeerMachineID, dst as PeerMachineID, ctx.clone());
-                let rb = CXLRingBuffer::init(ring_addr, ctx.config.com.ipc_opts.rb_opts);
+                let ring_addr = CXLIpc::ring_base_cl(
+                    base_cl,
+                    src as PeerMachineID,
+                    dst as PeerMachineID,
+                    ctx.clone(),
+                );
+                let rb = CXLRingBuffer::init(ring_addr, ctx.clone());
                 trace!("src:{src} -> dst:{dst} @ {ring_addr:?}: {rb:?}");
             }
         }
@@ -179,7 +184,7 @@ impl CXLIpc {
                 writers[idx] = Some(
                     CXLRingBuffer::from_cl_sync(
                         CXLIpc::ring_base_cl(base_cl, ctx.id() as u16, peer_id, ctx.clone()),
-                        ctx.config.com.ipc_opts.rb_opts,
+                        ctx.clone(),
                     )
                     .unwrap(),
                 );
@@ -187,7 +192,7 @@ impl CXLIpc {
                 readers[idx] = Some(
                     CXLRingBuffer::from_cl_sync(
                         CXLIpc::ring_base_cl(base_cl, peer_id, ctx.id() as u16, ctx.clone()),
-                        ctx.config.com.ipc_opts.rb_opts,
+                        ctx.clone(),
                     )
                     .unwrap(),
                 );
@@ -234,7 +239,7 @@ impl CXLIpc {
             ipc.writers[idx] = Some(
                 CXLRingBuffer::from_cl_sync(
                     CXLIpc::ring_base_cl(base_cl, ipc.ctx.id() as u16, peer_id, ipc.ctx.clone()),
-                    ipc.ctx.config.com.ipc_opts.rb_opts,
+                    ipc.ctx.clone(),
                 )
                 .unwrap(),
             );
@@ -243,7 +248,7 @@ impl CXLIpc {
             ipc.readers[idx] = Some(
                 CXLRingBuffer::from_cl_sync(
                     CXLIpc::ring_base_cl(base_cl, peer_id, ipc.ctx.id() as u16, ipc.ctx.clone()),
-                    ipc.ctx.config.com.ipc_opts.rb_opts,
+                    ipc.ctx.clone(),
                 )
                 .unwrap(),
             );
@@ -266,7 +271,7 @@ impl CXLIpc {
                 self.ctx.num_hosts()
             ));
         }
-        if CXLIpc::is_this_machine(target_peer) {
+        if self.is_this_machine(target_peer) {
             return Err(anyhow!("ipc send: cannot send to self"));
         }
 
@@ -276,7 +281,7 @@ impl CXLIpc {
             Ok(()) => Ok(()),
             Err(RingError::Full) => Err(anyhow!(
                 "ipc send: inbox[{}->{}] full",
-                PeerID::whoami().machine_id,
+                self.ctx.id(),
                 target_peer
             )),
             Err(e) => Err(anyhow!("ipc send: {:?}", e)),
@@ -313,7 +318,7 @@ impl CXLIpc {
                 self.ctx.num_hosts()
             ));
         }
-        if CXLIpc::is_this_machine(target_peer) {
+        if self.is_this_machine(target_peer) {
             return Err(anyhow!("try_pop_from: cannot pop on self"));
         }
 
@@ -347,7 +352,7 @@ impl CXLIpc {
         let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
-            if CXLIpc::is_this_machine((peer + 1) as u16) {
+            if self.is_this_machine((peer + 1) as u16) {
                 continue;
             }
             let reader = match self.readers[peer].as_mut() {
@@ -373,7 +378,7 @@ impl CXLIpc {
         let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
-            if CXLIpc::is_this_machine((peer + 1) as u16) {
+            if self.is_this_machine((peer + 1) as u16) {
                 continue;
             }
             let reader = match self.readers[peer].as_mut() {
@@ -433,7 +438,7 @@ impl CXLIpc {
                 self.ctx.num_hosts()
             ));
         }
-        if CXLIpc::is_this_machine(target_peer) {
+        if self.is_this_machine(target_peer) {
             return Err(anyhow!("ipc send: cannot send to self"));
         }
 
@@ -443,7 +448,7 @@ impl CXLIpc {
             Ok(()) => Ok(()),
             Err(RingError::Full) => Err(anyhow!(
                 "ipc send: inbox[{}->{}] full",
-                PeerID::whoami().machine_id,
+                self.ctx.id(),
                 target_peer
             )),
             Err(e) => Err(anyhow!("ipc send: {:?}", e)),
@@ -455,7 +460,7 @@ impl CXLIpc {
         let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
-            if CXLIpc::is_this_machine((peer + 1) as u16) {
+            if self.is_this_machine((peer + 1) as u16) {
                 continue;
             }
             let reader = match self.readers[peer].as_mut() {
@@ -492,7 +497,7 @@ impl CXLIpc {
                 self.ctx.num_hosts()
             ));
         }
-        if CXLIpc::is_this_machine(target_peer) {
+        if self.is_this_machine(target_peer) {
             return Err(anyhow!("await_slice_from: cannot receive from self"));
         }
 
@@ -542,7 +547,7 @@ impl CXLIpc {
         let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
             let peer = (self.rr_cursor + i) % n;
-            if CXLIpc::is_this_machine((peer + 1) as u16) {
+            if self.is_this_machine((peer + 1) as u16) {
                 continue;
             }
             let reader = match self.readers[peer].as_mut() {
@@ -609,7 +614,9 @@ mod test {
     use crate::core::Cacheline;
     use crate::core::host::{PeerID, PeerMachineID};
     use crate::utils::open_test_cxl_dev;
-    use crate::utils::test::ctx_for;
+    use crate::utils::test::{
+        new_ctx_with_default_options_for, new_ctx_with_default_options_for_leader,
+    };
     use std::sync::Arc;
     use std::thread;
 
@@ -620,7 +627,7 @@ mod test {
         let os_alloc = OSAlloc::create();
 
         let hosts = 5;
-        let ctx = ctx_for(0, hosts);
+        let ctx = new_ctx_with_default_options_for_leader(hosts);
 
         let ipc = CXLIpc::new(ctx.clone(), Arc::new(os_alloc));
 
@@ -628,7 +635,7 @@ mod test {
         let mut threads = vec![];
         for machine_id in 1..(hosts as PeerMachineID) + 1 {
             threads.push(thread::spawn(move || {
-                let thread_ctx = ctx_for(machine_id as u16, hosts);
+                let thread_ctx = new_ctx_with_default_options_for(machine_id as u16, hosts);
 
                 let mut my_ipc_ep =
                     CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx).unwrap();
@@ -679,7 +686,7 @@ mod test {
         base = unsafe { base.add(4096) };
 
         let hosts = 5;
-        let ctx = ctx_for(0, hosts);
+        let ctx = new_ctx_with_default_options_for_leader(hosts);
 
         CXLIpc::init(base, ctx.clone());
 
@@ -687,7 +694,7 @@ mod test {
         let mut threads = vec![];
         for machine_id in 1..ctx.num_hosts() + 1 {
             threads.push(thread::spawn(move || {
-                let thread_ctx = ctx_for(machine_id as u16, hosts);
+                let thread_ctx = new_ctx_with_default_options_for(machine_id as u16, hosts);
 
                 let mut my_ipc_ep =
                     CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx).unwrap();

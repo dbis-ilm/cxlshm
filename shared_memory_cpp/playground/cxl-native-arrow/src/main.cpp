@@ -25,10 +25,12 @@ void timed_section(std::chrono::time_point<std::chrono::steady_clock> t0,
 
 int main() {
   auto expected_hosts = 2;
+  size_t total = 1ULL << 32;
 
   auto opts = SharedMemSegmentOptions{};
   opts.num_hosts = expected_hosts;
   opts.mem.alloc = CXLAllocVariant::Bump;
+  opts.mem.size_cl = total / 64; // How many cachelines we can allocate using the memory manager
   auto segment = CXLSharedSegment(opts);
   // cacheline to coordinate
   auto coordination_cl = segment.next_free_cl();
@@ -36,7 +38,6 @@ int main() {
   auto reduction_cl = coordination_cl + 1;
   // The rest
   auto start = coordination_cl + 10;
-  size_t total = 1ULL << 32;
 
   CXLMemoryPool pool(&segment);
 

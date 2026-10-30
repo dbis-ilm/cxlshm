@@ -6,7 +6,7 @@ use shm_cxl::mutex::GenericLock;
 use shm_cxl::mutex::n_host::{BakeryLock, TournamentPetersonLock};
 use shm_cxl::mutex::two_host::PetersonLock;
 use shm_cxl::utils::init_n_host_ids;
-use shm_cxl::utils::test::ctx_for;
+use shm_cxl::utils::test::new_ctx_with_default_options_for;
 use shm_cxl::{
     core::{Cacheline, cxl_read_cacheline_sync},
     cxl_write_sync,
@@ -165,7 +165,7 @@ fn main() {
     let (dev, _size) = open_test_cxl_dev();
     let myid = init_n_host_ids(dev, args.num_hosts, Some(5000));
 
-    let ctx = ctx_for(myid, args.num_hosts as usize);
+    let ctx = new_ctx_with_default_options_for(myid, args.num_hosts as usize);
 
     let barrier = if ctx.is_leader() {
         CXLBarrier::init(dev, ctx.clone())

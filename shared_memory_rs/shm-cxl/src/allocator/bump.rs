@@ -156,7 +156,7 @@ impl CXLSizedObject for CXLBumpAlloc {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::utils::test::ctx_for;
+    use crate::utils::test::new_ctx_with_default_options_for;
     use log::*;
     use std::alloc::Layout;
 
@@ -170,7 +170,7 @@ mod test {
         let heap = unsafe { std::alloc::alloc(Layout::from_size_align(heap_bytes, 64).unwrap()) };
         let base = heap as *mut Cacheline;
 
-        let ctx = ctx_for(0, 2);
+        let ctx = new_ctx_with_default_options_for(0, 2);
 
         // ═══════════════════════════════════════════════════════════════════
         // 1. init / from_cl_sync must yield identical views
