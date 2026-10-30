@@ -1,8 +1,7 @@
-use crate::mutex::CXLMutex;
-use super::CXLLockObject;
-use crate::core::host::PeerID;
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
+use crate::cxl_v2::Ctx;
 use crate::cxl_write_sync;
+use crate::mutex::CXLMutex;
 use log::trace;
 
 /*
@@ -30,11 +29,11 @@ pub struct DekkersLock {
 }
 
 impl DekkersLock {
-    fn init(base_ptr: *mut Cacheline) -> Result<Self, Box<dyn std::error::Error>> {
-        let id = PeerID::whoami();
+    fn init(base_ptr: *mut Cacheline, ctx: Ctx) -> Result<Self, Box<dyn std::error::Error>> {
+        let id = ctx.id();
 
         let l = DekkersLock {
-            id: (id.machine_id % 2) as usize,
+            id: (id % 2) as usize,
             turn: base_ptr,
             wants_to_enter: [unsafe { base_ptr.offset(1) }, unsafe { base_ptr.offset(2) }],
         };
@@ -84,9 +83,9 @@ pub struct PetersonLock {
     turn: *mut Cacheline,
 }
 impl PetersonLock {
-    pub fn init(base_ptr: *mut Cacheline) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn init(base_ptr: *mut Cacheline, ctx: Ctx) -> Result<Self, Box<dyn std::error::Error>> {
         let l = PetersonLock {
-            id: (PeerID::whoami().machine_id % 2) as usize,
+            id: (ctx.id() % 2) as usize,
             turn: base_ptr,
             flags: [unsafe { base_ptr.offset(1) }, unsafe { base_ptr.offset(2) }],
         };
@@ -134,8 +133,9 @@ unsafe impl Sync for PetersonLock {}
 mod test_two_hosts {
     use super::*;
     use crate::core::cl_set_sync;
-    use crate::core::host::set_machine_id;
+    use crate::cxl_v2::SharedMemSegmentOptions;
     use crate::utils::open_test_cxl_dev;
+    use crate::utils::test::{new_ctx_for, new_ctx_leader};
     use std::thread;
 
     #[test]
@@ -149,10 +149,8 @@ mod test_two_hosts {
         let counter = unsafe { mem.add(4) };
         cxl_write_sync!((counter, 0));
 
-        set_machine_id(1);
-
-        //
-        let lock = PetersonLock::init(mem).unwrap();
+        let ctx = new_ctx_leader(SharedMemSegmentOptions::default());
+        let lock = PetersonLock::init(mem, ctx).unwrap();
         lock.print_state();
 
         lock.lock();
@@ -180,8 +178,8 @@ mod test_two_hosts {
 
             let barrier_b = unsafe { mem_ptr.add(4) };
 
-            set_machine_id(2);
-            let lock_b = PetersonLock::init(mem_ptr).unwrap();
+            let thread_ctx = new_ctx_for(2, SharedMemSegmentOptions::default());
+            let lock_b = PetersonLock::init(mem_ptr, thread_ctx).unwrap();
 
             lock_b.lock();
             cxl_write_sync!((counter_ptr, cxl_read_cacheline_sync(counter_ptr).d[0] + 1));
