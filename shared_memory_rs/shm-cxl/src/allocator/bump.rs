@@ -60,7 +60,7 @@ impl CXLBumpAlloc {
         let mut next_cl = unsafe { base_cl.add(1) };
 
         // Create Lock
-        let lock = CXLMutexImpl::init(next_cl, ctx.num_hosts());
+        let lock = CXLMutexImpl::init(next_cl, ctx.clone());
         next_cl = unsafe { next_cl.add(lock.required_cachelines()) };
 
         // (Header + Lock) as offset
@@ -88,7 +88,7 @@ impl CXLBumpAlloc {
     pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
         cxl_typed_from_cl_sync(base_cl, |_meta| {
             let lock_cl = unsafe { base_cl.add(1) };
-            let lock = CXLMutexImpl::from_cl_sync(lock_cl).unwrap();
+            let lock = CXLMutexImpl::from_cl_sync(lock_cl, ctx.clone()).unwrap();
 
             Self { base_cl, lock, ctx }
         })

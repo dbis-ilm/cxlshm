@@ -1,15 +1,5 @@
 use gethostname::gethostname;
-use std::cell::OnceCell;
 use std::sync::OnceLock;
-
-use crate::cxl_v2::Ctx;
-
-thread_local! {
-    /// A cell that contains the computed ID
-    static CELL_ID: OnceCell<u16> =  OnceCell::new();
-    /// A cell that contains the number of connected nodes
-    static CELL_CNT: OnceCell<u16> =  OnceCell::new();
-}
 
 /// A cell that contains the hostname
 static CELL_HOSTNAME: OnceLock<String> = OnceLock::new();
@@ -28,40 +18,6 @@ pub fn set_hostname_override(hn: String) {
     CELL_HOSTNAME
         .set(hn)
         .expect("Hostname has to be not set already when doing override.");
-}
-
-#[deprecated = "use segment api instead"]
-pub fn get_machine_cnt() -> u16 {
-    let mut r = 0;
-    CELL_CNT.with(|cell| {
-        r = *cell.get().expect("machine_cnt has to be set before usage");
-    });
-    r
-}
-
-#[deprecated = "use segment api instead"]
-pub fn set_machine_cnt(cnt: u16) {
-    CELL_CNT.with(|cell| cell.set(cnt).unwrap());
-}
-
-/// Used to retrieve the cluster node id.
-///
-/// Can be set via set_machine_id to any value.
-#[deprecated = "use segment api instead"]
-pub fn get_machine_id() -> u16 {
-    let mut r = 0;
-    CELL_ID.with(|cell| {
-        r = *cell
-            .get()
-            .expect("my_machine_id has to be set before usage");
-    });
-    r
-}
-
-/// Does nothing if machine_id has already been set
-#[deprecated = "use segment api instead"]
-pub fn set_machine_id(my_id: u16) {
-    CELL_ID.with(|cell| cell.set(my_id).unwrap());
 }
 
 pub const MAX_HOSTS: usize = 4;
@@ -92,16 +48,6 @@ pub const MACHINE_ID_INVALID: PeerMachineID = 0;
 pub const ALLOC_ID_UNSET: u16 = 0;
 
 impl PeerID {
-    /// Returns the PeerID of the calling process assuming no specific allocator
-    #[deprecated = "use a Ctx.id() instead"]
-    pub fn whoami() -> Self {
-        PeerID {
-            machine_id: get_machine_id() as u16,
-            alloc_id: ALLOC_ID_UNSET,
-            other: [0, 0, 0], // TODO
-        }
-    }
-
     pub fn to_bytes(&self) -> [u64; 2] {
         let p1: u64 =
             (self.machine_id as u64) << 48 | (self.alloc_id as u64) << 32 | self.other[0] as u64;

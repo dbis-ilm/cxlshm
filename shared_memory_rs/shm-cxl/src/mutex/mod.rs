@@ -10,10 +10,6 @@ pub mod two_host;
 pub mod n_host;
 use n_host::{BakeryLock, TournamentPetersonLock};
 
-/// A wrapper to allow for local lock contention.
-pub mod host_shared;
-pub use host_shared::{HostSharedGuard, HostSharedLock};
-
 use crate::core::Cacheline;
 
 /// A crude way to switch which implementation we are currently using
@@ -26,39 +22,39 @@ mod c_api;
 // Mutex API
 // ------------------------------------------------------
 
-pub trait GenericLock {
+pub trait CXLMutex {
     fn lock(&self);
     fn unlock(&self);
 }
 
 /// Allows creating a guard object that locks on creation
 /// and unlocks on destroy.
-pub struct CXLMutexGuard<'a, L: GenericLock> {
+pub struct CXLMutexGuard<'a, L: CXLMutex> {
     lock: &'a L,
 }
-impl<'a, L: GenericLock> CXLMutexGuard<'a, L> {
+impl<'a, L: CXLMutex> CXLMutexGuard<'a, L> {
     pub fn new(lock: &'a L) -> Self {
         lock.lock();
         CXLMutexGuard { lock }
     }
 }
-impl<'a, L: GenericLock> Drop for CXLMutexGuard<'a, L> {
+impl<'a, L: CXLMutex> Drop for CXLMutexGuard<'a, L> {
     fn drop(&mut self) {
         self.lock.unlock();
     }
 }
 
 /// A convenience Feature
-pub trait CXLMutexGuarded: GenericLock + Sized {
+pub trait CXLMutexGuarded: CXLMutex + Sized {
     #[must_use = "Not using the return value drops the lock immediatly!"]
     fn lock_guard(&self) -> CXLMutexGuard<'_, Self> {
         CXLMutexGuard::new(self)
     }
 }
-impl<L: GenericLock> CXLMutexGuarded for L {}
+impl<L: CXLMutex> CXLMutexGuarded for L {}
 
 // ------------------------------------------------------
-// Default Mutex creation options
+// Mutex creation options
 // ------------------------------------------------------
 
 #[repr(C)]
@@ -74,7 +70,7 @@ pub struct MutexOptions {
     mutex: CXLMutexVariant,
 }
 impl MutexOptions {
-    /// Default is bakery
+    /// Default is Bakery
     pub fn default() -> Self {
         MutexOptions {
             mutex: CXLMutexVariant::Bakery,
@@ -86,40 +82,28 @@ impl MutexOptions {
     }
 }
 
-impl crate::cxl_v2::CXLSizedObject for MutexOptions {
-    fn required_cachelines(&self) -> usize {
-        match self.mutex {
-            CXLMutexVariant::Bakery => {
-                0
-                //BakeryLock::required_cxl_shared_state_cachelines_n(self.hosts)
-            }
-            CXLMutexVariant::TournamentPeterson => {
-                0
-                //TournamentPetersonLock::required_cxl_shared_state_cachelines_n(self.hosts)
-            }
-        }
-    }
-}
-
 // ------------------------------------------------------
-// The Mutex API
+// Mutex creation
 // ------------------------------------------------------
 
-use crate::cxl::{CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync, cxl_typed_get_size_cl};
+use crate::cxl::{cxl_new_sized_obj, cxl_typed_from_cl_sync, cxl_typed_get_size_cl};
 use crate::cxl_v2::{CXLSizedObject, Ctx};
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct CXLLock {
-    base_cl: *mut Cacheline,
-
-    pub variant: CXLMutexVariant,
-
-    // TODO box the struct of the lock somehow and ppu the box here
+#[derive(Debug)]
+enum CXLLockImpl {
+    CXLBakery(BakeryLock),
+    CXLTournamentPeterson(TournamentPetersonLock),
 }
 
-impl CXLLock {
+#[repr(C)]
+#[derive(Debug)]
+pub struct CXLLockObject {
+    base_cl: *mut Cacheline,
 
+    lock_impl: CXLLockImpl,
+}
+
+impl CXLLockObject {
     #[inline]
     pub fn lock_cl(&self) -> *mut Cacheline {
         unsafe { self.base_cl.add(1) }
@@ -129,49 +113,59 @@ impl CXLLock {
         let header_cl = base_cl;
         let lock_cl = unsafe { header_cl.add(1) };
 
-        // TODO make this selectable
-        let l = BakeryLock::init(lock_cl, ctx.num_hosts());
+        let lock_impl: CXLLockImpl = match ctx.config.mutex.mutex {
+            CXLMutexVariant::Bakery => {
+                CXLLockImpl::CXLBakery(BakeryLock::init(lock_cl, ctx.clone()))
+            }
+            CXLMutexVariant::TournamentPeterson => CXLLockImpl::CXLTournamentPeterson(
+                TournamentPetersonLock::init(lock_cl, ctx.clone()),
+            ),
+        };
 
-        cxl_new_sized_obj::<CXLLock>(base_cl, 1 + l.required_cachelines() as u64);
+        cxl_new_sized_obj::<CXLLockObject>(base_cl, 1 + lock_impl.required_cachelines() as u64);
 
-        CXLLock {
-            base_cl,
-            variant: CXLMutexVariant::Bakery,
-        }
+        CXLLockObject { base_cl, lock_impl }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, _ctx: Ctx) -> Option<Self> {
-        cxl_typed_from_cl_sync(base_cl, |_m| CXLLock {
-            base_cl,
-            variant: CXLMutexVariant::Bakery,
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
+        cxl_typed_from_cl_sync(base_cl, |_m| {
+            let header_cl = base_cl;
+            let lock_cl = unsafe { header_cl.add(1) };
+
+            let lock_impl: CXLLockImpl = match ctx.config.mutex.mutex {
+                CXLMutexVariant::Bakery => {
+                    CXLLockImpl::CXLBakery(BakeryLock::from_cl_sync(lock_cl, ctx.clone()).unwrap())
+                }
+                CXLMutexVariant::TournamentPeterson => CXLLockImpl::CXLTournamentPeterson(
+                    TournamentPetersonLock::from_cl_sync(lock_cl, ctx.clone()).unwrap(),
+                ),
+            };
+
+            CXLLockObject { base_cl, lock_impl }
         })
     }
 }
 
-impl GenericLock for CXLLock {
+impl CXLMutex for CXLLockObject {
     fn lock(&self) {
-        match self.variant {
-            CXLMutexVariant::Bakery => {
-
-            }
-            CXLMutexVariant::TournamentPeterson => {
-
+        match &self.lock_impl {
+            CXLLockImpl::CXLBakery(l) => l.lock(),
+            CXLLockImpl::CXLTournamentPeterson(l) => {
+                l.lock();
             }
         }
     }
     fn unlock(&self) {
-        match self.variant {
-            CXLMutexVariant::Bakery => {
-
-            }
-            CXLMutexVariant::TournamentPeterson => {
-
+        match &self.lock_impl {
+            CXLLockImpl::CXLBakery(l) => l.unlock(),
+            CXLLockImpl::CXLTournamentPeterson(l) => {
+                l.unlock();
             }
         }
     }
 }
 
-impl crate::cxl::CXLSharedState for CXLLock {
+impl crate::cxl::CXLSharedState for CXLLockObject {
     fn required_cxl_shared_state_cachelines_static() -> usize {
         unimplemented!()
     }
@@ -179,15 +173,15 @@ impl crate::cxl::CXLSharedState for CXLLock {
         unimplemented!()
     }
     fn required_cxl_shared_state_cachelines(&self) -> usize {
-        cxl_typed_get_size_cl::<CXLLock>(self.base_cl) as usize
+        cxl_typed_get_size_cl::<CXLLockObject>(self.base_cl) as usize
     }
     fn get_cxl_type_id() -> u64 {
         0x1337A
     }
 }
 
-impl crate::cxl_v2::CXLSizedObject for CXLLock {
+impl crate::cxl_v2::CXLSizedObject for CXLLockObject {
     fn required_cachelines(&self) -> usize {
-        cxl_typed_get_size_cl::<CXLLock>(self.base_cl) as usize
+        cxl_typed_get_size_cl::<CXLLockObject>(self.base_cl) as usize
     }
 }

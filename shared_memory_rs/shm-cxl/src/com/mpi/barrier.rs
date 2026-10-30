@@ -1,4 +1,3 @@
-use crate::core::host::{get_machine_cnt, get_machine_id};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
 use crate::cxl_v2::Ctx;
@@ -9,42 +8,7 @@ use allocator_api2::alloc::Allocator;
 use log::debug;
 use std::alloc::Layout;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
-
-static GLOBAL_BARRIER: OnceLock<CXLBarrier> = OnceLock::new();
-
-#[deprecated = "Use segment api instead"]
-pub fn barrier_wait_all() {
-    let nhosts = get_machine_cnt();
-    debug!(
-        "barrier_wait_all() -> id:{} / nhosts:{nhosts}",
-        get_machine_id()
-    );
-    GLOBAL_BARRIER
-        .get()
-        .expect(
-            "lib not correctly initialized. Must use `set_barrier` before calling this function.",
-        )
-        .wait_for(nhosts);
-}
-#[deprecated = "Use segment api instead"]
-pub fn barrier_wait_for(nhosts: u16) {
-    debug!(
-        "barrier_wait_for(nhosts={nhosts}) -> id:{}",
-        get_machine_id()
-    );
-    GLOBAL_BARRIER
-        .get()
-        .expect(
-            "lib not correctly initialized. Must use `set_barrier` before calling this function.",
-        )
-        .wait_for(nhosts);
-}
-
-#[deprecated = "Use segment api instead"]
-pub fn set_global_barrier(b: CXLBarrier) {
-    GLOBAL_BARRIER.set(b).expect("Barrier can be set only once");
-}
+use std::sync::Arc;
 
 // ------------------------------------------------------
 // CXLBarrier

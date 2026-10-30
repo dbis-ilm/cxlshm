@@ -132,6 +132,7 @@ typedef struct SharedMemSegmentOptions {
   bool use_offset_zero;
   struct ComOptions com;
   struct MemOptions mem;
+  struct MutexOptions mutex;
 } SharedMemSegmentOptions;
 
 typedef uint64_t SegmentOffset;
@@ -218,16 +219,16 @@ struct Cacheline cxl_shared_segment_all_reduce(CXLSharedSegmentHandle *handle,
  * Creates a lock at the given address.
  * Destructive as we dont check if anything is at the location.
  */
-CXLMutexHandle *cxl_mutex_create(struct Cacheline *base_cl, uintptr_t num_hosts);
-
-void cxl_mutex_destroy(CXLMutexHandle *mutex_handle);
+CXLMutexHandle *cxl_mutex_create(CXLSharedSegmentHandle *handle, struct Cacheline *base_cl);
 
 /**
  * Expects a lock at the given address.
  * Returns NULL if address does not point to the expected struct.
  * Returns a valid host local address otherwise.
  */
-CXLMutexHandle *cxl_mutex_from_cl(struct Cacheline *base_cl);
+CXLMutexHandle *cxl_mutex_from_cl(CXLSharedSegmentHandle *handle, struct Cacheline *base_cl);
+
+void cxl_mutex_destroy(CXLMutexHandle *mutex_handle);
 
 /**
  * Blocking mutex lock

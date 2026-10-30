@@ -1,4 +1,5 @@
-use super::GenericLock;
+use crate::mutex::CXLMutex;
+use super::CXLLockObject;
 use crate::core::host::PeerID;
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
 use crate::cxl_write_sync;
@@ -43,7 +44,7 @@ impl DekkersLock {
         Ok(l)
     }
 }
-impl GenericLock for DekkersLock {
+impl CXLMutex for DekkersLock {
     fn lock(&self) {
         let other_id: u64 = self.id as u64 ^ 1;
 
@@ -95,7 +96,7 @@ impl PetersonLock {
         Ok(l)
     }
 }
-impl GenericLock for PetersonLock {
+impl CXLMutex for PetersonLock {
     fn lock(&self) {
         trace!(">> lock({:?})", self.id);
         let other_id: u64 = self.id as u64 ^ 1;

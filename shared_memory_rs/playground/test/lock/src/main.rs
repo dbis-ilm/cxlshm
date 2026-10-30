@@ -2,7 +2,7 @@ use clap::Parser;
 use shm_cxl::com::barrier::CXLBarrier;
 use shm_cxl::cxl::CXLSharedState;
 use shm_cxl::cxl_v2::{CXLSizedObject, Ctx};
-use shm_cxl::mutex::GenericLock;
+use shm_cxl::mutex::CXLLockObject;
 use shm_cxl::mutex::n_host::{BakeryLock, TournamentPetersonLock};
 use shm_cxl::mutex::two_host::PetersonLock;
 use shm_cxl::utils::init_n_host_ids;

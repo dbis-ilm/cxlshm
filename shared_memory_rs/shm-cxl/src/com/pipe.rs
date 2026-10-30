@@ -253,7 +253,7 @@ impl NamedPipes {
 
         // Init data structures
         let cl_lock = unsafe { base_cl.add(1) };
-        let tpl = CXLMutexImpl::init(cl_lock, ctx.num_hosts());
+        let tpl = CXLMutexImpl::init(cl_lock, ctx.clone());
         let next_cl = unsafe { cl_lock.add(tpl.required_cachelines()) };
 
         for n in 0..pipes {
@@ -279,7 +279,7 @@ impl NamedPipes {
         );
         cxl_typed_from_cl_sync(base_cl, |meta| {
             let cl_lock = unsafe { base_cl.add(1) };
-            let tpl = CXLMutexImpl::from_cl_sync(cl_lock).unwrap();
+            let tpl = CXLMutexImpl::from_cl_sync(cl_lock, ctx.clone()).unwrap();
             let next_cl = unsafe { cl_lock.add(tpl.required_cachelines()) };
 
             NamedPipes {
@@ -418,12 +418,11 @@ mod test {
         let base = unsafe { base.add(16 * 1024) };
 
         let ctx = new_ctx_leader(SharedMemSegmentOptions::default().with_hosts(1));
-        let np = NamedPipes::init(base, ctx.clone());
+        let _np = NamedPipes::init(base, ctx.clone());
 
         let mem_ptr = base as usize;
 
         let channels: Vec<u64> = vec![10, 10, 20, 20];
-
 
         let mut threads = vec![];
         for c in channels {

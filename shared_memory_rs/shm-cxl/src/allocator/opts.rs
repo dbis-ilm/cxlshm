@@ -102,7 +102,7 @@ impl MemManager {
                     cl_alloc,
                     CXL_ALLOC_MIN_SIZE,
                     remaining_space,
-                    ctx.num_hosts(),
+                    ctx.clone(),
                 )
                 .unwrap(),
             ),
@@ -158,7 +158,7 @@ impl MemManager {
             let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
                 NoAlloc => CXLAlloc::NoAlloc,
                 Bump => CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx.clone()).unwrap()),
-                BitMap => CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl).unwrap()),
+                BitMap => CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl, ctx.clone()).unwrap()),
                 #[cfg(feature = "llfree")]
                 LLfree => {
                     unimplemented!();

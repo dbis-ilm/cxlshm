@@ -2,10 +2,10 @@ use crate::allocator::MemOptions;
 use crate::allocator::opts::MemManager;
 use crate::com::ComOptions;
 use crate::com::opts::ComManager;
-use crate::core::host::{LEADER_ID, MAX_HOSTS, PeerID, set_machine_id};
-use crate::core::{Cacheline, SegmentOffset, set_global_offset};
+use crate::core::host::{LEADER_ID, MAX_HOSTS, PeerID};
+use crate::core::{Cacheline, SegmentOffset};
 use crate::cxl::{CXLSharedState, CXLSharedStateHeader};
-use crate::mutex::{CXLMutexGuarded, CXLMutexImpl};
+use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
 use crate::utils::init_n_host_ids;
 use log::debug;
 use std::sync::Arc;
@@ -19,6 +19,7 @@ use std::sync::Arc;
 /// and not in the struct itself.
 pub trait CXLSizedObject: std::fmt::Debug {
     fn required_cachelines(&self) -> usize;
+    // by default should use: cxl_typed_get_size_cl::<T>(self.base_cl) as usize
     fn required_bytes(&self) -> usize {
         self.required_cachelines() * 64
     }
@@ -62,6 +63,8 @@ pub struct SharedMemSegmentOptions {
     pub com: ComOptions,
     // Memory Management (Allocation)
     pub mem: MemOptions,
+    // Global Lock options
+    pub mutex: MutexOptions,
 }
 impl SharedMemSegmentOptions {
     /// Default options contain:
@@ -78,6 +81,7 @@ impl SharedMemSegmentOptions {
         SharedMemSegmentOptions {
             com: ComOptions::default(),
             mem: MemOptions::default(),
+            mutex: MutexOptions::default(),
             use_offset_zero: false,
             num_hosts,
         }
@@ -92,6 +96,10 @@ impl SharedMemSegmentOptions {
     }
     pub fn with_mem_opts(mut self, mem_opts: MemOptions) -> Self {
         self.mem = mem_opts;
+        self
+    }
+    pub fn with_mutex_opts(mut self, mutex_opts: MutexOptions) -> Self {
+        self.mutex = mutex_opts;
         self
     }
     pub fn with_zero_offset(mut self) -> Self {
@@ -306,7 +314,6 @@ pub fn create_shared_memory_segment(
     // TODO implement recovery path
 
     let machine_id = if options.num_hosts == 1 {
-        set_machine_id(LEADER_ID as u16); // TODO remove once all internal structs use Ctx to get machine_id
         LEADER_ID as u16
     } else {
         // Blocking call to sync all participating hosts
@@ -320,8 +327,6 @@ pub fn create_shared_memory_segment(
         PeerID::from_machine_id(machine_id),
     ));
 
-    set_global_offset(ctx.mem_offset); // TODO remove once all internal objects use Ctx
-
     // Next is com followed by mem
     let (header, global_lock, com, mem) = if ctx.is_leader() {
         // First Element is the header
@@ -330,7 +335,7 @@ pub fn create_shared_memory_segment(
         let mut next_cl = unsafe { header_cl.add(header.required_cachelines()) };
 
         // Init global lock
-        let global_lock = CXLMutexImpl::init(next_cl, ctx.num_hosts());
+        let global_lock = CXLMutexImpl::init(next_cl, ctx.clone());
         next_cl = unsafe { next_cl.add(global_lock.required_cachelines()) };
 
         // Init com
@@ -352,7 +357,7 @@ pub fn create_shared_memory_segment(
         let mut next_cl = unsafe { base_cl.add(header.required_cachelines()) };
 
         // Init global lock
-        let global_lock = CXLMutexImpl::from_cl_sync(next_cl).unwrap();
+        let global_lock = CXLMutexImpl::from_cl_sync(next_cl, ctx.clone()).unwrap();
         next_cl = unsafe { next_cl.add(global_lock.required_cachelines()) };
 
         // Init com
