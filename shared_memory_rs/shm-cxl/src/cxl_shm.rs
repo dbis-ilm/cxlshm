@@ -8,7 +8,7 @@ use crate::core::{Cacheline, SegmentOffset};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{CXLObject, CXLConfigurationObject};
 use crate::cxl_write_sync;
-use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
+use crate::mutex::{CXLMutex, CXLMutexGuarded, CXLMutexImpl, MutexOptions};
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
 use std::mem::transmute;
@@ -198,9 +198,10 @@ impl SharedMemSegmentOptions {
 
 impl CXLConfigurationObject for SharedMemSegmentOptions {
     fn required_cachelines(ctx: &Ctx) -> usize {
-        self.mutex.required_cachelines(ctx)
-            + self.com.required_cachelines(ctx)
-            + self.mem.required_cachelines(ctx)
+        // Global mutex + ComManager + MemManager
+        CXLMutexImpl::required_cachelines(ctx)
+        + ComOptions::required_cachelines(ctx)
+        + MemOptions::required_cachelines(ctx)
     }
 }
 

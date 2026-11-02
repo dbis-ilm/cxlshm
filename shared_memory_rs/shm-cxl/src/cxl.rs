@@ -1,92 +1,7 @@
-use crate::core::SegmentOffset;
 use crate::core::host::{LEADER_ID, PeerID};
-use crate::core::{Cacheline, cxl_read_cacheline_sync};
+use crate::core::{Cacheline, SegmentOffset};
 use crate::cxl_shm::SharedMemSegmentOptions;
-use crate::cxl_write_sync;
 use std::sync::Arc;
-
-// ------------------------------------------------------
-// CXL Shared Memory Data Structures
-// ------------------------------------------------------
-
-/// A trait that enables CXL functionality for shared data structures
-/// Implementing it allows using cxl_typed_* functions to have
-/// ref counter behaviour.
-pub trait CXLSharedState {
-    /// Returns amount of Cacheline are required for the static version
-    fn required_cxl_shared_state_cachelines_static() -> usize;
-    /// Returns how many Cachelines this structure requires when used with dynamic size `n`
-    fn required_cxl_shared_state_cachelines_n(n: usize) -> usize;
-
-    /// Returns how many Cachelines this structure currently requires.
-    fn required_cxl_shared_state_cachelines(&self) -> usize;
-
-    /// A unique ID to identify the type
-    fn get_cxl_type_id() -> u64;
-}
-
-// ------------------------------------------------------
-// CXL Shared Memory Data Structures
-// ------------------------------------------------------
-
-const TYPE_ID_IDX: usize = 0;
-const REF_COUNTER_IDX: usize = 1;
-const OBJ_SIZE_IDX: usize = 2;
-
-pub const CUSTOM_FIELD_IDX_START: usize = 3;
-pub const CUSTOM_FIELD_IDX_END: usize = 7;
-
-/// Creates the allocation metadata for a newly created data structure.
-/// Requires external locking.
-#[deprecated]
-pub fn cxl_new_sized_obj<S: CXLSharedState>(base_cl: *mut Cacheline, obj_size: u64) {
-    cxl_write_sync!((base_cl => [
-        (TYPE_ID_IDX, S::get_cxl_type_id()),
-        (REF_COUNTER_IDX, 1),
-        (OBJ_SIZE_IDX, obj_size)
-    ]));
-}
-
-///Increments the reference counter resident in shared memory.
-/// `build` allows using the unused fields in the `base_cl`.
-/// Requires external locking.
-#[deprecated]
-pub fn cxl_typed_from_cl_sync<S: CXLSharedState>(
-    base_cl: *mut Cacheline,
-    build: impl FnOnce(Cacheline) -> S,
-) -> Option<S> {
-    let meta = cxl_read_cacheline_sync(base_cl);
-    if meta.d[TYPE_ID_IDX] != S::get_cxl_type_id() {
-        log::error!(
-            "cxl type mismatch: expected {:x}, found {:x}",
-            S::get_cxl_type_id(),
-            meta.d[TYPE_ID_IDX]
-        );
-        return None;
-    }
-    cxl_write_sync!((base_cl, REF_COUNTER_IDX, meta.d[REF_COUNTER_IDX] + 1));
-    Some(build(meta))
-}
-
-///A ref counter implementation
-#[deprecated]
-pub fn cxl_typed_drop_guard<S: CXLSharedState>(base_cl: *mut Cacheline) -> bool {
-    let meta = cxl_read_cacheline_sync(base_cl);
-    let updated_ref_counter = meta.d[REF_COUNTER_IDX];
-    if updated_ref_counter == 0 {
-        true
-    } else {
-        let updated_ref_counter = meta.d[REF_COUNTER_IDX] - 1;
-        cxl_write_sync!((base_cl, REF_COUNTER_IDX, updated_ref_counter));
-        if updated_ref_counter > 1 { false } else { true }
-    }
-}
-
-/// How many cachelines this object requires at runtime
-#[deprecated]
-pub fn cxl_typed_get_size_cl<S: CXLSharedState>(base_cl: *mut Cacheline) -> u64 {
-    cxl_read_cacheline_sync(base_cl).d[OBJ_SIZE_IDX]
-}
 
 // ------------------------------------------------------
 // Context for an instance of a CXLSharedMemory context
@@ -98,7 +13,7 @@ pub struct RuntimeContext {
     // Global offset to use when reconstructing pointers or creating SegmentOffsets
     pub mem_offset: u64,
     // This machines ID on the segment
-    id: PeerID,
+    pub id: PeerID,
     // TODO used when trying to recover to determine if the segment is the same we expect
     pub recover_magic: u64,
     // The config used when creating this segment

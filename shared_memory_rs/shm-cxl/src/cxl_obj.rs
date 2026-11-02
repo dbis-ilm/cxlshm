@@ -1,5 +1,5 @@
-use crate::core::{Cacheline, SegmentOffset, cxl_read_cacheline_sync};
-use crate::cxl::{CXLSharedState, Ctx};
+use crate::core::{Cacheline, cxl_read_cacheline_sync};
+use crate::cxl::Ctx;
 use crate::cxl_write_sync;
 
 // ------------------------------------------------------
@@ -62,7 +62,7 @@ pub const CUSTOM_FIELD_IDX_END: usize = 7;
 /// Creates the allocation metadata for a newly created data structure.
 /// Requires external locking.
 /// Returns a pointer to the address directly after the metadata.
-pub fn cxl_sized_obj_new<S: CXLObject<S>>(
+pub fn cxl_sized_obj_new<S: CXLObject>(
     base_cl: *mut Cacheline,
     obj_size_cls: u64,
 ) -> *mut Cacheline {
@@ -78,7 +78,7 @@ pub fn cxl_sized_obj_new<S: CXLObject<S>>(
 ///Increments the reference counter resident in shared memory.
 /// `build` allows using the unused fields in the `base_cl`.
 /// Requires external locking.
-pub fn cxl_sized_obj_from_cl_sync<S: CXLObject<S>>(
+pub fn cxl_sized_obj_from_cl_sync<S: CXLObject>(
     base_cl: *mut Cacheline,
     build: impl FnOnce(Cacheline, *mut Cacheline) -> S,
 ) -> Option<S> {
