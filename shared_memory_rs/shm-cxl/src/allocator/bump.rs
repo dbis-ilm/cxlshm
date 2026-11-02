@@ -1,8 +1,6 @@
 use crate::core::{Cacheline, SegmentOffset, cxl_read_cacheline_sync};
-use crate::cxl::{
-    CUSTOM_FIELD_IDX_START, CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync,
-};
-use crate::cxl_v2::{CXLSizedObject, Ctx};
+use crate::cxl::{CUSTOM_FIELD_IDX_START, Ctx};
+use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl};
 use log::debug;
@@ -49,19 +47,15 @@ impl CXLBumpAlloc {
     }
 
     /// Create this allocator at the given starting address `base_cl`.
-    /// Allows to allocate up to `capacity_cls` cachelines.
+    /// Allows to allocate up to (`capacity_cls` - required management metadata cachelines) of cachelines.
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx, capacity_cls: u64) -> Self {
-        debug!(
-            "CXLBumpAlloc::init(base_cl={base_cl:p}, capacity_cls={capacity_cls})"
-        );
+        debug!("CXLBumpAlloc::init(base_cl={base_cl:p}, capacity_cls={capacity_cls})");
 
-        // Create Header
-        cxl_typed_new_sync::<Self>(base_cl);
-        let mut next_cl = unsafe { base_cl.add(1) };
+        let mut next_cl = cxl_sized_obj_new::<Self>(base_cl, capacity_cls);
 
         // Create Lock
         let lock = CXLMutexImpl::init(next_cl, ctx.clone());
-        next_cl = unsafe { next_cl.add(lock.required_cachelines()) };
+        next_cl = lock.next_cl();
 
         // (Header + Lock) as offset
         let free_start_offset = ctx.cl_to_offset(next_cl);
@@ -86,8 +80,7 @@ impl CXLBumpAlloc {
 
     ///Reconstruct from shared memory at `base_cl`.
     pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
-        cxl_typed_from_cl_sync(base_cl, |_meta| {
-            let lock_cl = unsafe { base_cl.add(1) };
+        cxl_sized_obj_from_cl_sync(base_cl, |_meta, lock_cl| {
             let lock = CXLMutexImpl::from_cl_sync(lock_cl, ctx.clone()).unwrap();
 
             Self { base_cl, lock, ctx }
@@ -128,29 +121,21 @@ impl CXLBumpAlloc {
     }
 }
 
-// Old trait; just here to be replaced once i throw that thing out
-impl CXLSharedState for CXLBumpAlloc {
-    fn required_cxl_shared_state_cachelines_static() -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
-        unimplemented!()
-    }
-    fn get_cxl_type_id() -> u64 {
+impl CXLObject for CXLBumpAlloc {
+    fn obj_type_id() -> u64 {
         0xABCD_9876
     }
-}
+    fn base_cl(&self) -> *mut Cacheline {
+        todo!()
+    }
 
-impl CXLSizedObject for CXLBumpAlloc {
-    fn required_cachelines(&self) -> usize {
+    /*
+    fn required_cachelines(&self, _ctx: &Ctx) -> usize {
         // Metadata + allocatable memory
         let m = self.read_meta();
         CXLBumpAlloc::meta_get_max_offset(&m) as usize
             - self.ctx.cl_to_offset(self.base_cl) as usize
-    }
+    }*/
 }
 
 #[cfg(test)]
@@ -179,7 +164,7 @@ mod test {
         let mut ma = a.read_meta();
         Cacheline::print_hex(&mut ma);
         assert_eq!(
-            a.required_cachelines(),
+            a.cxl_sized_obj_get_size_cl(),
             capacity_cls as usize,
             "Required cachelines calculation broken"
         );
@@ -188,7 +173,7 @@ mod test {
         let mut mb = b.read_meta();
         Cacheline::print_hex(&mut mb);
         assert_eq!(
-            b.required_cachelines(),
+            a.cxl_sized_obj_get_size_cl(),
             capacity_cls as usize,
             "Required cachelines calculation broken"
         );

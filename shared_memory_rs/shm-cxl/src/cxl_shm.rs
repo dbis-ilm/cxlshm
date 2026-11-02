@@ -1,0 +1,334 @@
+use crate::allocator::MemOptions;
+use crate::allocator::opts::MemManager;
+use crate::com::ComOptions;
+use crate::com::opts::ComManager;
+use crate::core::cxl_read_cacheline_sync;
+use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID};
+use crate::core::{Cacheline, SegmentOffset};
+use crate::cxl::Ctx;
+use crate::cxl_obj::{CXLObject, CXLConfigurationObject};
+use crate::cxl_write_sync;
+use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
+#[cfg(feature = "metric-timer")]
+use crate::utils::timestamps::SpinCounter;
+use std::mem::transmute;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+// ------------------------------------------------------
+// CXL Shared State Header
+// ------------------------------------------------------
+
+/// Header to describe persistent allocation state stored within CXL shared memory.
+/// Using this struct will yield a copy which represents the state during intial read.
+#[derive(Debug, Clone, Copy)]
+#[repr(C, align(64))]
+pub struct CXLSharedStateHeader {
+    /// A magic number used to check if the persistent memory contains the allocator state
+    magic: u64,
+    /// could be the id of the machine that currently tries to init or did the init?
+    random: u64,
+    /// Marker for successfull init
+    magic_valid: u64,
+    /// The size used when this structure was initliazed
+    pub init_param_size: u64,
+    ///Number of hosts used when this structire was created
+    pub num_hosts: u64,
+    /// The unix timestamp when this structure was created
+    pub init_timestamp: u128,
+}
+
+impl CXLSharedStateHeader {
+    /// Magic marking the meta frame.
+    const MAGIC: u64 = 0x_dead_beef;
+    const MAGIC_2: u64 = 0xCAFE_BABE;
+
+    /// Check if the Header values are valid
+    pub fn is_valid(&self) -> bool {
+        self.magic == CXLSharedStateHeader::MAGIC
+    }
+    /// Check if the init has been finished
+    pub fn is_init_finished(&self) -> bool {
+        self.magic_valid == CXLSharedStateHeader::MAGIC_2
+    }
+    pub fn set_finished(base_cl: *mut Cacheline) {
+        cxl_write_sync!((base_cl, 2, CXLSharedStateHeader::MAGIC_2));
+    }
+
+    /// Transmute Cacheline into the CXLSharedStateHeader
+    /// Blocks until init has been finished.
+    pub fn blocking_from_cl_sync(base_cl: *mut Cacheline) -> Self {
+        #[cfg(feature = "metric-timer")]
+        let mut spins = SpinCounter::new();
+        loop {
+            let cl = cxl_read_cacheline_sync(base_cl);
+            let header = unsafe { transmute::<Cacheline, CXLSharedStateHeader>(cl) };
+            if header.is_init_finished() {
+                return header;
+            }
+            #[cfg(feature = "metric-timer")]
+            spins.wait();
+        }
+    }
+
+    /// Treats `base_cl` as the base addr where CXL shared memory structures are located
+    pub fn init(
+        base_cl: *mut Cacheline,
+        shared_memory_size: usize,
+        num_hosts: PeerMachineID,
+    ) -> CXLSharedStateHeader {
+        assert_ne!(num_hosts, MACHINE_ID_INVALID);
+
+        // TODO this needs to be way more sophisitcated!
+        // When we read the line and determine it to be invalid we gotta make sure that its still that before we write?
+        // Or we write and put something random in there, then read again -> still the same random thing then we can be
+        // sure that we won the init?
+
+        // Reset shared state to known inital state
+        let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+
+        cxl_write_sync!(
+            (base_cl => [
+                (0, CXLSharedStateHeader::MAGIC),
+                (1, LEADER_ID), // ID of the machine that runs the init.
+                (2, 0), // Magic2
+                (3, shared_memory_size),
+                (4, num_hosts),
+                (5, t.as_secs()), // tv_sec
+                (6, t.subsec_nanos()), // tv_nsec
+                (7, 7) // TODO use this as a version information?
+            ])
+        );
+
+        let cl = cxl_read_cacheline_sync(base_cl);
+        let header = unsafe { transmute::<Cacheline, CXLSharedStateHeader>(cl) };
+        match header.is_valid() {
+            false => panic!("CXL Header::load: Failed validity check"),
+            true => header,
+        }
+    }
+}
+
+impl CXLObject for CXLSharedStateHeader {
+    fn obj_type_id() -> u64 {
+        CXLSharedStateHeader::MAGIC
+    }
+
+    fn base_cl(&self) -> *mut Cacheline {
+        todo!()
+    }
+}
+
+// ------------------------------------------------------
+// SharedMemContxtOptions
+// ------------------------------------------------------
+
+/*
+ * ENV Vars
+ *
+ * CXL_NUM_HOSTS = <INT>   How many hosts to expect when running init
+ *
+ */
+
+///Options used when creating a CXL Shared Memomry Segment.
+///
+/// If `num_hosts` is not set it will be derived from the CXL_NUM_HOSTS env var if that is set.
+///
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+pub struct SharedMemSegmentOptions {
+    // -- General options
+
+    // How many hosts are expected to join
+    pub num_hosts: usize,
+    // Instead of using the base_cl as the offset we use 0 when enabled
+    pub use_offset_zero: bool,
+
+    // -- Actual objects
+
+    // Global Lock options
+    pub mutex: MutexOptions,
+
+    // Communication (Barrier, Mutex, IPC, Pipes, MPI functions?)
+    pub com: ComOptions,
+
+    // Memory Management (Allocation)
+    pub mem: MemOptions,
+}
+impl SharedMemSegmentOptions {
+    /// Default options contain:
+    /// Com:
+    ///     Barrier
+    ///     Lock
+    /// Mem:
+    ///     None
+    pub fn default() -> Self {
+        let num_hosts = std::env::var("CXL_NUM_HOSTS")
+            .unwrap_or(MAX_HOSTS.to_string())
+            .parse::<usize>()
+            .unwrap();
+        SharedMemSegmentOptions {
+            com: ComOptions::default(),
+            mem: MemOptions::default(),
+            mutex: MutexOptions::default(),
+            use_offset_zero: false,
+            num_hosts,
+        }
+    }
+    pub fn with_hosts(mut self, hosts: usize) -> Self {
+        self.num_hosts = hosts;
+        self
+    }
+    pub fn with_com_opts(mut self, com_opts: ComOptions) -> Self {
+        self.com = com_opts;
+        self
+    }
+    pub fn with_mem_opts(mut self, mem_opts: MemOptions) -> Self {
+        self.mem = mem_opts;
+        self
+    }
+    pub fn with_mutex_opts(mut self, mutex_opts: MutexOptions) -> Self {
+        self.mutex = mutex_opts;
+        self
+    }
+    pub fn with_zero_offset(mut self) -> Self {
+        self.use_offset_zero = true;
+        self
+    }
+}
+
+impl CXLConfigurationObject for SharedMemSegmentOptions {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        self.mutex.required_cachelines(ctx)
+            + self.com.required_cachelines(ctx)
+            + self.mem.required_cachelines(ctx)
+    }
+}
+
+// ------------------------------------------------------
+// CXLSharedMemSegment
+// ------------------------------------------------------
+
+#[derive(Debug)]
+pub struct CXLSharedMemSegment {
+    // Start address of this context
+    pub base_cl: *mut Cacheline,
+
+    pub header: CXLSharedStateHeader,
+
+    // A segment global used to guard creation of new objects on this segment
+    // NOTE not meant to be used outside of this lib. If a user wants a lock they shall create one on the segment.
+    pub lock: CXLMutexImpl,
+
+    // Bundles communication primitives
+    pub com: ComManager,
+
+    // Bundles memory management primitives
+    pub mem: MemManager,
+
+    // The configuration
+    // Also contains offset and id on the segment
+    // NOTE must be last to ensure pointer is valid during lifetime of other members
+    pub context: Ctx,
+}
+
+impl CXLSharedMemSegment {
+    const MAGIC: u64 = 0x_1010;
+
+    /// Thread local ID
+    pub fn id(&self) -> u16 {
+        self.context.id.machine_id
+    }
+
+    /// Checks if this Thread local ID is equal to the leader ID
+    pub fn is_leader(&self) -> bool {
+        self.id() == LEADER_ID as u16
+    }
+
+    /// How many hosts are activly participating here
+    pub fn num_hosts(&self) -> usize {
+        self.context.config.num_hosts
+    }
+
+    /// Converts `cl` to an offset within this segment
+    pub fn to_offset(&self, cl: *mut Cacheline) -> SegmentOffset {
+        self.context.cl_to_offset(cl)
+    }
+
+    /// Converts `cl` to an offset within this segment
+    pub fn to_ptr(&self, offset: SegmentOffset) -> *mut Cacheline {
+        self.context.offset_to_cl(offset)
+    }
+
+    /// Wait for all other hosts to join this barrier call
+    pub fn barrier_all(&self) {
+        self.com.barrier.wait_for_all();
+    }
+
+    //  ------------
+    // Experimental
+    //  ------------
+
+    /// Create the given object
+    pub fn create_object(&self) {
+        let _g = self.lock.lock_guard();
+
+        unimplemented!()
+    }
+
+    /// Use this to check if the shared state structure has the expected magic value when
+    /// trying to recover.
+    pub fn recovery_magic(&self) -> u64 {
+        //self.header.init_timestamp.
+        0x69
+    }
+
+    /// Instead of sharing u64 and calling from_cl we could offer this to make cross thread sharing easier?
+    pub fn local_clone() {
+        // Call from_cl on all active elements?
+    }
+}
+
+impl CXLObject for CXLSharedMemSegment {
+    fn obj_type_id() -> u64 {
+        CXLSharedMemSegment::MAGIC
+    }
+    fn base_cl(&self) -> *mut Cacheline {
+        self.base_cl
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use crate::allocator::os::OSAlloc;
+    use crate::core::Cacheline;
+    use crate::create_shared_memory_segment;
+    use crate::cxl_shm::SharedMemSegmentOptions;
+    use allocator_api2::alloc::Allocator;
+
+    #[test]
+    fn base() {
+        //
+        // NOTE To run this test the from_cl_sync need to not try to set global stuff...
+        //
+        let _ = env_logger::try_init();
+
+        let mem_size = 0x1_000_000_000;
+        let mem_request = std::alloc::Layout::from_size_align(mem_size, 64).unwrap();
+        let os_alloc = OSAlloc::create();
+        let mem = os_alloc.allocate(mem_request).unwrap();
+        let base_cl = mem.as_ptr() as *mut Cacheline;
+
+        let options = SharedMemSegmentOptions::default();
+        let cxl_seg = create_shared_memory_segment(base_cl, mem_size, options);
+
+        /*
+        let cxl_seg_2 = CXLSharedMemSegment::from_cl_sync(base_cl);
+
+        assert_eq!(cxl_seg.base, cxl_seg_2.base);
+        assert_eq!(cxl_seg.cl_alloc, cxl_seg_2.cl_alloc);
+        assert_eq!(cxl_seg.cl_barrier, cxl_seg_2.cl_barrier);
+        assert_eq!(cxl_seg.cl_ipc, cxl_seg_2.cl_ipc);
+        assert_eq!(cxl_seg.cl_named_pipes_base, cxl_seg_2.cl_named_pipes_base);
+        */
+    }
+}

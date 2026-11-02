@@ -3,7 +3,7 @@
 
 use crate::c_api::CXLSharedSegmentHandle;
 use crate::core::Cacheline;
-use crate::cxl_v2::CXLSharedMemSegment;
+use crate::cxl_shm::CXLSharedMemSegment;
 
 // <<---------------------------------------->>
 // Default Segment Memory Management

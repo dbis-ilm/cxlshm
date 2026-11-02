@@ -2,7 +2,9 @@
 //!
 
 pub use crate::core::{Cacheline, SegmentOffset};
-use crate::cxl_v2::{CXLSharedMemSegment, SharedMemSegmentOptions, create_shared_memory_segment};
+use crate::create_shared_memory_segment;
+use crate::cxl_obj::CXLObject;
+use crate::cxl_shm::{CXLSharedMemSegment, SharedMemSegmentOptions};
 use crate::utils::open_test_cxl_dev;
 
 // Workaround as cbindgen cant generate code for tuples
@@ -92,7 +94,7 @@ pub extern "C" fn cxl_shared_segment_next_free_cl(
         "null handle passed to cxl_shared_segment_next_free_cl"
     );
     let segment = unsafe { &*(handle as *mut CXLSharedMemSegment) };
-    segment.next_free_cl()
+    segment.next_cl()
 }
 
 // <<---------------------------------------->>

@@ -87,6 +87,10 @@ typedef struct CXLDev {
 
 typedef void CXLSharedSegmentHandle;
 
+typedef struct MutexOptions {
+  enum CXLMutexVariant mutex;
+} MutexOptions;
+
 typedef struct CXLRBParams {
   uintptr_t capacity;
   uintptr_t slot_size_cl;
@@ -99,10 +103,6 @@ typedef struct CXLIpcOptions {
 typedef struct PipeOptions {
   struct CXLRBParams rb_opts;
 } PipeOptions;
-
-typedef struct MutexOptions {
-  enum CXLMutexVariant mutex;
-} MutexOptions;
 
 typedef struct NamedPipeOptions {
   uintptr_t pipe_count;
@@ -130,9 +130,9 @@ typedef struct MemOptions {
 typedef struct SharedMemSegmentOptions {
   uintptr_t num_hosts;
   bool use_offset_zero;
+  struct MutexOptions mutex;
   struct ComOptions com;
   struct MemOptions mem;
-  struct MutexOptions mutex;
 } SharedMemSegmentOptions;
 
 typedef uint64_t SegmentOffset;

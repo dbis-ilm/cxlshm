@@ -1,5 +1,5 @@
 pub mod opts;
-pub use opts::MemOptions;
+pub use opts::*;
 
 // Actual allocator implementations
 // State: Should work (but buggy)
@@ -14,11 +14,11 @@ pub mod os;
 /// The C API for this crate
 mod c_api;
 
-use crate::{core::Cacheline, cxl_v2::CXLSizedObject};
+use crate::{core::Cacheline, cxl_obj::CXLConfigurationObject};
 
 pub const CXL_ALLOC_MIN_SIZE: usize = 2 << 20;
 
-pub trait CXLAlloc: CXLSizedObject {
+pub trait CXLAlloc: CXLConfigurationObject {
     // Returns the base pointer
     fn get_base(&self) -> *mut Cacheline;
 

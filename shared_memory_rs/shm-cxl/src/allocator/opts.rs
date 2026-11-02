@@ -4,10 +4,10 @@ use crate::allocator::opts::CXLAllocVariant::LLfree;
 use crate::allocator::opts::CXLAllocVariant::{BitMap, Bump, NoAlloc};
 use crate::allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc};
 use crate::core::Cacheline;
-use crate::cxl::{
-    CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync, cxl_typed_get_size_cl,
+use crate::cxl::Ctx;
+use crate::cxl_obj::{
+    CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new,
 };
-use crate::cxl_v2::{CXLSizedObject, Ctx};
 use log::debug;
 use std::panic;
 
@@ -51,11 +51,15 @@ impl MemOptions {
         self.size_cl = size_cl;
         self
     }
+
+    // TODO maybe add a function to calcuate how much memory is allocatable with the chosen options?
 }
 
-impl CXLSizedObject for MemOptions {
-    fn required_cachelines(&self) -> usize {
-        self.size_cl
+impl CXLConfigurationObject for MemOptions {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        // this object occupies all memory it has been given regardless of configuration.
+        // Does not reflect the allocatable memory!
+        ctx.config.mem.size_cl
     }
 }
 
@@ -83,11 +87,18 @@ pub struct MemManager {
 
 impl MemManager {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        debug!("MemManager::init(base_cl={base_cl:p}, ctx={ctx:?}) -> {:?}", ctx.config.mem);
+        debug!(
+            "MemManager::init(base_cl={base_cl:p}, ctx={ctx:?}) -> {:?}",
+            ctx.config.mem
+        );
 
-        // Skip header
-        let next_cl = unsafe { base_cl.add(1) };
-        let remaining_space = ctx.config.mem.size_cl.saturating_sub(next_cl as usize - base_cl as usize);
+        let next_cl = cxl_sized_obj_new::<MemManager>(base_cl, ctx.config.mem.size_cl as u64);
+
+        let remaining_space = ctx
+            .config
+            .mem
+            .size_cl
+            .saturating_sub(next_cl as usize - base_cl as usize);
 
         let cl_alloc = next_cl;
         let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
@@ -98,13 +109,8 @@ impl MemManager {
                 remaining_space as u64,
             )),
             BitMap => CXLAlloc::BitMap(
-                CXLBitMapAlloc::try_new(
-                    cl_alloc,
-                    CXL_ALLOC_MIN_SIZE,
-                    remaining_space,
-                    ctx.clone(),
-                )
-                .unwrap(),
+                CXLBitMapAlloc::try_new(cl_alloc, CXL_ALLOC_MIN_SIZE, remaining_space, ctx.clone())
+                    .unwrap(),
             ),
             #[cfg(feature = "llfree")]
             LLfree => {
@@ -143,8 +149,6 @@ impl MemManager {
             }
         };
 
-        cxl_new_sized_obj::<MemManager>(base_cl, remaining_space as u64);
-
         MemManager {
             base_cl,
             alloc: ctx.config.mem.alloc,
@@ -153,8 +157,7 @@ impl MemManager {
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
-        cxl_typed_from_cl_sync(base_cl, |_m| {
-            let alloc_cl = unsafe { base_cl.add(1) };
+        cxl_sized_obj_from_cl_sync(base_cl, |_m, alloc_cl| {
             let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
                 NoAlloc => CXLAlloc::NoAlloc,
                 Bump => CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx.clone()).unwrap()),
@@ -236,23 +239,12 @@ impl MemManager {
     }
 }
 
-impl CXLSharedState for MemManager {
-    fn required_cxl_shared_state_cachelines_static() -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
-        cxl_typed_get_size_cl::<MemManager>(self.base_cl) as usize
-    }
-    fn get_cxl_type_id() -> u64 {
+impl CXLObject for MemManager {
+    fn obj_type_id() -> u64 {
         0x1337
     }
-}
 
-impl CXLSizedObject for MemManager {
-    fn required_cachelines(&self) -> usize {
-        cxl_typed_get_size_cl::<MemManager>(self.base_cl) as usize
+    fn base_cl(&self) -> *mut Cacheline {
+        self.base_cl
     }
 }

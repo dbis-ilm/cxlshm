@@ -1,7 +1,6 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
-use crate::cxl::CUSTOM_FIELD_IDX_START;
-use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
-use crate::cxl_v2::{CXLSizedObject, Ctx};
+use crate::cxl::{Ctx,CUSTOM_FIELD_IDX_START};
+use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutexImpl;
 use allocator_api2::alloc::Allocator;
@@ -54,13 +53,13 @@ impl CXLBitMapAlloc {
         memory_size: usize,
         ctx: Ctx,
     ) -> Result<Self, allocator_api2::alloc::AllocError> {
-        // Meta
-        cxl_typed_new_sync::<Self>(base_cl);
+        let mut next_cl = cxl_sized_obj_new::<Self>(base_cl, memory_size as u64);
+
         cxl_write_sync!( (base_cl=>[(ALLOC_COUNTER_IDX, 0), (MEM_SIZE_IDX, memory_size), (BLOCK_SIZE_IDX, block_size)]) );
-        let mut next_cl = unsafe { base_cl.add(1) };
+
         // Locks
         let lock = CXLMutexImpl::init(next_cl, ctx.clone());
-        next_cl = unsafe { next_cl.add(lock.required_cachelines()) };
+        next_cl = lock.next_cl();
 
         let bit_map_start_cl = next_cl;
         // How many blocks we could alloc
@@ -92,14 +91,12 @@ impl CXLBitMapAlloc {
     }
 
     pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
-        cxl_typed_from_cl_sync(base_cl, |meta| {
+        cxl_sized_obj_from_cl_sync(base_cl, |meta, mut next_cl| {
             let block_size = meta.d[BLOCK_SIZE_IDX] as usize;
             let memory_size = meta.d[MEM_SIZE_IDX] as usize;
 
-            let mut next_cl = unsafe { base_cl.add(1) };
-
             let lock = CXLMutexImpl::from_cl_sync(next_cl, ctx.clone()).unwrap();
-            next_cl = unsafe { next_cl.add(lock.required_cachelines()) };
+            next_cl = lock.next_cl();
 
             let bit_map_cls = memory_size.div_ceil(block_size).div_ceil((64 * 8) - 1);
             let free_memory_start = unsafe { next_cl.add(bit_map_cls) };
@@ -313,18 +310,12 @@ impl CXLBitMapAlloc {
     }
 }
 
-impl CXLSharedState for CXLBitMapAlloc {
-    fn required_cxl_shared_state_cachelines_static() -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
-        (self.free_memory_start as usize - self.bit_map_start as usize) / 64
-    }
-    fn get_cxl_type_id() -> u64 {
+impl CXLObject for CXLBitMapAlloc {
+    fn obj_type_id() -> u64 {
         0x987654321
+    }
+    fn base_cl(&self) -> *mut Cacheline {
+        self.base_cl
     }
 }
 
@@ -352,9 +343,9 @@ unsafe impl Allocator for CXLBitMapAlloc {
 
 #[cfg(test)]
 mod tests {
-    use crate::{cxl_v2::SharedMemSegmentOptions, utils::test::new_ctx_leader};
-
-use super::*;
+    use super::*;
+    use crate::cxl_shm::SharedMemSegmentOptions;
+    use crate::utils::test::new_ctx_leader;
     use log::*;
     use std::alloc::Layout;
 

@@ -1,5 +1,6 @@
 use crate::core::host::{LEADER_ID, PeerID};
-use crate::cxl_v2::{Ctx, RuntimeContext, SharedMemSegmentOptions};
+use crate::cxl::{Ctx, RuntimeContext};
+use crate::cxl_shm::SharedMemSegmentOptions;
 
 pub fn new_ctx_for(machine_id: u16, options: SharedMemSegmentOptions) -> Ctx {
     Ctx::new(RuntimeContext::new(
