@@ -1,6 +1,8 @@
 use crate::core::{Cacheline, SegmentOffset, cxl_read_cacheline_sync};
-use crate::cxl::{CUSTOM_FIELD_IDX_START, Ctx};
-use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl::Ctx;
+use crate::cxl_obj::{
+    CUSTOM_FIELD_IDX_START, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new,
+};
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl};
 use log::debug;

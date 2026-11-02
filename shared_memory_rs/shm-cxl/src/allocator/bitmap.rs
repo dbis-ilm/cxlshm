@@ -1,6 +1,6 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
-use crate::cxl::{Ctx,CUSTOM_FIELD_IDX_START};
-use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl::Ctx;
+use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new, CUSTOM_FIELD_IDX_START};
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutexImpl;
 use allocator_api2::alloc::Allocator;

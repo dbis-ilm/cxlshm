@@ -2,10 +2,8 @@ use crate::com::barrier::CXLBarrier;
 use crate::com::ipc::{CXLIpc, CXLIpcOptions};
 use crate::com::pipe::{NamedPipeOptions, NamedPipes};
 use crate::core::Cacheline;
-use crate::cxl::{
-    CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync, cxl_typed_get_size_cl,
-};
-use crate::cxl_v2::{CXLSizedObject, Ctx};
+use crate::cxl::Ctx;
+use crate::cxl_obj::{CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
 use log::debug;
 
 // ------------------------------------------------------
@@ -41,10 +39,15 @@ impl ComOptions {
     }
 }
 
-impl CXLSizedObject for ComOptions {
-    fn required_cachelines(&self) -> usize {
+impl CXLConfigurationObject for ComOptions {
+    fn required_cachelines(ctx: &Ctx) -> usize {
         // IPC + Pipe
-        self.ipc_opts.required_cachelines()
+        let base = ctx.config.com.ipc_opts.required_cachelines(ctx);
+        if ctx.config.com.include_named_pipes {
+            base + ctx.config.com.named_pipe_options.required_cachelines(ctx)
+        } else {
+            base
+        }
     }
 }
 
@@ -94,8 +97,7 @@ impl ComManager {
         // Named pipes stuff
         let named_pipes = if ctx.config.com.include_named_pipes {
             let cl_named_pipes_base = next_cl;
-            let named_pipes =
-                NamedPipes::init(cl_named_pipes_base, ctx.clone());
+            let named_pipes = NamedPipes::init(cl_named_pipes_base, ctx.clone());
             next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
             debug!(
                 "ComManager::init()   NamedPipes: {} <-> {}",
@@ -110,7 +112,7 @@ impl ComManager {
         let struct_size_cl = (next_cl as u64 - base_cl as u64).div_ceil(64);
         debug!("ComManager::init()   overall size: {struct_size_cl}");
 
-        cxl_new_sized_obj::<ComManager>(base_cl, struct_size_cl);
+        cxl_sized_obj_new::<ComManager>(base_cl, struct_size_cl);
 
         ComManager {
             base_cl,
@@ -121,13 +123,10 @@ impl ComManager {
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
-        cxl_typed_from_cl_sync::<Self>(base_cl, |_meta| {
-            // Skip Metadata
-            let mut next_cl = unsafe { base_cl.add(1) };
-
+        cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta, next_cl| {
             let cl_barrier = next_cl;
             let barrier = CXLBarrier::from_cl(cl_barrier, ctx.clone()).unwrap();
-            next_cl = unsafe { next_cl.add(barrier.required_cxl_shared_state_cachelines()) };
+            next_cl = barrier.next_cl();
             debug!(
                 "ComManager::init()   Barrier: {} <-> {}",
                 ctx.cl_to_offset(cl_barrier),
@@ -137,7 +136,7 @@ impl ComManager {
             // IPC state
             let cl_ipc = next_cl;
             let ipc = CXLIpc::from_cl_sync(cl_ipc, ctx.clone()).unwrap();
-            next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
+            next_cl = ipc.next_cl();
             debug!(
                 "ComManager::init()   IPC: {} <-> {}",
                 ctx.cl_to_offset(cl_ipc),
@@ -147,13 +146,9 @@ impl ComManager {
             // Named pipes stuff
             let named_pipes = if ctx.config.com.include_named_pipes {
                 let cl_named_pipes_base = next_cl;
-                let named_pipes = NamedPipes::from_cl_sync(
-                    cl_named_pipes_base,
-                    ctx.clone(),
-                )
-                .unwrap();
-                next_cl =
-                    unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
+                let named_pipes =
+                    NamedPipes::from_cl_sync(cl_named_pipes_base, ctx.clone()).unwrap();
+                next_cl = named_pipes.next_cl();
                 debug!(
                     "ComManager::init()   NamedPipes: {} <-> {}",
                     ctx.cl_to_offset(cl_named_pipes_base),
@@ -174,23 +169,11 @@ impl ComManager {
     }
 }
 
-impl CXLSharedState for ComManager {
-    fn required_cxl_shared_state_cachelines_static() -> usize {
-        unimplemented!()
+impl CXLObject for ComManager {
+    fn obj_type_id() -> u64 {
+        0x_C011
     }
-    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
-        cxl_typed_get_size_cl::<ComManager>(self.base_cl) as usize
-    }
-    fn get_cxl_type_id() -> u64 {
-        0x1981
-    }
-}
-
-impl CXLSizedObject for ComManager {
-    fn required_cachelines(&self) -> usize {
-        cxl_typed_get_size_cl::<ComManager>(self.base_cl) as usize
+    fn base_cl(&self) -> *mut Cacheline {
+        self.base_cl
     }
 }

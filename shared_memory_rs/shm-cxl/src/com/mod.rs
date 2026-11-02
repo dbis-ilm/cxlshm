@@ -1,5 +1,5 @@
 pub mod opts;
-pub use opts::ComOptions;
+pub use opts::*;
 
 pub mod ipc;
 

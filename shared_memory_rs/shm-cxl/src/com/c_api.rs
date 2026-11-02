@@ -5,7 +5,7 @@ use crate::c_api::CXLSharedSegmentHandle;
 use crate::com::reduce::ReduceOp;
 use crate::com::reduce::all_reduce_sync_barrier;
 use crate::core::Cacheline;
-use crate::cxl_v2::CXLSharedMemSegment;
+use crate::cxl_shm::CXLSharedMemSegment;
 
 // <<---------------------------------------->>
 // Default Segment Barrier

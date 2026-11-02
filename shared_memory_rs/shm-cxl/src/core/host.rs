@@ -79,14 +79,3 @@ impl PeerID {
         !self.eq(other)
     }
 }
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    #[test]
-    fn base() {
-        //TODO
-        // Two threads set their ids and check that they dont match!
-    }
-}

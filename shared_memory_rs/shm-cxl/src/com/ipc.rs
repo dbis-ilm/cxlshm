@@ -14,16 +14,14 @@
 use crate::core::host::{self, PeerID, PeerMachineID};
 use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::core::{CXLRBParams, Cacheline, RBSlice};
-use crate::cxl::cxl_typed_new_sync;
-use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync};
-use crate::cxl_v2::{CXLSizedObject, Ctx};
+use crate::cxl::Ctx;
+use crate::cxl_obj::{CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
 use anyhow::{Result, anyhow};
 use log::{debug, trace};
 use std::alloc::Layout;
-use std::any::Any;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -49,11 +47,11 @@ impl CXLIpcOptions {
     }
 }
 
-impl CXLSizedObject for CXLIpcOptions {
-    fn required_cachelines(&self) -> usize {
+impl CXLConfigurationObject for CXLIpcOptions {
+    fn required_cachelines(ctx: &Ctx) -> usize {
         // Header + N*(N-1) * RB
-        //1 + ((self.hosts * (self.hosts - 1)) * self.rb_opts.required_cachelines())
-        self.rb_opts.required_cachelines()
+        1 + (ctx.num_hosts() * (ctx.num_hosts() - 1))
+            * ctx.config.com.ipc_opts.rb_opts.required_cachelines(ctx)
     }
 }
 
@@ -68,6 +66,7 @@ pub const IPC_NO_OFFSET: u64 = u64::MAX;
 pub struct CXLIpc {
     base_cl: *mut Cacheline,
 
+    stride: usize,
     rr_cursor: usize, // Round-robin cursor for fairness across multiple peers.
 
     writers: Vec<Option<CXLRingBuffer>>,
@@ -77,15 +76,8 @@ pub struct CXLIpc {
 }
 
 impl CXLIpc {
-    #[inline]
-    pub fn get_base_cl(&self) -> *mut Cacheline {
-        self.base_cl
-    }
-    #[inline]
-    fn rb_start(base: *mut Cacheline) -> *mut Cacheline {
-        // Need to skip the header
-        unsafe { base.add(1) }
-    }
+    const MAGIC: u64 = 0x1234;
+
     #[inline]
     fn ring_index(src: PeerMachineID, dst: PeerMachineID, n: PeerMachineID) -> usize {
         debug_assert!(src >= 1 && dst >= 1, "machine ids start at 1");
@@ -116,14 +108,14 @@ impl CXLIpc {
 
     /// Calculate cachline index from given src<->dst parameters.
     fn ring_base_cl(
+        &self,
         base: *mut Cacheline,
         src: PeerMachineID,
         dst: PeerMachineID,
         ctx: Ctx,
     ) -> *mut Cacheline {
         let idx = CXLIpc::ring_index(src, dst, ctx.num_hosts() as u16);
-        let stride = ctx.config.com.ipc_opts.rb_opts.required_cachelines();
-        let result = unsafe { CXLIpc::rb_start(base).add(idx * stride) };
+        let result = unsafe { CXLIpc::rb_start(base).add(idx * self.stride) };
         trace!(
             "ring_base_cl(base={base:p}, src={src}, dst={dst}, n={}) -> {idx} @ {:p}",
             ctx.num_hosts(),
@@ -138,7 +130,7 @@ impl CXLIpc {
         debug!("CXLIpc::new(ctx={ctx:?})");
 
         let mem_layout =
-            Layout::from_size_align(ctx.config.com.ipc_opts.required_bytes(), 64).unwrap();
+            Layout::from_size_align(ctx.config.com.ipc_opts.required_bytes(&ctx), 64).unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
@@ -147,15 +139,18 @@ impl CXLIpc {
 
     /// Creates all necessary data structures for the given number of `n_hosts` starting at `base_cl`.
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+        debug!("CXLIpc::init(base_cl={base_cl:?}, ctx={ctx:?})");
+
         assert!(
             ctx.num_hosts() >= 2,
             "ipc: n_hosts must be >= 2, got {}",
             ctx.num_hosts()
         );
 
-        debug!("CXLIpc::init(base_cl={base_cl:?}, ctx={ctx:?})");
-
-        cxl_typed_new_sync::<Self>(base_cl);
+        let next_cl = cxl_sized_obj_new(
+            base_cl,
+            ctx.config.com.ipc_opts.required_cachelines(&ctx) as u64,
+        );
 
         let mut writers: Vec<Option<CXLRingBuffer>> = (0..ctx.num_hosts()).map(|_| None).collect();
         let mut readers: Vec<Option<CXLRingBuffer>> = (0..ctx.num_hosts()).map(|_| None).collect();
@@ -217,7 +212,7 @@ impl CXLIpc {
             ctx.id()
         );
 
-        let res = cxl_typed_from_cl_sync::<Self>(base_cl, |_meta| CXLIpc {
+        let res = cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta| CXLIpc {
             base_cl,
             writers: (0..ctx.num_hosts()).map(|_| None).collect(),
             readers: (0..ctx.num_hosts()).map(|_| None).collect(),
@@ -592,18 +587,12 @@ impl CXLIpc {
 
 unsafe impl Send for CXLIpc {}
 
-impl CXLSharedState for CXLIpc {
-    fn required_cxl_shared_state_cachelines_static() -> usize {
-        unimplemented!()
+impl CXLObject for CXLIpc {
+    fn obj_type_id() -> u64 {
+        CXLIpc::MAGIC
     }
-    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
-        self.ctx.config.com.ipc_opts.required_cachelines()
-    }
-    fn get_cxl_type_id() -> u64 {
-        1234
+    fn base_cl(&self) -> *mut Cacheline {
+        self.base_cl
     }
 }
 

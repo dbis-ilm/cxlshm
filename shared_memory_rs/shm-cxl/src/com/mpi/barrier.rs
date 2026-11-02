@@ -1,14 +1,14 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
-use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
-use crate::cxl_v2::Ctx;
+use crate::cxl::Ctx;
+use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_sync;
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
 use log::debug;
 use std::alloc::Layout;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 // ------------------------------------------------------
 // CXLBarrier
@@ -29,10 +29,6 @@ unsafe impl Send for CXLBarrier {}
 unsafe impl Sync for CXLBarrier {}
 
 impl CXLBarrier {
-    #[inline]
-    fn start_cl(&self) -> *mut Cacheline {
-        unsafe { self.base_cl.add(1) }
-    }
 
     /// Creates a new CXLBarrier allocating memory from `alloc`.
     pub fn new(alloc: Arc<impl Allocator>, ctx: Ctx) -> Self {
@@ -56,16 +52,14 @@ impl CXLBarrier {
             ctx.id()
         );
 
+        let hosts_cl = cxl_sized_obj_new(base_cl, 1 + ctx.num_hosts() as u64);
+
         let barrier = CXLBarrier {
             base_cl,
             generation: AtomicU64::new(0),
             ctx,
         };
-        // CL[0]
-        cxl_typed_new_sync::<Self>(base_cl);
 
-        // CL[1:hosts]
-        let hosts_cl = barrier.start_cl();
         for n in 0..barrier.ctx.num_hosts() {
             cl_set_zero_sync(unsafe { hosts_cl.add(n as usize) });
         }
@@ -80,7 +74,7 @@ impl CXLBarrier {
             ctx.cl_to_offset(base_cl)
         );
 
-        cxl_typed_from_cl_sync::<Self>(base_cl, |_m| CXLBarrier {
+        cxl_sized_obj_from_cl_sync(base_cl, |_m, _next_cl| CXLBarrier {
             base_cl,
             generation: AtomicU64::new(0),
             ctx,
@@ -167,18 +161,13 @@ impl CXLBarrier {
     }
 }
 
-impl CXLSharedState for CXLBarrier {
-    fn required_cxl_shared_state_cachelines_static() -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
-        1 + self.ctx.num_hosts()
-    }
-    fn get_cxl_type_id() -> u64 {
+impl CXLObject for CXLBarrier {
+    fn obj_type_id() -> u64 {
         0xb4331e3
+    }
+
+    fn base_cl(&self) -> *mut Cacheline {
+        self.base_cl
     }
 }
 
@@ -187,7 +176,9 @@ mod test {
     use super::*;
     use crate::allocator::os::OSAlloc;
     use crate::core::host::MAX_HOSTS;
-    use crate::utils::test::{new_ctx_with_default_options_for, new_ctx_with_default_options_for_leader};
+    use crate::utils::test::{
+        new_ctx_with_default_options_for, new_ctx_with_default_options_for_leader,
+    };
     use log::info;
     use std::sync::Arc;
 

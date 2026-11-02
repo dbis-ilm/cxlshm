@@ -4,7 +4,7 @@ use crate::core::Cacheline;
 use crate::core::cxl_write_cl_flush;
 use crate::core::invalidate;
 use crate::core::load_and_store_fence;
-use crate::cxl_v2::CXLSharedMemSegment;
+use crate::cxl_shm::CXLSharedMemSegment;
 
 #[repr(C)]
 pub enum ReduceOp {

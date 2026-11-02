@@ -1,5 +1,5 @@
 use crate::core::{Cacheline, cxl_read_cacheline_sync};
-use crate::cxl_v2::Ctx;
+use crate::cxl::Ctx;
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutex;
 use log::trace;
@@ -133,7 +133,7 @@ unsafe impl Sync for PetersonLock {}
 mod test_two_hosts {
     use super::*;
     use crate::core::cl_set_sync;
-    use crate::cxl_v2::SharedMemSegmentOptions;
+    use crate::cxl_shm::SharedMemSegmentOptions;
     use crate::utils::open_test_cxl_dev;
     use crate::utils::test::{new_ctx_for, new_ctx_leader};
     use std::thread;

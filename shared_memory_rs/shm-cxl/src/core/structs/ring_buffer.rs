@@ -11,8 +11,8 @@ use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush, invalidate,
     load_and_store_fence, prefetch_into_l0, range_flush, range_invalidate, store_fence,
 };
-use crate::cxl::{CXLSharedState, cxl_new_sized_obj, cxl_typed_from_cl_sync};
-use crate::cxl_v2::{CXLSizedObject, Ctx};
+use crate::cxl::Ctx;
+use crate::cxl_obj::{CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::debug;
@@ -52,7 +52,7 @@ impl CXLRBParams {
     }
 }
 
-impl CXLSizedObject for CXLRBParams {
+impl CXLConfigurationObject for CXLRBParams {
     fn required_cachelines(&self) -> usize {
         // Meta + Head_idx + Tail_idx + (capacity * slot size)
         3 + (self.capacity * self.slot_size_cl)
@@ -163,7 +163,7 @@ impl CXLRingBuffer {
             ctx.cl_to_offset(base_cl),
             rb_options,
         );
-        cxl_new_sized_obj::<Self>(base_cl, rb_options.required_cachelines() as u64);
+        cxl_sized_obj_new(base_cl, rb_options.required_cachelines() as u64);
         let rb = CXLRingBuffer {
             base_cl,
             msg_counter: 0,
@@ -183,7 +183,7 @@ impl CXLRingBuffer {
             "[{:#}] CXLRingBuffer::from_cl_sync(base_cl={base_cl:p})",
             ctx.cl_to_offset(base_cl),
         );
-        cxl_typed_from_cl_sync::<Self>(base_cl, |_m| {
+        cxl_sized_obj_from_cl_sync(base_cl, |_m, _next_cl| {
             let mut rb = CXLRingBuffer {
                 base_cl,
                 msg_counter: 0,
@@ -465,18 +465,13 @@ impl CXLRingBuffer {
     }
 }
 
-impl CXLSharedState for CXLRingBuffer {
-    fn required_cxl_shared_state_cachelines_static() -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
-        self.options().required_cachelines()
-    }
-    fn get_cxl_type_id() -> u64 {
+impl CXLObject for CXLRingBuffer {
+    fn obj_type_id() -> u64 {
         0x12120013
+    }
+
+    fn base_cl(&self) -> *mut Cacheline {
+        self.base_cl
     }
 }
 
@@ -487,7 +482,7 @@ mod test {
     use crate::com::ComOptions;
     use crate::com::ipc::CXLIpcOptions;
     use crate::core::Cacheline;
-    use crate::cxl_v2::SharedMemSegmentOptions;
+    use crate::cxl_shm::SharedMemSegmentOptions;
     use crate::cxl_write_sync;
     use crate::utils::open_test_cxl_dev;
     use crate::utils::test::{new_ctx_leader, new_ctx_with_default_options_for_leader};

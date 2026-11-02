@@ -10,7 +10,7 @@ use crate::cxl_write_sync;
 /// Copy + Clone are here to enforece that state for CXL objects actually resides in CXL shared memory
 /// and not in the struct itself.
 pub trait CXLConfigurationObject: std::fmt::Debug {
-    // Object size
+    /// Cachelines reserved for this type's slot in the segment layout.
     fn required_cachelines(ctx: &Ctx) -> usize;
     fn required_bytes(ctx: &Ctx) -> usize {
         CXLConfigurationObject::required_cachelines(ctx) * 64
@@ -28,6 +28,10 @@ pub trait CXLObject {
 
     /// Start of the metadata
     fn base_cl(&self) -> *mut Cacheline;
+    /// Returns the first cacheline after the metadata
+    fn start_cl(&self) -> *mut Cacheline {
+        unsafe { self.base_cl().add(1) }
+    }
 
     /// Return pointer to first cacheline after the object itself
     fn next_cl(&self) -> *mut Cacheline {
