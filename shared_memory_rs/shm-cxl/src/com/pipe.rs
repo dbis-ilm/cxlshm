@@ -174,7 +174,6 @@ pub struct NamedPipeOptions {
 }
 
 impl NamedPipeOptions {
-    // TODO Add correct host count here?
     pub fn default() -> Self {
         NamedPipeOptions {
             pipe_count: MAX_PIPES,
@@ -253,7 +252,12 @@ impl NamedPipes {
 
         // Parameter
         let pipes = ctx.config.com.named_pipe_options.pipe_count;
-        let stride = ctx.config.com.named_pipe_options.required_cachelines(&ctx);
+        let stride = ctx
+            .config
+            .com
+            .named_pipe_options
+            .pipe_opts
+            .required_cachelines(&ctx);
 
         let cl_lock =
             cxl_sized_obj_new(base_cl, NamedPipeOptions::required_cachelines(&ctx) as u64);

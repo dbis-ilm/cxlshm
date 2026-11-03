@@ -53,9 +53,9 @@ impl CXLRBParams {
 }
 
 impl CXLConfigurationObject for CXLRBParams {
-    fn required_cachelines(&self) -> usize {
+    fn required_cachelines(ctx: &Ctx) -> usize {
         // Meta + Head_idx + Tail_idx + (capacity * slot size)
-        3 + (self.capacity * self.slot_size_cl)
+        3 + (ctx.config.com.ipc_opts.rb_opts.capacity * ctx.config.com.ipc_opts.rb_opts.slot_size_cl)
     }
 }
 

@@ -77,7 +77,7 @@ impl ComManager {
         // Barrier
         let cl_barrier = next_cl;
         let barrier = CXLBarrier::init(cl_barrier, ctx.clone());
-        next_cl = unsafe { next_cl.add(barrier.required_cxl_shared_state_cachelines()) };
+        next_cl = barrier.next_cl();
         debug!(
             "ComManager::init()   Barrier: {} <-> {}",
             ctx.cl_to_offset(cl_barrier),
@@ -87,7 +87,7 @@ impl ComManager {
         // IPC state structure
         let cl_ipc = next_cl;
         let ipc = CXLIpc::init(cl_ipc, ctx.clone());
-        next_cl = unsafe { next_cl.add(ipc.required_cxl_shared_state_cachelines()) };
+        next_cl = ipc.next_cl();
         debug!(
             "ComManager::init()   IPC: {} <-> {}",
             ctx.cl_to_offset(cl_ipc),
@@ -98,7 +98,7 @@ impl ComManager {
         let named_pipes = if ctx.config.com.include_named_pipes {
             let cl_named_pipes_base = next_cl;
             let named_pipes = NamedPipes::init(cl_named_pipes_base, ctx.clone());
-            next_cl = unsafe { next_cl.add(named_pipes.required_cxl_shared_state_cachelines()) };
+            next_cl = named_pipes.next_cl();
             debug!(
                 "ComManager::init()   NamedPipes: {} <-> {}",
                 ctx.cl_to_offset(cl_named_pipes_base),
