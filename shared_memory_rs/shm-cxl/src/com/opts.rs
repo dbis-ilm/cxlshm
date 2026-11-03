@@ -122,8 +122,8 @@ impl ComManager {
         }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
-        cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta, next_cl| {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+        cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta, mut next_cl| {
             let cl_barrier = next_cl;
             let barrier = CXLBarrier::from_cl(cl_barrier, ctx.clone()).unwrap();
             next_cl = barrier.next_cl();

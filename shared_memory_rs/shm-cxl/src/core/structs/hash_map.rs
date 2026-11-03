@@ -1,8 +1,9 @@
+use crate::cxl::Ctx;
 use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync, invalidate,
     load_and_store_fence, range_invalidate,
 };
-use crate::cxl::{CXLSharedState, cxl_typed_from_cl_sync, cxl_typed_new_sync};
+use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutexImpl;
 use allocator_api2::alloc::Allocator;
@@ -87,7 +88,7 @@ where
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
         // Metadata
-        cxl_typed_new_sync::<Self>(base_cl);
+        cxl_sized_obj_new::<Self>(base_cl);
         cxl_write_sync!( (base_cl => [(HM_BUCKET_COUNTER_IDX, buckets), (HM_BUCKET_DEFAULT_CAPACITY_IDX, bucket_default_capacity)]) );
         let cl_bucket_offsets = unsafe { base_cl.add(1) };
 
@@ -133,17 +134,17 @@ where
     }
 
     /// Tries to create Self from the given `base_cl`.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>) -> Option<Self> {
-        cxl_typed_from_cl_sync::<Self>(base_cl, |meta| {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx, alloc: Arc<A>) -> Option<Self> {
+        cxl_sized_obj_from_cl_sync::<Self>(base_cl, |meta, next_cl| {
             let buckets = meta.d[HM_BUCKET_COUNTER_IDX] as usize;
             let bucket_default_capacity = meta.d[HM_BUCKET_DEFAULT_CAPACITY_IDX] as usize;
 
-            let cl_bucket_offsets = unsafe { base_cl.add(1) };
+            let cl_bucket_offsets = next_cl;
             let required_cl_for_buckets = buckets / OFFSETS_PER_CL;
             let cl_bucket_locks = unsafe { cl_bucket_offsets.add(required_cl_for_buckets) };
 
             let next_cl = cl_bucket_locks;
-            let lock_at_idx_1 = CXLMutexImpl::from_cl_sync(next_cl).unwrap();
+            let lock_at_idx_1 = CXLMutexImpl::from_cl_sync(next_cl, ctx.clone()).unwrap();
             let lock_size_in_cls =
                 CXLMutexImpl::required_cxl_shared_state_cachelines_n(lock_at_idx_1.hosts);
 
@@ -383,23 +384,16 @@ where
     }
 }
 
-impl<A> CXLSharedState for CXLHashMap<A>
+impl<A> CXLObject for CXLHashMap<A>
 where
     A: Allocator,
 {
-    fn required_cxl_shared_state_cachelines_static() -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        //(self.free_memory_start as usize - self.bit_map_start as usize) / 64
-        unimplemented!()
-        //1 + Buckets / CL + Buckets * Locks
-    }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
-        todo!()
-    }
-    fn get_cxl_type_id() -> u64 {
+    fn obj_type_id() -> u64 {
         0xdeadb00b
+    }
+
+    fn base_cl(&self) -> *mut Cacheline {
+        self.base_cl
     }
 }
 
@@ -560,21 +554,16 @@ where
     }
 }
 
-impl<A> CXLSharedState for CXLHashMapBucket<A>
+impl<A> CXLObject for CXLHashMapBucket<A>
 where
     A: Allocator,
 {
-    fn required_cxl_shared_state_cachelines_static() -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        unimplemented!()
-    }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
-        unimplemented!()
-    }
-    fn get_cxl_type_id() -> u64 {
+    fn obj_type_id() -> u64 {
         0xb00b132
+    }
+
+    fn base_cl(&self) -> *mut Cacheline {
+        self.base_cl
     }
 }
 
@@ -584,7 +573,7 @@ mod tests {
     use crate::{
         allocator::CXL_ALLOC_MIN_SIZE,
         allocator::bitmap::CXLBitMapAlloc,
-        core::host::{MAX_HOSTS, set_machine_id},
+        core::host::{MAX_HOSTS},
         utils::open_test_cxl_dev,
     };
     use log::*;

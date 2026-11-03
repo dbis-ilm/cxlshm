@@ -146,7 +146,7 @@ impl CXLRingBuffer {
         let rb_options = ctx.config.com.ipc_opts.rb_opts;
         debug!("CXLRingBuffer::new(params={:?})", rb_options);
 
-        let mem_layout = Layout::from_size_align(rb_options.required_bytes(), 64).unwrap();
+        let mem_layout = Layout::from_size_align(CXLRBParams::required_bytes(&ctx), 64).unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
@@ -163,7 +163,7 @@ impl CXLRingBuffer {
             ctx.cl_to_offset(base_cl),
             rb_options,
         );
-        cxl_sized_obj_new(base_cl, rb_options.required_cachelines() as u64);
+        cxl_sized_obj_new::<Self>(base_cl, CXLRBParams::required_bytes(&ctx) as u64);
         let rb = CXLRingBuffer {
             base_cl,
             msg_counter: 0,
@@ -178,7 +178,7 @@ impl CXLRingBuffer {
 
     /// Recreate a RingBuffer from its shared state.
     /// Increments the reference counter.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!(
             "[{:#}] CXLRingBuffer::from_cl_sync(base_cl={base_cl:p})",
             ctx.cl_to_offset(base_cl),
@@ -792,7 +792,7 @@ mod test {
         });
         let con = thread::spawn(move || {
             let ctx = new_ctx_with_default_options_for_leader(1);
-            let mut rb = CXLRingBuffer::from_cl_sync(mem_ptr as *mut Cacheline, ctx).unwrap();
+            let mut rb = CXLRingBuffer::from_cl_sync(mem_ptr as *mut Cacheline, ctx);
             let mut stalled = 0;
             let start = SystemTime::now();
             for _i in 0..target {

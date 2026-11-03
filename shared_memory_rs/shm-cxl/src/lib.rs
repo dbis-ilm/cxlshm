@@ -32,9 +32,9 @@ pub use error::{Result, ShmError};
 use crate::allocator::MemManager;
 use crate::com::ComManager;
 use crate::core::Cacheline;
-use crate::core::host::LEADER_ID;
-use crate::core::host::PeerID;
+use crate::core::host::{PeerID,LEADER_ID};
 use crate::cxl::{Ctx, RuntimeContext};
+use crate::cxl_obj::CXLObject;
 use crate::cxl_shm::{CXLSharedMemSegment, CXLSharedStateHeader, SharedMemSegmentOptions};
 use crate::mutex::CXLMutexImpl;
 use crate::utils::init_n_host_ids;
@@ -87,15 +87,15 @@ pub fn create_shared_memory_segment(
         // First Element is the header
         let header_cl = base_cl;
         let header = CXLSharedStateHeader::init(header_cl, size, ctx.num_hosts() as u16);
-        let mut next_cl = unsafe { header_cl.add(header.required_cachelines()) };
+        let mut next_cl = header.next_cl();
 
         // Init global lock
         let global_lock = CXLMutexImpl::init(next_cl, ctx.clone());
-        next_cl = unsafe { next_cl.add(global_lock.required_cachelines()) };
+        next_cl = global_lock.next_cl();
 
         // Init com
         let com = ComManager::init(next_cl, ctx.clone());
-        next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
+        next_cl = com.next_cl();
 
         // Init mem
         let mem = MemManager::init(next_cl, ctx.clone());
@@ -109,18 +109,18 @@ pub fn create_shared_memory_segment(
         std::thread::sleep(std::time::Duration::from_millis(50));
 
         let header = CXLSharedStateHeader::blocking_from_cl_sync(base_cl);
-        let mut next_cl = unsafe { base_cl.add(header.required_cachelines()) };
+        let mut next_cl = header.next_cl();
 
         // Init global lock
-        let global_lock = CXLMutexImpl::from_cl_sync(next_cl, ctx.clone()).unwrap();
-        next_cl = unsafe { next_cl.add(global_lock.required_cachelines()) };
+        let global_lock = CXLMutexImpl::from_cl_sync(next_cl, ctx.clone());
+        next_cl = global_lock.next_cl();
 
         // Init com
-        let com = ComManager::from_cl_sync(next_cl, ctx.clone()).unwrap();
-        next_cl = unsafe { next_cl.add(com.required_cxl_shared_state_cachelines()) };
+        let com = ComManager::from_cl_sync(next_cl, ctx.clone());
+        next_cl = com.next_cl();
 
         // Init mem
-        let mem = MemManager::from_cl_sync(next_cl, ctx.clone()).unwrap();
+        let mem = MemManager::from_cl_sync(next_cl, ctx.clone());
 
         (header, global_lock, com, mem)
     };

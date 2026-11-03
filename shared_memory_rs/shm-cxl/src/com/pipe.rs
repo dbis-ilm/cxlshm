@@ -38,7 +38,7 @@ impl PipeOptions {
 impl CXLConfigurationObject for PipeOptions {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // ID + (2 * cachelines of a ringbuffer)
-        1 + (2 * ctx.config.com.rb_opts.required_cachelines(ctx))
+        1 + (2 * ctx.config.com.ipc_opts.rb_opts.required_cachelines(ctx))
     }
 }
 
@@ -73,7 +73,7 @@ impl Pipe {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!("Pipe::init(base_cl={base_cl:p})");
 
-        let next_cl = cxl_sized_obj_new(base_cl, 0);
+        let next_cl = cxl_sized_obj_new::<Self>(base_cl, 0);
 
         let rx = CXLRingBuffer::init(next_cl, ctx.clone());
 

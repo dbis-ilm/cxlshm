@@ -1,9 +1,8 @@
 use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, invalidate, range_flush, range_invalidate,
 };
-use crate::cxl::{
-    CXLSharedState, cxl_typed_drop_guard, cxl_typed_from_cl_sync, cxl_typed_new_sync,
-};
+use crate::cxl::Ctx;
+use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::trace;
@@ -39,6 +38,8 @@ where
 
     // T is needed to determine width of a single Element
     _t: PhantomData<T>,
+
+    pub ctx: Ctx,
 }
 
 unsafe impl<T: Send, A: Allocator> Send for CXLVector<T, A> {}
@@ -76,7 +77,7 @@ where
     #[inline]
     fn get_data_start(&self) -> *mut T {
         let cl_offset = unsafe { *self.base_cl }.d[VEC_CL_IDX];
-        let ptr = Cacheline::ptr_from_offset(cl_offset);
+        let ptr = self.ctx.offset_to_cl(cl_offset);
         ptr as *mut T
     }
     /// Retrieve most recent shared state from CXL shared memory
@@ -113,7 +114,7 @@ where
             Cacheline::ptr_to_offset(base_cl)
         );
 
-        cxl_typed_new_sync::<Self>(base_cl);
+        cxl_sized_obj_new::<Self>(base_cl, 1 + 1);
 
         cxl_write_flush!((base_cl => [
             (VEC_LEN_IDX, 0),
@@ -128,12 +129,12 @@ where
     }
 
     /// Recreate a CXLVector from a cacheline.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>) -> Self {
         trace!(
             "[{:#}] CXLVec::from_cl_sync(addr={base_cl:p})",
             Cacheline::ptr_to_offset(base_cl)
         );
-        cxl_typed_from_cl_sync::<Self>(base_cl, |_meta| CXLVector {
+        cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta, next_cl| CXLVector {
             alloc,
             base_cl,
             _t: PhantomData,
@@ -162,7 +163,7 @@ where
         // Update remote state
         cxl_write_flush!((self.get_base_cl() => [
             (VEC_CAP_IDX, new_alloc_size),
-            (VEC_CL_IDX, Cacheline::ptr_to_offset(new_data_cl))
+            (VEC_CL_IDX, self.ctx.cl_to_offset(new_data_cl))
         ]));
 
         // Copy data to new vector and make sure that new data gets written to CXL shared memory without local cache eviction
@@ -293,21 +294,13 @@ impl<T: Sized + Debug, A: Allocator> DerefMut for CXLVector<T, A> {
     }
 }
 
-impl<T, A: Allocator> CXLSharedState for CXLVector<T, A> {
-    /// The actual shared state that must be synced is just a single cacheline that contains
-    /// all required information.
-    fn required_cxl_shared_state_cachelines_static() -> usize {
-        1 // only the meta line is required for construction
-    }
-    fn required_cxl_shared_state_cachelines_n(_n: usize) -> usize {
-        CXLVector::<T, A>::required_cxl_shared_state_cachelines_static()
-    }
-    fn required_cxl_shared_state_cachelines(&self) -> usize {
-        // static + buckets * bucket::rt_size?
-        unimplemented!()
-    }
-    fn get_cxl_type_id() -> u64 {
+impl<T, A: Allocator> CXLObject for CXLVector<T, A> {
+    fn obj_type_id() -> u64 {
         0xb00b4269
+    }
+
+    fn base_cl(&self) -> *mut Cacheline {
+        self.base_cl
     }
 }
 
@@ -315,7 +308,6 @@ impl<T, A: Allocator> CXLSharedState for CXLVector<T, A> {
 mod test {
     use super::CXLVector;
     use crate::allocator::os::OSAlloc;
-    use crate::core::set_global_offset;
     use log::trace;
     use std::sync::Arc;
 
@@ -326,8 +318,6 @@ mod test {
         let _ = env_logger::try_init();
 
         let os_alloc = OSAlloc::create();
-
-        set_global_offset(0);
 
         let mut v: CXLVector<u64, OSAlloc> = CXLVector::new(Arc::new(os_alloc));
 
@@ -386,11 +376,11 @@ mod test {
             new_vec.push_sync(i as u64);
         }
         let current_base = new_vec.get_base_cl();
-        let mut new_vec_ref2 = CXLVector::from_cl_sync(current_base, Arc::new(os_alloc)).unwrap();
+        let mut new_vec_ref2 = CXLVector::from_cl_sync(current_base, Arc::new(os_alloc));
         new_vec_ref2.push_sync(1 as u64);
         // Reconstruct from old base_cl -> should use the update base_cl instead!
         let new_vec_ref3: CXLVector<u64, OSAlloc> =
-            CXLVector::from_cl_sync(current_base, Arc::new(os_alloc)).unwrap();
+            CXLVector::from_cl_sync(current_base, Arc::new(os_alloc));
         assert!(
             new_vec.get_base_cl() == new_vec_ref2.get_base_cl()
                 && new_vec_ref2.get_base_cl() == new_vec_ref3.get_base_cl()

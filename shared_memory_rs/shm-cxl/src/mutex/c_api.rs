@@ -50,7 +50,7 @@ pub extern "C" fn cxl_mutex_from_cl(
         !base_cl.is_null(),
         "null base_cl passed to cxl_mutex_from_cl"
     );
-    let lock = CXLMutexImpl::from_cl_sync(base_cl, segment.context.clone()).unwrap();
+    let lock = CXLMutexImpl::from_cl_sync(base_cl, segment.context.clone());
     Box::into_raw(Box::new(lock)) as *mut CXLMutexHandle
 }
 

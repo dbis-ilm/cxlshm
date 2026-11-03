@@ -140,14 +140,14 @@ impl CXLLockObject {
         CXLLockObject { base_cl, lock_impl }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         cxl_sized_obj_from_cl_sync(base_cl, |_m, lock_cl| {
             let lock_impl: CXLLockImpl = match ctx.config.mutex.mutex {
                 CXLMutexVariant::Bakery => {
-                    CXLLockImpl::CXLBakery(BakeryLock::from_cl_sync(lock_cl, ctx.clone()).unwrap())
+                    CXLLockImpl::CXLBakery(BakeryLock::from_cl_sync(lock_cl, ctx.clone()))
                 }
                 CXLMutexVariant::TournamentPeterson => CXLLockImpl::CXLTournamentPeterson(
-                    TournamentPetersonLock::from_cl_sync(lock_cl, ctx.clone()).unwrap(),
+                    TournamentPetersonLock::from_cl_sync(lock_cl, ctx.clone()),
                 ),
             };
 

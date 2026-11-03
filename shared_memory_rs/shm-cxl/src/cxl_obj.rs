@@ -13,7 +13,7 @@ pub trait CXLConfigurationObject: std::fmt::Debug {
     /// Cachelines reserved for this type's slot in the segment layout.
     fn required_cachelines(ctx: &Ctx) -> usize;
     fn required_bytes(ctx: &Ctx) -> usize {
-        CXLConfigurationObject::required_cachelines(ctx) * 64
+        Self::required_cachelines(ctx) * 64
     }
 }
 
@@ -85,16 +85,15 @@ pub fn cxl_sized_obj_new<S: CXLObject>(
 pub fn cxl_sized_obj_from_cl_sync<S: CXLObject>(
     base_cl: *mut Cacheline,
     build: impl FnOnce(Cacheline, *mut Cacheline) -> S,
-) -> Option<S> {
+) -> S {
     let meta = cxl_read_cacheline_sync(base_cl);
     if meta.d[TYPE_ID_IDX] != S::obj_type_id() {
-        log::error!(
+        panic!(
             "cxl type mismatch: expected {:x}, found {:x}",
             S::obj_type_id(),
-            meta.d[TYPE_ID_IDX]
+            meta.d[TYPE_ID_IDX],
         );
-        return None;
     }
     cxl_write_sync!((base_cl, REF_COUNTER_IDX, meta.d[REF_COUNTER_IDX] + 1));
-    Some(build(meta, unsafe { base_cl.add(1) }))
+    build(meta, unsafe { base_cl.add(1) })
 }

@@ -52,7 +52,7 @@ impl CXLBarrier {
             ctx.id()
         );
 
-        let hosts_cl = cxl_sized_obj_new(base_cl, 1 + ctx.num_hosts() as u64);
+        let hosts_cl = cxl_sized_obj_new::<Self>(base_cl, 1 + ctx.num_hosts() as u64);
 
         let barrier = CXLBarrier {
             base_cl,
@@ -67,7 +67,7 @@ impl CXLBarrier {
     }
 
     /// Tries to create a CXLBarrier from the given `base_cl`.
-    pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         let id = ctx.id();
         debug!(
             "[{:#}] CXLBarrier::from_cl(base_cl={base_cl:p}) -> id:{id}",
@@ -196,7 +196,7 @@ mod test {
         for i in 1..MAX_HOSTS {
             join_handles.push(std::thread::spawn(move || {
                 let thread_ctx = new_ctx_with_default_options_for(i as u16, MAX_HOSTS);
-                let b = CXLBarrier::from_cl(base_cl as *mut Cacheline, thread_ctx).unwrap();
+                let b = CXLBarrier::from_cl(base_cl as *mut Cacheline, thread_ctx);
                 info!("[{}] Now starting to wait in barrier...", b.ctx.id());
                 b.wait_for(MAX_HOSTS as u16);
                 info!("[{}] Through the barrier", b.ctx.id());
@@ -211,7 +211,7 @@ mod test {
             i.join().unwrap();
         }
 
-        CXLBarrier::from_cl(base_cl as *mut Cacheline, ctx).unwrap();
+        CXLBarrier::from_cl(base_cl as *mut Cacheline, ctx);
     }
 
     #[test]

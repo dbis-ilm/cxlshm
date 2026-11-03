@@ -90,12 +90,12 @@ impl CXLBitMapAlloc {
         })
     }
 
-    pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         cxl_sized_obj_from_cl_sync(base_cl, |meta, mut next_cl| {
             let block_size = meta.d[BLOCK_SIZE_IDX] as usize;
             let memory_size = meta.d[MEM_SIZE_IDX] as usize;
 
-            let lock = CXLMutexImpl::from_cl_sync(next_cl, ctx.clone()).unwrap();
+            let lock = CXLMutexImpl::from_cl_sync(next_cl, ctx.clone());
             next_cl = lock.next_cl();
 
             let bit_map_cls = memory_size.div_ceil(block_size).div_ceil((64 * 8) - 1);
@@ -371,7 +371,7 @@ mod tests {
         // 1. init / from_cl yield identical views
         // ═══════════════════════════════════════════════════════════════════
         let a = CXLBitMapAlloc::try_new(base, BLOCK_SIZE, mem_size, ctx.clone()).unwrap();
-        let b = CXLBitMapAlloc::from_cl(base, ctx.clone()).expect("from_cl failed");
+        let b = CXLBitMapAlloc::from_cl(base, ctx.clone());
 
         assert_eq!(a.block_size, b.block_size);
         assert_eq!(a.memory_size, b.memory_size);
@@ -561,7 +561,7 @@ mod tests {
         // 12. from_cl after activity: new handle sees all current state
         // ═══════════════════════════════════════════════════════════════════
         let used_now = a.calc_used_space();
-        let c = CXLBitMapAlloc::from_cl(base, ctx.clone()).expect("from_cl after activity");
+        let c = CXLBitMapAlloc::from_cl(base, ctx.clone());
         assert_eq!(
             c.calc_used_space(),
             used_now,
@@ -596,7 +596,7 @@ mod tests {
         // Free one → alloc one → works
         // (We don't have the pointer to free since we dropped them in the loop,
         //  so just verify the allocator is still functional via a fresh from_cl)
-        let d = CXLBitMapAlloc::from_cl(base, ctx.clone()).expect("from_cl after full");
+        let d = CXLBitMapAlloc::from_cl(base, ctx.clone());
         assert_eq!(d.calc_used_space(), used_full);
 
         info!("all CXLBitMapAlloc tests passed");

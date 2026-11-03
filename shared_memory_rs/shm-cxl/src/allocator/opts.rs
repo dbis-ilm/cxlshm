@@ -156,12 +156,12 @@ impl MemManager {
         }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         cxl_sized_obj_from_cl_sync(base_cl, |_m, alloc_cl| {
             let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
                 NoAlloc => CXLAlloc::NoAlloc,
-                Bump => CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx.clone()).unwrap()),
-                BitMap => CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl, ctx.clone()).unwrap()),
+                Bump => CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx.clone())),
+                BitMap => CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl, ctx.clone())),
                 #[cfg(feature = "llfree")]
                 LLfree => {
                     unimplemented!();
