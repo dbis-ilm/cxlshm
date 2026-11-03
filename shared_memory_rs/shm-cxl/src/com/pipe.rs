@@ -38,7 +38,7 @@ impl PipeOptions {
 impl CXLConfigurationObject for PipeOptions {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // ID + (2 * cachelines of a ringbuffer)
-        1 + (2 * ctx.config.com.ipc_opts.rb_opts.required_cachelines(ctx))
+        1 + (2 * CXLRBParams::required_cachelines(ctx))
     }
 }
 
@@ -89,15 +89,14 @@ impl Pipe {
 
     ///Treats `base_cl` as a pointer to Pipe.
     /// If `id` is given then directly set the
-    pub fn from_cl_sync(base_cl: *mut Cacheline, id: Option<u64>, ctx: Ctx) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, id: Option<u64>, ctx: Ctx) -> Self {
         debug!("Pipe::from_cl_sync(base_cl={base_cl:p})");
         cxl_sized_obj_from_cl_sync(base_cl, |meta, next_cl| {
-            let rx = CXLRingBuffer::from_cl_sync(next_cl, ctx.clone()).unwrap();
+            let rx = CXLRingBuffer::from_cl_sync(next_cl, ctx.clone());
             let tx = CXLRingBuffer::from_cl_sync(
                 unsafe { base_cl.add(1 + rx.required_cxl_shared_state_cachelines()) },
                 ctx.clone(),
-            )
-            .unwrap();
+            );
             let rmeote_id = Pipe::get_id(&meta);
             if rmeote_id > 0 {
                 Pipe {
@@ -284,13 +283,13 @@ impl NamedPipes {
     }
 
     ///Treat `base_cl` as a pointer to a `NamedPipes` metadata and create an object from it.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!(
             "[{:#}] NamedPipes::from_cl(base_cl={base_cl:p})",
             ctx.cl_to_offset(base_cl),
         );
         cxl_sized_obj_from_cl_sync(base_cl, |meta, lock_cl| {
-            let tpl = CXLMutexImpl::from_cl_sync(lock_cl, ctx.clone()).unwrap();
+            let tpl = CXLMutexImpl::from_cl_sync(lock_cl, ctx.clone());
 
             let next_cl = tpl.next_cl();
 
@@ -398,8 +397,7 @@ mod test {
         let join_handle = thread::spawn(move || {
             let thread_ctx = new_ctx_for(2, SharedMemSegmentOptions::default());
 
-            let my_np =
-                NamedPipes::from_cl_sync(thread_ctx.offset_to_cl(np_ptr), thread_ctx).unwrap();
+            let my_np = NamedPipes::from_cl_sync(thread_ctx.offset_to_cl(np_ptr), thread_ctx);
 
             let mut my_pipe = my_np.get_or_create_pipe(target_id).unwrap();
 
@@ -435,8 +433,7 @@ mod test {
         for c in channels {
             let thread_ctx = ctx.clone();
             threads.push(thread::spawn(move || {
-                let named_pipes =
-                    NamedPipes::from_cl_sync(mem_ptr as *mut Cacheline, thread_ctx).unwrap();
+                let named_pipes = NamedPipes::from_cl_sync(mem_ptr as *mut Cacheline, thread_ctx);
 
                 let mut myc = named_pipes.get_or_create_pipe(c).unwrap();
 

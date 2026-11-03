@@ -176,6 +176,14 @@ pub struct TournamentPetersonLock {
     pub ctx: Ctx,
 }
 
+impl CXLConfigurationObject for TournamentPetersonLock {
+    // 1 + ((n + (n / 2)) * PetersonLightLock::required_cxl_shared_state_cachelines_static())
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        1 + ((ctx.num_hosts() + (ctx.num_hosts() / 2))
+            * PetersonLightLock::required_cachelines(&ctx))
+    }
+}
+
 impl TournamentPetersonLock {
     pub fn print_state(&self) {
         for i in 0..self.ctx.num_hosts() {
@@ -192,11 +200,9 @@ impl TournamentPetersonLock {
             "[{:}] TPL::init(base_cl={base_cl:p})",
             ctx.cl_to_offset(base_cl),
         );
-        // 1 + ((n + (n / 2)) * PetersonLightLock::required_cxl_shared_state_cachelines_static())
         cxl_sized_obj_new::<Self>(
             base_cl,
-            1 + ((ctx.num_hosts() + (ctx.num_hosts() / 2))
-                * PetersonLightLock::required_cachelines(&ctx)) as u64,
+            TournamentPetersonLock::required_cachelines(&ctx) as u64,
         );
 
         let t = TournamentPetersonLock { base_cl, ctx };

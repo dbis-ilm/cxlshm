@@ -51,7 +51,7 @@ impl CXLConfigurationObject for CXLIpcOptions {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Header + N*(N-1) * RB
         1 + (ctx.num_hosts() * (ctx.num_hosts() - 1))
-            * ctx.config.com.ipc_opts.rb_opts.required_cachelines(ctx)
+            * CXLRBParams::required_cachelines(ctx)
     }
 }
 
@@ -130,7 +130,7 @@ impl CXLIpc {
         debug!("CXLIpc::new(ctx={ctx:?})");
 
         let mem_layout =
-            Layout::from_size_align(ctx.config.com.ipc_opts.required_bytes(&ctx), 64).unwrap();
+            Layout::from_size_align(CXLIpcOptions::required_bytes(&ctx), 64).unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
@@ -149,7 +149,7 @@ impl CXLIpc {
 
         let next_cl = cxl_sized_obj_new(
             base_cl,
-            ctx.config.com.ipc_opts.required_cachelines(&ctx) as u64,
+            CXLIpcOptions::required_cachelines(&ctx) as u64,
         );
 
         let mut writers: Vec<Option<CXLRingBuffer>> = (0..ctx.num_hosts()).map(|_| None).collect();
@@ -206,23 +206,19 @@ impl CXLIpc {
 
     /// Creates the Endpoint using `base` assuming that all shared state has already been created.
     /// Uses `base` as a header to derive necessary parameters.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!(
             "CXLIpc::from_cl(base_cl={base_cl:?}) -> host_id:{}",
             ctx.id()
         );
 
-        let res = cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta| CXLIpc {
+        let ipc = cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta, next_cl| CXLIpc {
             base_cl,
             writers: (0..ctx.num_hosts()).map(|_| None).collect(),
             readers: (0..ctx.num_hosts()).map(|_| None).collect(),
             rr_cursor: 0,
             ctx,
         });
-        if res.is_none() {
-            return res;
-        }
-        let mut ipc = res.unwrap();
 
         for peer_id_m in 1..(ipc.ctx.num_hosts() as PeerMachineID) + 1 {
             if peer_id_m == ipc.ctx.id() as u16 {
@@ -236,7 +232,7 @@ impl CXLIpc {
                     CXLIpc::ring_base_cl(base_cl, ipc.ctx.id() as u16, peer_id, ipc.ctx.clone()),
                     ipc.ctx.clone(),
                 )
-                .unwrap(),
+                ,
             );
             trace!("Writer self {} -> {peer_id} peer", ipc.ctx.id());
 
@@ -245,11 +241,11 @@ impl CXLIpc {
                     CXLIpc::ring_base_cl(base_cl, peer_id, ipc.ctx.id() as u16, ipc.ctx.clone()),
                     ipc.ctx.clone(),
                 )
-                .unwrap(),
+                ,
             );
             trace!("Reader peer {peer_id} -> {} self", ipc.ctx.id());
         }
-        Some(ipc)
+        ipc
     }
 
     // -------------------------------------
@@ -627,7 +623,7 @@ mod test {
                 let thread_ctx = new_ctx_with_default_options_for(machine_id as u16, hosts);
 
                 let mut my_ipc_ep =
-                    CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx).unwrap();
+                    CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx);
                 assert_eq!(hosts, my_ipc_ep.ctx.num_hosts());
 
                 let mut dummy_data = Cacheline::empty();
@@ -686,7 +682,7 @@ mod test {
                 let thread_ctx = new_ctx_with_default_options_for(machine_id as u16, hosts);
 
                 let mut my_ipc_ep =
-                    CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx).unwrap();
+                    CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx);
                 assert_eq!(hosts as usize, my_ipc_ep.ctx.num_hosts());
 
                 let mut dummy_data = Cacheline::empty();

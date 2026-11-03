@@ -42,9 +42,9 @@ impl ComOptions {
 impl CXLConfigurationObject for ComOptions {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // IPC + Pipe
-        let base = ctx.config.com.ipc_opts.required_cachelines(ctx);
+        let base = NamedPipeOptions::required_cachelines(ctx);
         if ctx.config.com.include_named_pipes {
-            base + ctx.config.com.named_pipe_options.required_cachelines(ctx)
+            base + NamedPipeOptions::required_cachelines(ctx)
         } else {
             base
         }
@@ -125,7 +125,7 @@ impl ComManager {
     pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta, mut next_cl| {
             let cl_barrier = next_cl;
-            let barrier = CXLBarrier::from_cl(cl_barrier, ctx.clone()).unwrap();
+            let barrier = CXLBarrier::from_cl(cl_barrier, ctx.clone());
             next_cl = barrier.next_cl();
             debug!(
                 "ComManager::init()   Barrier: {} <-> {}",
@@ -135,7 +135,7 @@ impl ComManager {
 
             // IPC state
             let cl_ipc = next_cl;
-            let ipc = CXLIpc::from_cl_sync(cl_ipc, ctx.clone()).unwrap();
+            let ipc = CXLIpc::from_cl_sync(cl_ipc, ctx.clone());
             next_cl = ipc.next_cl();
             debug!(
                 "ComManager::init()   IPC: {} <-> {}",
@@ -147,7 +147,7 @@ impl ComManager {
             let named_pipes = if ctx.config.com.include_named_pipes {
                 let cl_named_pipes_base = next_cl;
                 let named_pipes =
-                    NamedPipes::from_cl_sync(cl_named_pipes_base, ctx.clone()).unwrap();
+                    NamedPipes::from_cl_sync(cl_named_pipes_base, ctx.clone());
                 next_cl = named_pipes.next_cl();
                 debug!(
                     "ComManager::init()   NamedPipes: {} <-> {}",
