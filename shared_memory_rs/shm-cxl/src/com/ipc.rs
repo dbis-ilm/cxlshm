@@ -108,14 +108,14 @@ impl CXLIpc {
 
     /// Calculate cachline index from given src<->dst parameters.
     fn ring_base_cl(
-        &self,
+        stride: usize,
         base: *mut Cacheline,
         src: PeerMachineID,
         dst: PeerMachineID,
         ctx: Ctx,
     ) -> *mut Cacheline {
         let idx = CXLIpc::ring_index(src, dst, ctx.num_hosts() as u16);
-        let result = unsafe { CXLIpc::rb_start(base).add(idx * self.stride) };
+        let result = unsafe { base.add(1).add(idx * stride) };
         trace!(
             "ring_base_cl(base={base:p}, src={src}, dst={dst}, n={}) -> {idx} @ {:p}",
             ctx.num_hosts(),
@@ -147,10 +147,12 @@ impl CXLIpc {
             ctx.num_hosts()
         );
 
-        let next_cl = cxl_sized_obj_new::<Self>(
+        cxl_sized_obj_new::<Self>(
             base_cl,
             CXLIpcOptions::required_cachelines(&ctx) as u64,
         );
+
+        let stride = CXLRBParams::required_cachelines(&ctx);
 
         let mut writers: Vec<Option<CXLRingBuffer>> = (0..ctx.num_hosts()).map(|_| None).collect();
         let mut readers: Vec<Option<CXLRingBuffer>> = (0..ctx.num_hosts()).map(|_| None).collect();
@@ -161,6 +163,7 @@ impl CXLIpc {
                     continue;
                 }
                 let ring_addr = CXLIpc::ring_base_cl(
+                    stride,
                     base_cl,
                     src as PeerMachineID,
                     dst as PeerMachineID,
@@ -178,14 +181,14 @@ impl CXLIpc {
                 let idx = src - 1;
                 writers[idx] = Some(
                     CXLRingBuffer::from_cl_sync(
-                        CXLIpc::ring_base_cl(base_cl, ctx.id() as u16, peer_id, ctx.clone()),
+                        CXLIpc::ring_base_cl(stride,base_cl, ctx.id() as u16, peer_id, ctx.clone()),
                         ctx.clone(),
                     ),
                 );
                 trace!("Writer self {} -> {peer_id} peer", ctx.id());
                 readers[idx] = Some(
                     CXLRingBuffer::from_cl_sync(
-                        CXLIpc::ring_base_cl(base_cl, peer_id, ctx.id() as u16, ctx.clone()),
+                        CXLIpc::ring_base_cl(stride,base_cl, peer_id, ctx.id() as u16, ctx.clone()),
                         ctx.clone(),
                     ),
                 );
@@ -194,6 +197,7 @@ impl CXLIpc {
         }
 
         CXLIpc {
+            stride,
             base_cl,
             readers,
             writers,
@@ -210,7 +214,10 @@ impl CXLIpc {
             ctx.id()
         );
 
-        let ipc = cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta, next_cl| CXLIpc {
+         let stride = CXLRBParams::required_cachelines(&ctx);
+
+        let mut ipc = cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta, _next_cl| CXLIpc {
+            stride,
             base_cl,
             writers: (0..ctx.num_hosts()).map(|_| None).collect(),
             readers: (0..ctx.num_hosts()).map(|_| None).collect(),
@@ -227,7 +234,7 @@ impl CXLIpc {
 
             ipc.writers[idx] = Some(
                 CXLRingBuffer::from_cl_sync(
-                    CXLIpc::ring_base_cl(base_cl, ipc.ctx.id() as u16, peer_id, ipc.ctx.clone()),
+                    CXLIpc::ring_base_cl(stride, base_cl, ipc.ctx.id() as u16, peer_id, ipc.ctx.clone()),
                     ipc.ctx.clone(),
                 )
                 ,
@@ -236,7 +243,7 @@ impl CXLIpc {
 
             ipc.readers[idx] = Some(
                 CXLRingBuffer::from_cl_sync(
-                    CXLIpc::ring_base_cl(base_cl, peer_id, ipc.ctx.id() as u16, ipc.ctx.clone()),
+                    CXLIpc::ring_base_cl(stride, base_cl, peer_id, ipc.ctx.id() as u16, ipc.ctx.clone()),
                     ipc.ctx.clone(),
                 )
                 ,

@@ -3,7 +3,9 @@ use crate::com::ipc::{CXLIpc, CXLIpcOptions};
 use crate::com::pipe::{NamedPipeOptions, NamedPipes};
 use crate::core::Cacheline;
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{
+    CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new,
+};
 use log::debug;
 
 // ------------------------------------------------------
@@ -41,8 +43,8 @@ impl ComOptions {
 
 impl CXLConfigurationObject for ComOptions {
     fn required_cachelines(ctx: &Ctx) -> usize {
-        // IPC + Pipe
-        let base = CXLIpcOptions::required_cachelines(ctx);
+        // Header + IPC + Pipe
+        let base = 1 + CXLIpcOptions::required_cachelines(ctx);
         if ctx.config.com.include_named_pipes {
             base + NamedPipeOptions::required_cachelines(ctx)
         } else {
@@ -71,8 +73,8 @@ impl ComManager {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!("ComManager::init(base_cl={base_cl:p}, ctx={ctx:?})");
 
-        // Skip Metadata
-        let mut next_cl = unsafe { base_cl.add(1) };
+        let mut next_cl =
+            cxl_sized_obj_new::<ComManager>(base_cl, ComOptions::required_cachelines(&ctx) as u64);
 
         // Barrier
         let cl_barrier = next_cl;
@@ -109,11 +111,6 @@ impl ComManager {
             None
         };
 
-        let struct_size_cl = (next_cl as u64 - base_cl as u64).div_ceil(64);
-        debug!("ComManager::init()   overall size: {struct_size_cl}");
-
-        cxl_sized_obj_new::<ComManager>(base_cl, struct_size_cl);
-
         ComManager {
             base_cl,
             ipc,
@@ -146,8 +143,7 @@ impl ComManager {
             // Named pipes stuff
             let named_pipes = if ctx.config.com.include_named_pipes {
                 let cl_named_pipes_base = next_cl;
-                let named_pipes =
-                    NamedPipes::from_cl_sync(cl_named_pipes_base, ctx.clone());
+                let named_pipes = NamedPipes::from_cl_sync(cl_named_pipes_base, ctx.clone());
                 next_cl = named_pipes.next_cl();
                 debug!(
                     "ComManager::init()   NamedPipes: {} <-> {}",

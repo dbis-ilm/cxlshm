@@ -128,7 +128,7 @@ impl CXLObject for CXLBumpAlloc {
         0xABCD_9876
     }
     fn base_cl(&self) -> *mut Cacheline {
-        todo!()
+        self.base_cl
     }
 
     /*
