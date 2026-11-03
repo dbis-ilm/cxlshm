@@ -20,53 +20,51 @@ const UNLOCKED: u64 = 0x0;
 pub struct PetersonLightLock {
     pub base_cl: *mut Cacheline,
 
-    prev_index: usize,
+    /// Must only be used when set by from_ptr
+    myid: PeerID,
 
-    pub ctx: Ctx,
+    prev_index: usize,
 }
 
 impl CXLConfigurationObject for PetersonLightLock {
     fn required_cachelines(ctx: &Ctx) -> usize {
-        // Meta + Turn + Flag1 + Flag2
-        4
+        // Turn + Flag1 + Flag2
+        3
     }
 }
 
 impl PetersonLightLock {
-    fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+    fn init(base_cl: *mut Cacheline) -> Self {
         let l = PetersonLightLock {
             base_cl,
             prev_index: 0,
-            ctx,
+            myid: PeerID::from_bytes([0,0]),
         };
         l.clear();
         l
     }
 
-    pub fn from_ptr(base_cl: *mut Cacheline, ctx: Ctx, prev_index: usize) -> Self {
+    pub fn from_ptr(base_cl: *mut Cacheline, myid: PeerID, prev_index: usize) -> Self {
         PetersonLightLock {
             base_cl,
             prev_index,
-            ctx,
+            myid,
         }
     }
 
     #[inline]
     fn turn(&self) -> *mut Cacheline {
-        unsafe {
-            self.base_cl().add(1)
-        }
+        unsafe { self.base_cl() }
     }
     #[inline]
     fn flag_0(&self) -> *mut Cacheline {
-        unsafe {self.turn().add(1)}
+        unsafe { self.turn().add(1) }
     }
     #[inline]
     fn flag_1(&self) -> *mut Cacheline {
-        unsafe {self.flag_0().add(1)}
+        unsafe { self.flag_0().add(1) }
     }
 
-    #[inline]
     fn my_idx(&self) -> usize {
         // On inner node locks we need to determine the idx based on the previous lock position
         // If we came here from the left side we need to lock the left side, same goes for the right side
@@ -75,7 +73,7 @@ impl PetersonLightLock {
         } else {
             // machine_id is > 0
             // On leaf locks this is correct
-            (self.ctx.idx() % 2) as usize
+            (self.myidx % 2) as usize
         }
     }
 
@@ -95,7 +93,7 @@ impl PetersonLightLock {
     fn is_my_flag(&self) -> bool {
         let cl = cxl_read_cacheline_sync(PetersonLightLock::my_flag(&self));
         let i = PeerID::from_bytes([cl.d[6], cl.d[7]]);
-        i.eq(&PeerID::whoami())
+        i.eq(&self.myid)
     }
 
     /// Sets the shared state to 0
@@ -115,11 +113,8 @@ impl PetersonLightLock {
         cxl_write_sync!((f, 6, b[0]), (f, 7, b[1]));
     }
 
-    pub fn print_state(&self) {
-        println!(
-            "[{:#}] PetersonLightLock",
-            Cacheline::ptr_to_offset(self.state)
-        );
+    pub fn print_state(&self, ctx: &Ctx) {
+        println!("[{:#}] PetersonLightLock", ctx.cl_to_offset(self.base_cl));
         Cacheline::print_hex(self.turn());
         Cacheline::print_hex(self.flag_0());
         Cacheline::print_hex(self.flag_1());
@@ -137,13 +132,6 @@ impl CXLObject for PetersonLightLock {
 
 impl CXLMutex for PetersonLightLock {
     fn lock(&self) {
-        trace!(
-            "[{:}] [{:?}] >> lock(F{:?})",
-            Cacheline::ptr_to_offset(self.state),
-            PeerID::whoami(),
-            self.my_idx()
-        );
-
         let state = cxl_read_cacheline_sync(self.my_flag());
         if state.d[0] == LOCKED {
             panic!("lock already locked?");
@@ -164,21 +152,8 @@ impl CXLMutex for PetersonLightLock {
         }
         self.set_peerid_for_flag(self.my_idx(), PeerID::whoami());
 
-        trace!(
-            "[{:}] [{:?}] >!  got lock after {}",
-            Cacheline::ptr_to_offset(self.state),
-            PeerID::whoami(),
-            counter
-        );
     }
     fn unlock(&self) {
-        trace!(
-            "[{:}] [{:?}] !< unlock(F{:?})",
-            Cacheline::ptr_to_offset(self.state),
-            PeerID::whoami(),
-            self.my_idx()
-        );
-
         if !self.is_my_flag() {
             panic!("unlock on flag with wrong PeerID");
         }
@@ -202,18 +177,14 @@ unsafe impl Sync for PetersonLightLock {}
 pub struct TournamentPetersonLock {
     pub base_cl: *mut Cacheline,
 
-    /// Pointer to the first entry of the list of Peterson Locks
-    /// that has "threads" entries.
-    pub state_cl: *mut Cacheline,
-
     pub ctx: Ctx,
 }
 
 impl TournamentPetersonLock {
     pub fn print_state(&self) {
         for i in 0..self.ctx.num_hosts() {
-            let p = PetersonLightLock::from_ptr(unsafe { self.state.add(i * 3) }, 0);
-            p.print_state();
+            let p = PetersonLightLock::from_ptr(unsafe { self.state.add(i * 3) }, self.ctx.id, 0);
+            p.print_state(&self.ctx);
         }
     }
 
@@ -225,13 +196,13 @@ impl TournamentPetersonLock {
             ctx.cl_to_offset(base_cl),
         );
         // 1 + ((n + (n / 2)) * PetersonLightLock::required_cxl_shared_state_cachelines_static())
-        let state_cl = cxl_sized_obj_new(base_cl, 1 + ((ctx.num_hosts() + (ctx.num_hosts() / 2)) * PetersonLightLock::required_cachelines(&ctx)) as u64);
-
-        let t = TournamentPetersonLock {
+        let state_cl = cxl_sized_obj_new(
             base_cl,
-            state_cl,
-            ctx,
-        };
+            1 + ((ctx.num_hosts() + (ctx.num_hosts() / 2))
+                * PetersonLightLock::required_cachelines(&ctx)) as u64,
+        );
+
+        let t = TournamentPetersonLock { base_cl, ctx };
         t.init_locks(1, t.ctx.num_hosts() / 2, t.ctx.num_hosts() / 2);
         t
     }
@@ -239,7 +210,6 @@ impl TournamentPetersonLock {
     pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Option<Self> {
         cxl_sized_obj_from_cl_sync(base_cl, |_meta, state_cl| TournamentPetersonLock {
             base_cl,
-            state_cl,
             ctx,
         })
     }
@@ -256,7 +226,8 @@ impl TournamentPetersonLock {
                 self.is_leaf_index(index),
             );
             // init Peterson lock at specified node
-            let l = PetersonLightLock::init(unsafe { self.state.add(3 * index) }, self.ctx.clone()).unwrap();
+            // A lightlock is just 3 cachelines.
+            let l = PetersonLightLock::init(unsafe { self.state.add(3 * index) }).unwrap();
             // Set intended PeerIDs for flags of leaf nodes
             if self.is_leaf_index(index) {
                 l.set_peerid_for_flag(0, PeerID::from_machine_id((less_than) as u16));
@@ -280,7 +251,7 @@ impl TournamentPetersonLock {
 
     fn lock_specific(&self, index: usize, prev_index: usize) {
         if index != 0 {
-            let p = PetersonLightLock::from_ptr(unsafe { self.state.add(index * 3) }, prev_index);
+            let p = PetersonLightLock::from_ptr(unsafe { self.state.add(index * 3) }, self.ctx.id, prev_index);
             CXLMutex::lock(&p);
         }
     }
@@ -289,7 +260,7 @@ impl TournamentPetersonLock {
         if index != 0 {
             self.unlock_specific(index / 2, index);
 
-            let p = PetersonLightLock::from_ptr(unsafe { self.state.add(index * 3) }, prev_index);
+            let p = PetersonLightLock::from_ptr(unsafe { self.state.add(index * 3) }, self.ctx.id, prev_index);
             CXLMutex::unlock(&p);
             // post-order: unlock after recursive call
             // to unlock from root down to leaf
@@ -467,6 +438,8 @@ impl CXLObject for BakeryLock {
 mod test_nhost {
     use super::*;
     use crate::core::{Cacheline, cl_set_sync, cxl_read_cacheline_sync};
+    use crate::cxl_shm::SharedMemSegmentOptions;
+    use crate::utils::test::{new_ctx_for, new_ctx_leader};
     use crate::{core::host, cxl_write_sync, utils::open_test_cxl_dev};
     use std::thread;
 
@@ -487,7 +460,11 @@ mod test_nhost {
         }
 
         let lock_slots = 8;
-        let tpl = TournamentPetersonLock::init(cl_locks_header, lock_slots);
+
+        let opts = SharedMemSegmentOptions::default().with_hosts(lock_slots);
+        let ctx = new_ctx_leader(opts);
+
+        let tpl = TournamentPetersonLock::init(cl_locks_header, ctx);
         assert!(cxl_read_cacheline_sync(cl_locks_header).d[0] == lock_slots as u64);
         println!("<<+-+>>");
 
@@ -495,7 +472,7 @@ mod test_nhost {
         let machine_ids: Vec<usize> = (1..lock_slots + 1).collect();
         for i in machine_ids {
             threads.push(thread::spawn(move || {
-                host::set_machine_id(i as u16);
+                let thread_ctx = new_ctx_for(i as u16, opts);
 
                 tpl.lock();
 
