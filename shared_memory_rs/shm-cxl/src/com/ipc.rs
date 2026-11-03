@@ -147,7 +147,7 @@ impl CXLIpc {
             ctx.num_hosts()
         );
 
-        let next_cl = cxl_sized_obj_new(
+        let next_cl = cxl_sized_obj_new::<Self>(
             base_cl,
             CXLIpcOptions::required_cachelines(&ctx) as u64,
         );

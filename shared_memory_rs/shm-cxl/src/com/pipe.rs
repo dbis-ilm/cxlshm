@@ -70,7 +70,7 @@ impl Pipe {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!("Pipe::init(base_cl={base_cl:p})");
 
-        let next_cl = cxl_sized_obj_new::<Self>(base_cl, 0);
+        let next_cl = cxl_sized_obj_new::<Self>(base_cl, PipeOptions::required_cachelines(&ctx) as u64);
 
         let rx = CXLRingBuffer::init(next_cl, ctx.clone());
 

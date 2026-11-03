@@ -42,7 +42,7 @@ impl ComOptions {
 impl CXLConfigurationObject for ComOptions {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // IPC + Pipe
-        let base = NamedPipeOptions::required_cachelines(ctx);
+        let base = CXLIpcOptions::required_cachelines(ctx);
         if ctx.config.com.include_named_pipes {
             base + NamedPipeOptions::required_cachelines(ctx)
         } else {

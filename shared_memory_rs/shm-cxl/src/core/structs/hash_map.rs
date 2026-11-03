@@ -451,8 +451,8 @@ where
         }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>) -> Option<Self> {
-        cxl_typed_from_cl_sync::<Self>(base_cl, |meta| CXLHashMapBucket {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>) -> Self {
+        cxl_sized_obj_from_cl_sync::<Self>(base_cl, |meta, _next_cl| CXLHashMapBucket {
             base_cl,
             alloc_size_bytes: meta.d[BUCKET_CAPACITY_IDX],
             elem_counter: meta.d[BUCKET_COUNTER_IDX],
@@ -620,7 +620,7 @@ mod tests {
 
     #[test]
     fn base_cxl_alloc() {
-        set_machine_id(1);
+
         let (mem_base, size) = open_test_cxl_dev();
         let cxl_alloc =
             CXLBitMapAlloc::try_new(mem_base, CXL_ALLOC_MIN_SIZE, size, MAX_HOSTS).unwrap();
