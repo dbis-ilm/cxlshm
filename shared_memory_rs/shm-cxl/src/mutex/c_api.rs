@@ -34,8 +34,7 @@ pub extern "C" fn cxl_mutex_create(
 }
 
 /// Expects a lock at the given address.
-/// Returns NULL if address does not point to the expected struct.
-/// Returns a valid host local address otherwise.
+/// Returns a valid host local address and panics otherwise.
 #[unsafe(no_mangle)]
 pub extern "C" fn cxl_mutex_from_cl(
     handle: *mut CXLSharedSegmentHandle,

@@ -7,8 +7,11 @@ use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
+use allocator_api2::alloc::Allocator;
 use anyhow::Result;
 use log::{debug, trace};
+use std::alloc::Layout;
+use std::sync::Arc;
 
 // ------------------------------------------------------
 // PipeOptions
@@ -70,7 +73,8 @@ impl Pipe {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!("Pipe::init(base_cl={base_cl:p})");
 
-        let next_cl = cxl_sized_obj_new::<Self>(base_cl, PipeOptions::required_cachelines(&ctx) as u64);
+        let next_cl =
+            cxl_sized_obj_new::<Self>(base_cl, PipeOptions::required_cachelines(&ctx) as u64);
 
         let rx = CXLRingBuffer::init(next_cl, ctx.clone());
 
@@ -216,6 +220,17 @@ pub struct NamedPipes {
 }
 
 impl NamedPipes {
+    pub fn new(alloc: Arc<impl Allocator>, ctx: Ctx) -> Self {
+        debug!("NamedPipes::new(ctx={ctx:?})");
+
+        let mem_layout =
+            Layout::from_size_align(NamedPipeOptions::required_bytes(&ctx), 64).unwrap();
+        let mem = alloc.allocate(mem_layout).unwrap();
+        let base_cl = mem.as_ptr() as *mut Cacheline;
+
+        NamedPipes::init(base_cl, ctx)
+    }
+
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!(
             "[{:#}] NamedPipes::init(base_cl={base_cl:p})",
@@ -227,8 +242,10 @@ impl NamedPipes {
         let stride = PipeOptions::required_cachelines(&ctx);
 
         // Header + Structs
-        let cl_lock =
-            cxl_sized_obj_new::<Self>(base_cl, 1 + NamedPipeOptions::required_cachelines(&ctx) as u64);
+        let cl_lock = cxl_sized_obj_new::<Self>(
+            base_cl,
+            1 + NamedPipeOptions::required_cachelines(&ctx) as u64,
+        );
 
         cxl_write_sync!((base_cl => [ (NP_PIPES_IDX, pipes), (NP_PIPE_STRIDE_IDX, stride) ]));
 

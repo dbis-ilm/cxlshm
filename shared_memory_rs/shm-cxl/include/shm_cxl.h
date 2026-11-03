@@ -223,8 +223,7 @@ CXLMutexHandle *cxl_mutex_create(CXLSharedSegmentHandle *handle, struct Cachelin
 
 /**
  * Expects a lock at the given address.
- * Returns NULL if address does not point to the expected struct.
- * Returns a valid host local address otherwise.
+ * Returns a valid host local address and panics otherwise.
  */
 CXLMutexHandle *cxl_mutex_from_cl(CXLSharedSegmentHandle *handle, struct Cacheline *base_cl);
 

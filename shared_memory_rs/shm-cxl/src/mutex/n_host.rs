@@ -54,7 +54,7 @@ impl PetersonLightLock {
 
     #[inline]
     fn turn(&self) -> *mut Cacheline {
-        self.base_cl()
+        self.base_cl
     }
     #[inline]
     fn flag_0(&self) -> *mut Cacheline {
@@ -118,15 +118,6 @@ impl PetersonLightLock {
         Cacheline::print_hex(self.turn());
         Cacheline::print_hex(self.flag_0());
         Cacheline::print_hex(self.flag_1());
-    }
-}
-
-impl CXLObject for PetersonLightLock {
-    fn obj_type_id() -> u64 {
-        0x44578
-    }
-    fn base_cl(&self) -> *mut Cacheline {
-        self.base_cl
     }
 }
 
