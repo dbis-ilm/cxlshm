@@ -38,6 +38,10 @@ pub struct CXLSharedStateHeader {
 }
 
 impl CXLSharedStateHeader {
+
+    /// Atm we cant implement CXLObject or the Config variant for this object.
+    pub const SIZE_CL: usize = 1;
+
     /// Magic marking the meta frame.
     const MAGIC: u64 = 0x_dead_beef;
     const MAGIC_2: u64 = 0xCAFE_BABE;
@@ -62,6 +66,9 @@ impl CXLSharedStateHeader {
         loop {
             let cl = cxl_read_cacheline_sync(base_cl);
             let header = unsafe { transmute::<Cacheline, CXLSharedStateHeader>(cl) };
+            if !header.is_valid() {
+                panic!("Invalid header MAGIC");
+            }
             if header.is_init_finished() {
                 return header;
             }
@@ -105,16 +112,6 @@ impl CXLSharedStateHeader {
             false => panic!("CXL Header::load: Failed validity check"),
             true => header,
         }
-    }
-}
-
-impl CXLObject for CXLSharedStateHeader {
-    fn obj_type_id() -> u64 {
-        CXLSharedStateHeader::MAGIC
-    }
-
-    fn base_cl(&self) -> *mut Cacheline {
-
     }
 }
 

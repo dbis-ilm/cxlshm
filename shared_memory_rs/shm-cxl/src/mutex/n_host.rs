@@ -28,12 +28,14 @@ pub struct PetersonLightLock {
 
 impl CXLConfigurationObject for PetersonLightLock {
     fn required_cachelines(_ctx: &Ctx) -> usize {
-        // Turn + Flag1 + Flag2
-        3
+        PetersonLightLock::SIZE_CL
     }
 }
 
 impl PetersonLightLock {
+    // Turn + Flag1 + Flag2
+    pub const SIZE_CL: usize = 3;
+
     fn init(base_cl: *mut Cacheline) -> Self {
         let l = PetersonLightLock {
             base_cl,
@@ -179,7 +181,7 @@ impl TournamentPetersonLock {
     pub fn print_state(&self) {
         for i in 0..self.ctx.num_hosts() {
             let p =
-                PetersonLightLock::from_ptr(unsafe { self.base_cl().add(i * 3) }, self.ctx.id, 0);
+                PetersonLightLock::from_ptr(unsafe { self.base_cl().add(i * PetersonLightLock::SIZE_CL) }, self.ctx.id, 0);
             p.print_state(&self.ctx);
         }
     }
@@ -221,7 +223,7 @@ impl TournamentPetersonLock {
             );
             // init Peterson lock at specified node
             // A lightlock is just 3 cachelines.
-            let l = PetersonLightLock::init(unsafe { self.base_cl().add(3 * index) });
+            let l = PetersonLightLock::init(unsafe { self.base_cl().add(index * PetersonLightLock::SIZE_CL) });
             // Set intended PeerIDs for flags of leaf nodes
             if self.is_leaf_index(index) {
                 l.set_peerid_for_flag(0, PeerID::from_machine_id((less_than) as u16));
@@ -246,7 +248,7 @@ impl TournamentPetersonLock {
     fn lock_specific(&self, index: usize, prev_index: usize) {
         if index != 0 {
             let p = PetersonLightLock::from_ptr(
-                unsafe { self.base_cl().add(index * 3) },
+                unsafe { self.base_cl().add(index * PetersonLightLock::SIZE_CL) },
                 self.ctx.id,
                 prev_index,
             );
@@ -259,7 +261,7 @@ impl TournamentPetersonLock {
             self.unlock_specific(index / 2, index);
 
             let p = PetersonLightLock::from_ptr(
-                unsafe { self.base_cl().add(index * 3) },
+                unsafe { self.base_cl().add(index * PetersonLightLock::SIZE_CL) },
                 self.ctx.id,
                 prev_index,
             );

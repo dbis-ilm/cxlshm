@@ -242,10 +242,8 @@ impl NamedPipes {
         let stride = PipeOptions::required_cachelines(&ctx);
 
         // Header + Structs
-        let cl_lock = cxl_sized_obj_new::<Self>(
-            base_cl,
-            1 + NamedPipeOptions::required_cachelines(&ctx) as u64,
-        );
+        let cl_lock =
+            cxl_sized_obj_new::<Self>(base_cl, NamedPipeOptions::required_cachelines(&ctx) as u64);
 
         cxl_write_sync!((base_cl => [ (NP_PIPES_IDX, pipes), (NP_PIPE_STRIDE_IDX, stride) ]));
 

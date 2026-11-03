@@ -26,6 +26,11 @@ typedef struct __attribute__((aligned(64))) Cacheline {
 
 #define CUSTOM_FIELD_IDX_END 7
 
+/**
+ * Atm we cant implement CXLObject or the Config variant for this object.
+ */
+#define CXLSharedStateHeader_SIZE_CL 1
+
 #define CACHELINE_SIZE 64
 
 #define MAX_HOSTS 4
@@ -58,6 +63,8 @@ typedef struct __attribute__((aligned(64))) Cacheline {
 #define IPC_NO_OFFSET UINT64_MAX
 
 #define MAX_PIPES 12
+
+#define PetersonLightLock_SIZE_CL 3
 
 #define CXL_ALLOC_MIN_SIZE (2 << 20)
 
