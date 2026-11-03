@@ -466,8 +466,11 @@ mod test_nhost {
         let opts = SharedMemSegmentOptions::default().with_hosts(lock_slots);
         let ctx = new_ctx_leader(opts);
 
-        let tpl = TournamentPetersonLock::init(cl_locks_header, ctx);
-        assert!(cxl_read_cacheline_sync(cl_locks_header).d[0] == lock_slots as u64);
+        let tpl = TournamentPetersonLock::init(cl_locks_header, ctx.clone());
+        assert_eq!(
+            cxl_read_cacheline_sync(cl_locks_header).d[2],
+            TournamentPetersonLock::required_cachelines(&ctx) as u64,
+        );
         println!("<<+-+>>");
 
         let mut threads = vec![];

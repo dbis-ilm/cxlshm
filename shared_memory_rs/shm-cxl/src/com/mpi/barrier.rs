@@ -1,6 +1,6 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_sync;
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
@@ -28,16 +28,20 @@ pub struct CXLBarrier {
 unsafe impl Send for CXLBarrier {}
 unsafe impl Sync for CXLBarrier {}
 
+impl CXLConfigurationObject for CXLBarrier {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        // Header + 1 CL per host
+        1 + ctx.num_hosts()
+    }
+}
+
 impl CXLBarrier {
 
     /// Creates a new CXLBarrier allocating memory from `alloc`.
     pub fn new(alloc: Arc<impl Allocator>, ctx: Ctx) -> Self {
         debug!("CXLBarrier::init()");
 
-        // TODO
-        let bytes = (1 + ctx.num_hosts()) * 64;
-
-        let layout = Layout::from_size_align(bytes, 64).unwrap();
+        let layout = Layout::from_size_align(CXLBarrier::required_bytes(&ctx), 64).unwrap();
         let mem = alloc.allocate(layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
@@ -52,7 +56,7 @@ impl CXLBarrier {
             ctx.id()
         );
 
-        let hosts_cl = cxl_sized_obj_new::<Self>(base_cl, 1 + ctx.num_hosts() as u64);
+        let hosts_cl = cxl_sized_obj_new::<Self>(base_cl, CXLBarrier::required_cachelines(&ctx) as u64);
 
         let barrier = CXLBarrier {
             base_cl,
@@ -212,10 +216,5 @@ mod test {
         }
 
         CXLBarrier::from_cl(base_cl as *mut Cacheline, ctx);
-    }
-
-    #[test]
-    fn base_cxl() {
-        unimplemented!()
     }
 }

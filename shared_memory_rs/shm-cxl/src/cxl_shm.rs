@@ -114,7 +114,7 @@ impl CXLObject for CXLSharedStateHeader {
     }
 
     fn base_cl(&self) -> *mut Cacheline {
-        todo!()
+
     }
 }
 
