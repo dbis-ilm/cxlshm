@@ -1,4 +1,3 @@
-use crate::core::core::CACHELINE_SIZE;
 use crate::core::{CXLRBParams, CXLRingBuffer, Cacheline, RingError, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
@@ -8,10 +7,8 @@ use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
-use allocator_api2::alloc::Allocator;
 use anyhow::Result;
 use log::{debug, trace};
-use std::alloc::Layout;
 
 // ------------------------------------------------------
 // PipeOptions
@@ -93,10 +90,7 @@ impl Pipe {
         debug!("Pipe::from_cl_sync(base_cl={base_cl:p})");
         cxl_sized_obj_from_cl_sync(base_cl, |meta, next_cl| {
             let rx = CXLRingBuffer::from_cl_sync(next_cl, ctx.clone());
-            let tx = CXLRingBuffer::from_cl_sync(
-                unsafe { base_cl.add(1 + rx.required_cxl_shared_state_cachelines()) },
-                ctx.clone(),
-            );
+            let tx = CXLRingBuffer::from_cl_sync(rx.next_cl(), ctx.clone());
             let rmeote_id = Pipe::get_id(&meta);
             if rmeote_id > 0 {
                 Pipe {
@@ -193,19 +187,8 @@ impl NamedPipeOptions {
 impl CXLConfigurationObject for NamedPipeOptions {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Meta + Lock + (N * Pipe)
-        1 + ctx
-            .config
-            .com
-            .named_pipe_options
-            .lock_opts
-            .required_cachelines(ctx)
-            + (ctx
-                .config
-                .com
-                .named_pipe_options
-                .pipe_opts
-                .required_cachelines(ctx)
-                * ctx.config.com.named_pipe_options.pipe_count)
+        1 + MutexOptions::required_cachelines(ctx)
+            + (PipeOptions::required_cachelines(ctx) * ctx.config.com.named_pipe_options.pipe_count)
     }
 }
 
@@ -233,16 +216,6 @@ pub struct NamedPipes {
 }
 
 impl NamedPipes {
-    /// Create a new NamedPipe structure using default sizes.
-    pub fn new(alloc: std::sync::Arc<impl Allocator>, ctx: Ctx) -> Self {
-        let required_cls = NamedPipes::required_cxl_shared_state_cachelines_static();
-        let mem_layout = Layout::from_size_align(required_cls * CACHELINE_SIZE, 64).unwrap();
-        let mem = alloc.allocate(mem_layout).unwrap();
-
-        NamedPipes::init(mem.as_ptr() as *mut Cacheline, ctx)
-    }
-
-    ///
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!(
             "[{:#}] NamedPipes::init(base_cl={base_cl:p})",
@@ -251,15 +224,10 @@ impl NamedPipes {
 
         // Parameter
         let pipes = ctx.config.com.named_pipe_options.pipe_count;
-        let stride = ctx
-            .config
-            .com
-            .named_pipe_options
-            .pipe_opts
-            .required_cachelines(&ctx);
+        let stride = PipeOptions::required_cachelines(&ctx);
 
         let cl_lock =
-            cxl_sized_obj_new(base_cl, NamedPipeOptions::required_cachelines(&ctx) as u64);
+            cxl_sized_obj_new::<Self>(base_cl, NamedPipeOptions::required_cachelines(&ctx) as u64);
 
         cxl_write_sync!((base_cl => [ (NP_PIPES_IDX, pipes), (NP_PIPE_STRIDE_IDX, stride) ]));
 
@@ -333,7 +301,7 @@ impl NamedPipes {
                     None,
                     self.ctx.clone(),
                 );
-                return p;
+                return Some(p);
             }
         }
         if free_pipe_offset == usize::MAX {
@@ -343,14 +311,13 @@ impl NamedPipes {
 
         trace!(
             "id={id} not found. Using free slot @ {}",
-            free_pipe_offset / Pipe::required_cxl_shared_state_cachelines_static()
+            free_pipe_offset / PipeOptions::required_cachelines(&self.ctx)
         );
         let p = Pipe::from_cl_sync(
             unsafe { self.cl_pipes.add(free_pipe_offset) },
             Some(id),
             self.ctx.clone(),
-        )
-        .unwrap();
+        );
         Some(p)
     }
 }

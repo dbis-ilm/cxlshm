@@ -163,7 +163,7 @@ impl CXLRingBuffer {
             ctx.cl_to_offset(base_cl),
             rb_options,
         );
-        cxl_sized_obj_new::<Self>(base_cl, CXLRBParams::required_bytes(&ctx) as u64);
+        cxl_sized_obj_new::<Self>(base_cl, CXLRBParams::required_cachelines(&ctx) as u64);
         let rb = CXLRingBuffer {
             base_cl,
             msg_counter: 0,

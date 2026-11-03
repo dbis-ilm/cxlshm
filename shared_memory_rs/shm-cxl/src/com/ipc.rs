@@ -180,16 +180,14 @@ impl CXLIpc {
                     CXLRingBuffer::from_cl_sync(
                         CXLIpc::ring_base_cl(base_cl, ctx.id() as u16, peer_id, ctx.clone()),
                         ctx.clone(),
-                    )
-                    .unwrap(),
+                    ),
                 );
                 trace!("Writer self {} -> {peer_id} peer", ctx.id());
                 readers[idx] = Some(
                     CXLRingBuffer::from_cl_sync(
                         CXLIpc::ring_base_cl(base_cl, peer_id, ctx.id() as u16, ctx.clone()),
                         ctx.clone(),
-                    )
-                    .unwrap(),
+                    ),
                 );
                 trace!("Reader peer {peer_id} -> {} self", ctx.id());
             }

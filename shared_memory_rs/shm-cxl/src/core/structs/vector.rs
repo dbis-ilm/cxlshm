@@ -346,7 +346,7 @@ mod test {
 
         // Recreate the vec again and check it shows the same entries
         let mut v2: CXLVector<u64, OSAlloc> =
-            CXLVector::from_cl_sync(v.get_base_cl(), Arc::new(os_alloc)).unwrap();
+            CXLVector::from_cl_sync(v.get_base_cl(), Arc::new(os_alloc));
         assert!(v2.cap() == org_cap);
         assert!(v2.len() == org_len);
 
