@@ -26,12 +26,6 @@ pub struct PetersonLightLock {
     prev_index: usize,
 }
 
-impl CXLConstantSizedObject for PetersonLightLock {
-    fn required_cachelines(_ctx: &Ctx) -> usize {
-        PetersonLightLock::SIZE_CL
-    }
-}
-
 impl PetersonLightLock {
     // Turn + Flag1 + Flag2
     pub const SIZE_CL: usize = 3;
@@ -173,7 +167,7 @@ impl CXLConstantSizedObject for TournamentPetersonLock {
     // 1 + ((n + (n / 2)) * PetersonLightLock::required_cxl_shared_state_cachelines_static())
     fn required_cachelines(ctx: &Ctx) -> usize {
         1 + ((ctx.num_hosts() + (ctx.num_hosts() / 2))
-            * PetersonLightLock::required_cachelines(&ctx))
+            * PetersonLightLock::SIZE_CL)
     }
 }
 
