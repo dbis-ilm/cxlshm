@@ -4,7 +4,7 @@ use crate::com::pipe::{NamedPipes, NamedPipeOptions};
 use crate::core::Cacheline;
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CXLConstantSizedObject, CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
+    CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use log::debug;
 
@@ -58,7 +58,7 @@ pub struct ComManager {
 }
 
 
-impl CXLConstantSized for ComManager {
+impl CXLConstantSizedObject for ComManager {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Header + Barrier + IPC + Pipe
         let base =

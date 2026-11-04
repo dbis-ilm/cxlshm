@@ -16,7 +16,7 @@ use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::core::{CXLRBParams, Cacheline, RBSlice};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CXLConstantSizedObject, CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
+     CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
@@ -69,7 +69,7 @@ pub struct CXLIpc {
     pub ctx: Ctx,
 }
 
-impl CXLConstantSized for CXLIpc {
+impl CXLConstantSizedObject for CXLIpc {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Header + N*(N-1) * RB
         1 + (ctx.num_hosts() * (ctx.num_hosts() - 1)) * CXLRingBuffer::required_cachelines(ctx)

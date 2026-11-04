@@ -87,7 +87,7 @@ impl MutexOptions {
 // ------------------------------------------------------
 
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConstantSized,cxl_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{CXLConstantSizedObject,cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::mutex::CXLMutexVariant::{Bakery, TournamentPeterson};
 
 #[derive(Debug)]
@@ -104,7 +104,7 @@ pub struct CXLLockObject {
     lock_impl: CXLLockImpl,
 }
 
-impl CXLConstantSized for CXLLockObject {
+impl CXLConstantSizedObject for CXLLockObject {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Header + lock impl
         1 + match ctx.config.mutex.mutex {

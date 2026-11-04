@@ -2,7 +2,7 @@ use crate::core::host::{MAX_HOSTS, PeerID};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
+    CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutex;
@@ -26,7 +26,7 @@ pub struct PetersonLightLock {
     prev_index: usize,
 }
 
-impl CXLConstantSized for PetersonLightLock {
+impl CXLConstantSizedObject for PetersonLightLock {
     fn required_cachelines(_ctx: &Ctx) -> usize {
         PetersonLightLock::SIZE_CL
     }
@@ -169,7 +169,7 @@ pub struct TournamentPetersonLock {
     pub ctx: Ctx,
 }
 
-impl CXLConstantSized for TournamentPetersonLock {
+impl CXLConstantSizedObject for TournamentPetersonLock {
     // 1 + ((n + (n / 2)) * PetersonLightLock::required_cxl_shared_state_cachelines_static())
     fn required_cachelines(ctx: &Ctx) -> usize {
         1 + ((ctx.num_hosts() + (ctx.num_hosts() / 2))
@@ -330,7 +330,7 @@ pub struct BakeryLock {
     pub ctx: Ctx,
 }
 
-impl CXLConstantSized for BakeryLock {
+impl CXLConstantSizedObject for BakeryLock {
     fn required_cachelines(_ctx: &Ctx) -> usize {
         // As long as we are using constant size slices we need to stay with MAX_HOSTS here.
         1 + (MAX_HOSTS * 2)

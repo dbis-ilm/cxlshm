@@ -6,7 +6,7 @@ use crate::allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc};
 use crate::core::Cacheline;
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
+    CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use log::debug;
 use std::panic;
@@ -77,7 +77,7 @@ pub struct MemManager {
     alloc_impl: CXLAlloc,
 }
 
-impl CXLConstantSized for MemManager {
+impl CXLConstantSizedObject for MemManager {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // this object occupies all memory it has been given regardless of configuration.
         // Does not reflect the allocatable memory!

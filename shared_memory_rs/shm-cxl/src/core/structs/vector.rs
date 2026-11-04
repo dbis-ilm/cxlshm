@@ -2,7 +2,7 @@ use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, invalidate, range_flush, range_invalidate,
 };
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConstantSized, CXLObject, cxl_obj_drop, cxl_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_drop, cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::trace;
@@ -42,7 +42,7 @@ where
     pub ctx: Ctx,
 }
 
-impl<T, A: Allocator> CXLConstantSized for CXLVector<T, A> {
+impl<T, A: Allocator> CXLConstantSizedObject for CXLVector<T, A> {
     fn required_cachelines(ctx: &Ctx) -> usize {
         1 + 1
     }

@@ -1,6 +1,6 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_sync;
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
@@ -28,7 +28,7 @@ pub struct CXLBarrier {
 unsafe impl Send for CXLBarrier {}
 unsafe impl Sync for CXLBarrier {}
 
-impl CXLConstantSized for CXLBarrier {
+impl CXLConstantSizedObject for CXLBarrier {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Header + 1 CL per host
         1 + ctx.num_hosts()

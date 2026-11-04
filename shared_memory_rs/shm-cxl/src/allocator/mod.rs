@@ -14,11 +14,11 @@ pub mod os;
 /// The C API for this crate
 mod c_api;
 
-use crate::{core::Cacheline, cxl_obj::CXLConstantSized};
+use crate::{core::Cacheline, cxl_obj::CXLConstantSizedObject};
 
 pub const CXL_ALLOC_MIN_SIZE: usize = 2 << 20;
 
-pub trait CXLAlloc: CXLConstantSized {
+pub trait CXLAlloc: CXLConstantSizedObject {
     // Returns the base pointer
     fn get_base(&self) -> *mut Cacheline;
 

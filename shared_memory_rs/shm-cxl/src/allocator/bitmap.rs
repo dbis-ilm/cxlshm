@@ -1,7 +1,7 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CUSTOM_FIELD_IDX_START, CXLConstantSized, CXLConstantSizedObject, CXLObject,
+    CUSTOM_FIELD_IDX_START, CXLConstantSizedObject, CXLObject,
     cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
@@ -46,7 +46,7 @@ pub struct CXLBitMapAlloc {
     free_memory_start: *mut Cacheline,
 }
 
-impl CXLConstantSized for CXLBitMapAlloc {
+impl CXLConstantSizedObject for CXLBitMapAlloc {
     fn required_cachelines(ctx: &Ctx) -> usize {
         ctx.config.mem.size_cl
     }

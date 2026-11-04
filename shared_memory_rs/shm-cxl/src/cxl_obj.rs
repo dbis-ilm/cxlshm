@@ -2,20 +2,12 @@ use crate::core::{Cacheline, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
 use crate::cxl_write_sync;
 
-// ------------------------------------------------------
-// CXLSizedObject trait
-// ------------------------------------------------------
+const TYPE_ID_IDX: usize = 0;
+const REF_COUNTER_IDX: usize = 1;
+const OBJ_SIZE_CL_IDX: usize = 2;
 
-/// A trait that allows calcuation of the actual size of a CXL resident data structure.
-/// Copy + Clone are here to enforece that state for CXL objects actually resides in CXL shared memory
-/// and not in the struct itself.
-pub trait CXLConstantSized: std::fmt::Debug {
-    /// Cachelines reserved for this type's slot in the segment layout.
-    fn required_cachelines(ctx: &Ctx) -> usize;
-    fn required_bytes(ctx: &Ctx) -> usize {
-        Self::required_cachelines(ctx) * 64
-    }
-}
+pub const CUSTOM_FIELD_IDX_START: usize = 3;
+pub const CUSTOM_FIELD_IDX_END: usize = 7;
 
 // ------------------------------------------------------
 // CXLObject trait
@@ -48,27 +40,6 @@ pub trait CXLObject {
     // fn from_cl(base_cl, ctx) -> T Panics if not T
     // fn init(base_cl, ctx) -> T
 }
-
-pub trait CXLConstantSizedObject: CXLObject + CXLConstantSized {
-    fn cxl_sized_obj_get_size_cl(&self) -> usize {
-        // TODO maybe just a plain read? This shouldnt change during runtime?
-        // But it happens maybe once during lifetime so maybe ok to have it as a remote read?
-        cxl_read_cacheline_sync(self.base_cl()).d[OBJ_SIZE_CL_IDX] as usize
-    }
-
-    fn next_cl(&self) -> *mut Cacheline {
-        let size_in_cl = self.cxl_sized_obj_get_size_cl();
-        unsafe { self.base_cl().add(size_in_cl) }
-    }
-}
-impl<T: CXLObject + CXLConstantSized> CXLConstantSizedObject for T {}
-
-const TYPE_ID_IDX: usize = 0;
-const REF_COUNTER_IDX: usize = 1;
-const OBJ_SIZE_CL_IDX: usize = 2;
-
-pub const CUSTOM_FIELD_IDX_START: usize = 3;
-pub const CUSTOM_FIELD_IDX_END: usize = 7;
 
 /// Creates the allocation metadata for a newly created data structure.
 /// Returns a pointer to the address directly after the metadata.
@@ -118,12 +89,38 @@ pub fn cxl_obj_drop<S: CXLObject>(base_cl: *mut Cacheline) -> bool {
     false
 }
 
+// ------------------------------------------------------
+// CXLSizedObject trait
+// ------------------------------------------------------
+
+/// A trait that allows calcuation of the actual size of a CXL resident data structure.
+/// Copy + Clone are here to enforece that state for CXL objects actually resides in CXL shared memory
+/// and not in the struct itself.
+pub trait CXLConstantSizedObject: CXLObject {
+    /// Cachelines reserved for this type's slot in the segment layout.
+    fn required_cachelines(ctx: &Ctx) -> usize;
+    fn required_bytes(ctx: &Ctx) -> usize {
+        Self::required_cachelines(ctx) * 64
+    }
+
+    fn cxl_sized_obj_get_size_cl(&self) -> usize {
+        // TODO maybe just a plain read? This shouldnt change during runtime?
+        // But it happens maybe once during lifetime so maybe ok to have it as a remote read?
+        cxl_read_cacheline_sync(self.base_cl()).d[OBJ_SIZE_CL_IDX] as usize
+    }
+
+    fn next_cl(&self) -> *mut Cacheline {
+        let size_in_cl = self.cxl_sized_obj_get_size_cl();
+        unsafe { self.base_cl().add(size_in_cl) }
+    }
+}
+
 /// Creates the allocation metadata for a newly created data structure.
 /// Expects the object size to be constant during lifetime.
 /// Returns a pointer to the address directly after the metadata.
 /// Requires external locking.
 /// NOTE in the future this might clear the whole `base_cl`.
-pub fn cxl_sized_obj_new<S: CXLObject + CXLConstantSized>(
+pub fn cxl_sized_obj_new<S: CXLConstantSizedObject>(
     base_cl: *mut Cacheline,
     ctx: &Ctx,
 ) -> *mut Cacheline {

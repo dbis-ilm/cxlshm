@@ -1,7 +1,7 @@
 use crate::core::{Cacheline, SegmentOffset, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CUSTOM_FIELD_IDX_START, CXLConstantSized, CXLConstantSizedObject, CXLObject,
+    CUSTOM_FIELD_IDX_START, CXLConstantSizedObject, CXLObject,
     cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
@@ -31,7 +31,7 @@ pub struct CXLBumpAlloc {
     ctx: Ctx,
 }
 
-impl CXLConstantSized for CXLBumpAlloc {
+impl CXLConstantSizedObject for CXLBumpAlloc {
     fn required_cachelines(ctx: &Ctx) -> usize {
         ctx.config.mem.size_cl
     }

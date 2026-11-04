@@ -4,7 +4,7 @@ use crate::core::{
 };
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CXLConstantSizedObject, CXLConstantSized, CXLObject, cxl_obj_new, cxl_obj_from_cl_sync, cxl_sized_obj_new,
+    CXLConstantSizedObject, CXLObject, cxl_obj_new, cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutexImpl;

@@ -1,7 +1,7 @@
 use crate::core::{CXLRBParams, CXLRingBuffer, Cacheline, RingError, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CXLConstantSizedObject, CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
+    CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
@@ -51,7 +51,7 @@ pub struct Pipe {
     pub ctx: Ctx,
 }
 
-impl CXLConstantSized for Pipe {
+impl CXLConstantSizedObject for Pipe {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // ID + (2 * cachelines of a ringbuffer)
         1 + (2 * CXLRingBuffer::required_cachelines(ctx))
@@ -210,7 +210,7 @@ pub struct NamedPipes {
     pub ctx: Ctx,
 }
 
-impl CXLConstantSized for NamedPipes {
+impl CXLConstantSizedObject for NamedPipes {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Meta + Lock + (N * Pipe)
         1 + CXLMutexImpl::required_cachelines(ctx)

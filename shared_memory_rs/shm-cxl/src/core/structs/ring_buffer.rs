@@ -12,7 +12,7 @@ use crate::core::{
     load_and_store_fence, prefetch_into_l0, range_flush, range_invalidate, store_fence,
 };
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::debug;
@@ -103,7 +103,7 @@ pub struct CXLRingBuffer {
     pub ctx: Ctx,
 }
 
-impl CXLConstantSized for CXLRingBuffer {
+impl CXLConstantSizedObject for CXLRingBuffer {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Meta + Head_idx + Tail_idx + (capacity * slot size)
         3 + (ctx.config.com.ipc_opts.rb_opts.capacity * ctx.config.com.ipc_opts.rb_opts.slot_size_cl)

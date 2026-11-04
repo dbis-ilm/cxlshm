@@ -6,7 +6,7 @@ use crate::core::cxl_read_cacheline_sync;
 use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID};
 use crate::core::{Cacheline, SegmentOffset};
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLObject, CXLConstantSized};
+use crate::cxl_obj::{CXLObject, CXLConstantSizedObject};
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
 #[cfg(feature = "metric-timer")]
@@ -220,7 +220,7 @@ pub struct CXLSharedMemSegment {
     pub context: Ctx,
 }
 
-impl CXLConstantSized for CXLSharedMemSegment {
+impl CXLConstantSizedObject for CXLSharedMemSegment {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Global mutex + ComManager + MemManager
         CXLMutexImpl::required_cachelines(ctx)
