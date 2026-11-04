@@ -1,9 +1,11 @@
-use crate::cxl::Ctx;
 use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync, invalidate,
     load_and_store_fence, range_invalidate,
 };
-use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl::Ctx;
+use crate::cxl_obj::{
+    CXLConstantSizedObject, CXLConstantSized, CXLObject, cxl_obj_new, cxl_obj_from_cl_sync, cxl_sized_obj_new,
+};
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutexImpl;
 use allocator_api2::alloc::Allocator;
@@ -45,6 +47,8 @@ where
     cl_bucket_locks: *mut Cacheline,
 
     read_cache: Vec<Option<CXLHashMapBucket<A>>>,
+
+    pub ctx: Ctx,
 }
 
 const HM_BUCKET_COUNTER_IDX: usize = 6;
@@ -74,6 +78,7 @@ where
         bucket_default_capacity: usize,
         hosts: usize,
         alloc: Arc<A>,
+        ctx: Ctx,
     ) -> anyhow::Result<Self> {
         assert!(buckets >= 1, "buckets should be more than 1");
         assert!(
@@ -82,14 +87,9 @@ where
         );
 
         // alloc the space and place this struct into the allocation
-        let mem = alloc
-            .allocate(Layout::from_size_align(1024, 64).unwrap())
-            .unwrap();
+        let mem = alloc.allocate(Layout::from_size_align(1024, 64).unwrap())?;
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        // Metadata
-        cxl_sized_obj_new::<Self>(base_cl);
-        cxl_write_sync!( (base_cl => [(HM_BUCKET_COUNTER_IDX, buckets), (HM_BUCKET_DEFAULT_CAPACITY_IDX, bucket_default_capacity)]) );
         let cl_bucket_offsets = unsafe { base_cl.add(1) };
 
         // Determine required cachelines for amount of buckets
@@ -105,16 +105,20 @@ where
         let mut next_cl = cl_bucket_locks;
         let mut lock_size = 0;
         for _ in 0..buckets {
-            let l = CXLMutexImpl::init(next_cl, hosts);
-            lock_size = CXLMutexImpl::required_cxl_shared_state_cachelines_n(l.hosts);
-            next_cl = unsafe { next_cl.add(lock_size) };
+            let l = CXLMutexImpl::init(next_cl, ctx);
+            next_cl = l.next_cl();
         }
+
+        // Metadata
+        cxl_sized_obj_new::<Self>(base_cl, );
+        cxl_write_sync!( (base_cl => [(HM_BUCKET_COUNTER_IDX, buckets), (HM_BUCKET_DEFAULT_CAPACITY_IDX, bucket_default_capacity)]) );
+
 
         debug!(
             "[{:#}] CXLHashMap::try_new(buckets={buckets}, cap={bucket_default_capacity}, hosts={hosts}) -> buckets:{} locks:{}",
-            Cacheline::ptr_to_offset(base_cl),
-            Cacheline::ptr_to_offset(cl_bucket_offsets),
-            Cacheline::ptr_to_offset(cl_bucket_locks),
+            ctx.cl_to_offset(base_cl),
+            ctx.cl_to_offset(cl_bucket_offsets),
+            ctx.cl_to_offset(cl_bucket_locks),
         );
 
         let mut v = Vec::with_capacity(buckets);
@@ -122,6 +126,7 @@ where
             v.push(None);
         }
         Ok(CXLHashMap {
+            ctx,
             buckets: buckets as u64,
             bucket_default_capacity,
             alloc,
@@ -134,8 +139,8 @@ where
     }
 
     /// Tries to create Self from the given `base_cl`.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx, alloc: Arc<A>) -> Option<Self> {
-        cxl_sized_obj_from_cl_sync::<Self>(base_cl, |meta, next_cl| {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>, ctx: Ctx) -> Self {
+        cxl_obj_from_cl_sync::<Self>(base_cl, |meta, next_cl| {
             let buckets = meta.d[HM_BUCKET_COUNTER_IDX] as usize;
             let bucket_default_capacity = meta.d[HM_BUCKET_DEFAULT_CAPACITY_IDX] as usize;
 
@@ -144,15 +149,14 @@ where
             let cl_bucket_locks = unsafe { cl_bucket_offsets.add(required_cl_for_buckets) };
 
             let next_cl = cl_bucket_locks;
-            let lock_at_idx_1 = CXLMutexImpl::from_cl_sync(next_cl, ctx.clone()).unwrap();
-            let lock_size_in_cls =
-                CXLMutexImpl::required_cxl_shared_state_cachelines_n(lock_at_idx_1.hosts);
+            let _lock_at_idx_1 = CXLMutexImpl::from_cl_sync(next_cl, ctx.clone());
+            let lock_size_in_cls = CXLMutexImpl::required_cachelines(&ctx);
 
             debug!(
                 "[{:#}] CXLHashMap::from_cl_sync(base_cl={base_cl:p}) -> buckets:{} locks:{}",
-                Cacheline::ptr_to_offset(base_cl),
-                Cacheline::ptr_to_offset(cl_bucket_offsets),
-                Cacheline::ptr_to_offset(cl_bucket_locks),
+                ctx.cl_to_offset(base_cl),
+                ctx.cl_to_offset(cl_bucket_offsets),
+                ctx.cl_to_offset(cl_bucket_locks),
             );
 
             let mut v = Vec::with_capacity(buckets);
@@ -160,6 +164,7 @@ where
                 v.push(None);
             }
             CXLHashMap {
+                ctx,
                 buckets: buckets as u64,
                 bucket_default_capacity,
                 alloc,
@@ -182,7 +187,7 @@ where
 
     fn get_lock_of_bucket_sync(&self, bucket_idx: usize) -> CXLMutexImpl {
         let lock_cl = unsafe { self.cl_bucket_locks.add(self.lock_size_in_cls * bucket_idx) };
-        CXLMutexImpl::from_cl_sync(lock_cl).unwrap()
+        CXLMutexImpl::from_cl_sync(lock_cl)
     }
 
     fn get_bucket_offset_sync(&self, bucket_idx: usize) -> u64 {
@@ -195,7 +200,7 @@ where
         trace!(
             "get_bucket_offset_sync(bucket_idx={bucket_idx}) -> start:{:p} bucket_cl_offset:{:} u64_idx:{u64_idx} {cl:?} -> offset_is:{offset}",
             self.cl_bucket_offsets,
-            Cacheline::ptr_to_offset(bucket_cl),
+            self.ctx.cl_to_offset(bucket_cl),
         );
         offset
     }
@@ -211,7 +216,7 @@ where
         trace!(
             "set_bucket_offset(bucket_idx={bucket_idx}, offset={offset}) -> start:{:p} bucket_cl_offset:{:} u64_idx:{u64_idx} {cl:?}",
             self.cl_bucket_offsets,
-            Cacheline::ptr_to_offset(bucket_cl),
+            self.ctx.cl_to_offset(bucket_cl),
         );
     }
 
@@ -232,18 +237,14 @@ where
             true => {
                 let bucket =
                     CXLHashMapBucket::new(self.bucket_default_capacity, self.alloc.clone());
-                self.set_bucket_offset_sync(
-                    bucket_idx,
-                    Cacheline::ptr_to_offset(bucket.get_base()),
-                );
+                self.set_bucket_offset_sync(bucket_idx, self.ctx.cl_to_offset(bucket.get_base()));
                 bucket
             }
             // Append to existing bucket
             false => CXLHashMapBucket::from_cl_sync(
-                Cacheline::ptr_from_offset(bucket_offset),
+                self.ctx.offset_to_cl(bucket_offset),
                 self.alloc.clone(),
-            )
-            .unwrap(),
+            ),
         }
         .insert_sync(key, value);
 
@@ -262,10 +263,9 @@ where
         match bucket_offset == 0 {
             true => {}
             false => CXLHashMapBucket::from_cl_sync(
-                Cacheline::ptr_from_offset(bucket_offset),
+                self.ctx.offset_to_cl(bucket_offset),
                 self.alloc.clone(),
             )
-            .unwrap()
             .remove(key),
         };
 
@@ -283,15 +283,14 @@ where
                     encountered_empty_bucket = true;
                 }
                 false => CXLHashMapBucket::from_cl_sync(
-                    Cacheline::ptr_from_offset(bucket_offset),
+                    self.ctx.offset_to_cl(bucket_offset),
                     self.alloc.clone(),
                 )
-                .unwrap()
                 .invalidate(),
             };
             // If we checked the last
             if i % 8 == 7 && encountered_empty_bucket {
-                invalidate(Cacheline::ptr_from_offset(bucket_offset));
+                invalidate(self.ctx.offset_to_cl(bucket_offset));
                 // Reset for next bucket cacheline
                 encountered_empty_bucket = false;
             }
@@ -306,14 +305,14 @@ where
             match bucket_offset == 0 {
                 true => {}
                 false => {
-                    let meta = unsafe { *Cacheline::ptr_from_offset(bucket_offset) };
+                    let meta = unsafe { *self.ctx.offset_to_cl(bucket_offset) };
                     if meta.d[0] != 0xb00b132 || meta.d[BUCKET_COUNTER_IDX] > 16 {
                         print!("[{bucket_offset}] invalid state ");
                     } else {
                         let elem_counter = meta.d[BUCKET_COUNTER_IDX];
-                        let bucket_data = Cacheline::ptr_from_offset(bucket_offset + 1);
+                        let bucket_data_cl = self.ctx.offset_to_cl(bucket_offset + 1);
                         print!("[{bucket_offset}] elems: {} ", elem_counter);
-                        let elem_ptr = bucket_data as *const u64;
+                        let elem_ptr = bucket_data_cl as *const u64;
                         for i in (0..(elem_counter * 2)).step_by(2) {
                             let key = unsafe { *elem_ptr.add(i as usize) };
                             let value = unsafe { *elem_ptr.add((i + 1) as usize) };
@@ -338,7 +337,7 @@ where
         trace!(
             "get_bucket_offset(bucket_idx:{bucket_idx}) -> start:{:p} bucket_cl_offset:{:} u64_idx:{u64_idx} {cl:?} -> offset_is:{offset}",
             self.cl_bucket_offsets,
-            Cacheline::ptr_to_offset(bucket_cl),
+            self.ctx.cl_to_offset(bucket_cl),
         );
         offset
     }
@@ -361,10 +360,9 @@ where
             true => vec![],
             false => {
                 let b = CXLHashMapBucket::from_cl_sync(
-                    Cacheline::ptr_from_offset(bucket_offset),
+                    self.ctx.offset_to_cl(bucket_offset),
                     self.alloc.clone(),
-                )
-                .unwrap();
+                );
                 self.read_cache[bucket_idx] = Some(b);
                 self.get_values(key)
             }
@@ -439,7 +437,7 @@ where
         let base_cl = mem.as_ptr() as *mut Cacheline;
         let alloc_size = mem.len();
 
-        cxl_typed_new_sync::<Self>(base_cl);
+        cxl_obj_new::<Self>(base_cl);
         cxl_write_sync!((base_cl => [(BUCKET_COUNTER_IDX, 0), (BUCKET_CAPACITY_IDX, alloc_size)]));
         cl_set_zero_sync(unsafe { base_cl.add(1) });
         cl_set_zero_sync(unsafe { base_cl.add(2) });
@@ -452,7 +450,7 @@ where
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>) -> Self {
-        cxl_sized_obj_from_cl_sync::<Self>(base_cl, |meta, _next_cl| CXLHashMapBucket {
+        cxl_obj_from_cl_sync::<Self>(base_cl, |meta, _next_cl| CXLHashMapBucket {
             base_cl,
             alloc_size_bytes: meta.d[BUCKET_CAPACITY_IDX],
             elem_counter: meta.d[BUCKET_COUNTER_IDX],
@@ -481,7 +479,7 @@ where
         /*
         print!(
             "[{}] bucket::insert(k:{key} v:{value}) -> n:{} d:",
-            Cacheline::ptr_to_offset(self.base_cl),
+            ctx.cl_to_offset(self.base_cl),
             self.elem_counter,
         );
         let elem_ptr = self.get_data_start() as *const u64;
@@ -509,7 +507,7 @@ where
         /*
         print!(
             "[{}] bucket::get_values(key:{key}) -> n:{} d:",
-            Cacheline::ptr_to_offset(self.base_cl),
+            ctx.cl_to_offset(self.base_cl),
             self.elem_counter
         );
         let elem_ptr = self.get_data_start() as *const u64;
@@ -571,10 +569,10 @@ where
 mod tests {
     use super::*;
     use crate::{
-        allocator::CXL_ALLOC_MIN_SIZE,
-        allocator::bitmap::CXLBitMapAlloc,
-        core::host::{MAX_HOSTS},
-        utils::open_test_cxl_dev,
+        allocator::{CXL_ALLOC_MIN_SIZE, bitmap::CXLBitMapAlloc},
+        core::host::MAX_HOSTS,
+        cxl_shm::SharedMemSegmentOptions,
+        utils::{open_test_cxl_dev, test::new_ctx_leader},
     };
     use log::*;
     use std::alloc::Layout;
@@ -588,6 +586,9 @@ mod tests {
         let mem = unsafe { std::alloc::alloc(Layout::from_size_align(mem_size, 64).unwrap()) };
         info!("{mem:p} mem start");
 
+        let opts = SharedMemSegmentOptions::default();
+        let ctx = new_ctx_leader(opts);
+
         let buckets = 32;
         let bucket_default_capacity = 1024;
         let mut hm = CXLHashMap::try_new(
@@ -595,6 +596,7 @@ mod tests {
             bucket_default_capacity,
             MAX_HOSTS,
             Arc::new(std::alloc::System),
+            ctx.clone(),
         )
         .unwrap();
         info!("{hm:?}");
@@ -620,10 +622,13 @@ mod tests {
 
     #[test]
     fn base_cxl_alloc() {
-
         let (mem_base, size) = open_test_cxl_dev();
+
+        let opts = SharedMemSegmentOptions::default();
+        let ctx = new_ctx_leader(opts);
+
         let cxl_alloc =
-            CXLBitMapAlloc::try_new(mem_base, CXL_ALLOC_MIN_SIZE, size, MAX_HOSTS).unwrap();
+            CXLBitMapAlloc::try_new(mem_base, CXL_ALLOC_MIN_SIZE, size, ctx.clone()).unwrap();
 
         let buckets = 32;
         let bucket_default_capacity = 256;
@@ -632,6 +637,7 @@ mod tests {
             bucket_default_capacity,
             MAX_HOSTS,
             Arc::new(cxl_alloc),
+            ctx.clone(),
         )
         .unwrap();
         info!("{hm:?}");

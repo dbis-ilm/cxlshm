@@ -21,10 +21,11 @@
 //! publishes a small segment table so peers can attach to it.
 
 use crate::allocator::CXL_ALLOC_MIN_SIZE;
-use crate::core::Cacheline;
 use crate::core::{
-    cxl_read_cacheline_sync, flush_sync, invalidate_sync, range_flush_sync, range_invalidate_sync,
+    Cacheline, SegmentOffset, cxl_read_cacheline_sync, flush_sync, invalidate_sync,
+    range_flush_sync, range_invalidate_sync,
 };
+use crate::cxl::Ctx;
 use crate::utils::timestamps::CxlMetricTimer;
 use allocator_api2::alloc::Allocator;
 use std::alloc::Layout;
@@ -66,13 +67,15 @@ impl ShmU64Array {
         ShmU64Array { base }
     }
 
-    pub fn from_offset(offset: u64) -> Self {
-        ShmU64Array::from_cl(Cacheline::ptr_from_offset(offset))
+    pub fn from_offset(ctx: &Ctx, offset: SegmentOffset) -> Self {
+        ShmU64Array {
+            base: ctx.offset_to_cl(offset) as *mut u64,
+        }
     }
 
     /// Offset of this region within the mapping, for publishing to peers.
-    pub fn offset(&self) -> u64 {
-        Cacheline::ptr_to_offset(self.base as *mut Cacheline)
+    pub fn offset(&self, ctx: &Ctx) -> u64 {
+        ctx.cl_to_offset(self.base as *mut Cacheline)
     }
 
     pub fn as_ptr(&self) -> *const u64 {
@@ -332,14 +335,15 @@ unsafe impl Sync for ShmSegmentedU64Array {}
 impl ShmSegmentedU64Array {
     /// Allocate an uninitialised logical array of `len` values, using
     /// [`SEGMENT_U64S_DEFAULT`] segments. Returns the segment table's offset.
-    pub fn create_uninit<A: Allocator>(alloc: &A, len: usize) -> (Self, u64) {
-        Self::create_uninit_with(alloc, len, SEGMENT_U64S_DEFAULT)
+    pub fn create_uninit<A: Allocator>(alloc: &A, ctx: Ctx, len: usize) -> (Self, u64) {
+        Self::create_uninit_with(alloc, ctx, len, SEGMENT_U64S_DEFAULT)
     }
 
     /// As [`create_uninit`](Self::create_uninit), with an explicit segment
     /// length. `segment_len` must be a power of two.
     pub fn create_uninit_with<A: Allocator>(
         alloc: &A,
+        ctx: Ctx,
         len: usize,
         segment_len: usize,
     ) -> (Self, u64) {
@@ -354,20 +358,21 @@ impl ShmSegmentedU64Array {
             let begin = segment_index * segment_len;
             let this_len = (len.saturating_sub(begin)).min(segment_len).max(1);
             let segment = ShmU64Array::from_cl(alloc_u64_region(alloc, this_len));
-            table.store_local(3 + segment_index, segment.offset());
+            table.store_local(3 + segment_index, segment.offset(&ctx));
             segments.push(segment);
         }
         Self::publish_table(table, len, segment_len, segment_count, segments).with_table_offset()
     }
 
     /// Allocate a logical array initialised from `values` and publish it.
-    pub fn create_from<A: Allocator>(alloc: &A, values: &[u64]) -> (Self, u64) {
-        Self::create_from_with(alloc, values, SEGMENT_U64S_DEFAULT)
+    pub fn create_from<A: Allocator>(alloc: &A, ctx: Ctx, values: &[u64]) -> (Self, u64) {
+        Self::create_from_with(alloc, ctx, values, SEGMENT_U64S_DEFAULT)
     }
 
     /// As [`create_from`](Self::create_from), with an explicit segment length.
     pub fn create_from_with<A: Allocator>(
         alloc: &A,
+        ctx: Ctx,
         values: &[u64],
         segment_len: usize,
     ) -> (Self, u64) {
@@ -386,15 +391,15 @@ impl ShmSegmentedU64Array {
             if begin < end {
                 segment.store_slice_flush(&values[begin..end]);
             }
-            table.store_local(3 + segment_index, segment.offset());
+            table.store_local(3 + segment_index, segment.offset(&ctx));
             segments.push(segment);
         }
         Self::publish_table(table, len, segment_len, segment_count, segments).with_table_offset()
     }
 
     /// Attach to an array published by another host.
-    pub fn attach(table_offset: u64) -> Self {
-        let table = ShmU64Array::from_offset(table_offset);
+    pub fn attach(ctx: &Ctx, table_offset: u64) -> Self {
+        let table = ShmU64Array::from_offset(ctx, table_offset);
         table.invalidate_range(3);
         let len = table.load_local(0) as usize;
         let segment_len = table.load_local(1) as usize;
@@ -405,7 +410,7 @@ impl ShmSegmentedU64Array {
         );
         table.invalidate_range(3 + segment_count);
         let segments = (0..segment_count)
-            .map(|index| ShmU64Array::from_offset(table.load_local(3 + index)))
+            .map(|index| ShmU64Array::from_offset(ctx, table.load_local(3 + index)))
             .collect();
         Self {
             segments,

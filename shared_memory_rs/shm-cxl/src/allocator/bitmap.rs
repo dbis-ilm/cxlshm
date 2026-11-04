@@ -1,6 +1,9 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new, CUSTOM_FIELD_IDX_START};
+use crate::cxl_obj::{
+    CUSTOM_FIELD_IDX_START, CXLConstantSized, CXLConstantSizedObject, CXLObject,
+    cxl_obj_from_cl_sync, cxl_sized_obj_new,
+};
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutexImpl;
 use allocator_api2::alloc::Allocator;
@@ -43,7 +46,11 @@ pub struct CXLBitMapAlloc {
     free_memory_start: *mut Cacheline,
 }
 
-//TODO maybe implement copy trait?
+impl CXLConstantSized for CXLBitMapAlloc {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        ctx.config.mem.size_cl
+    }
+}
 
 impl CXLBitMapAlloc {
     ///
@@ -53,7 +60,7 @@ impl CXLBitMapAlloc {
         memory_size: usize,
         ctx: Ctx,
     ) -> Result<Self, allocator_api2::alloc::AllocError> {
-        let mut next_cl = cxl_sized_obj_new::<Self>(base_cl, memory_size as u64);
+        let mut next_cl = cxl_sized_obj_new::<Self>(base_cl, &ctx);
 
         cxl_write_sync!( (base_cl=>[(ALLOC_COUNTER_IDX, 0), (MEM_SIZE_IDX, memory_size), (BLOCK_SIZE_IDX, block_size)]) );
 
@@ -91,7 +98,7 @@ impl CXLBitMapAlloc {
     }
 
     pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        cxl_sized_obj_from_cl_sync(base_cl, |meta, mut next_cl| {
+        cxl_obj_from_cl_sync(base_cl, |meta, mut next_cl| {
             let block_size = meta.d[BLOCK_SIZE_IDX] as usize;
             let memory_size = meta.d[MEM_SIZE_IDX] as usize;
 

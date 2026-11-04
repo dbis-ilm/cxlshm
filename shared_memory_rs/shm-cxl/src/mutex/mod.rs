@@ -82,22 +82,12 @@ impl MutexOptions {
     }
 }
 
-impl crate::cxl_obj::CXLConfigurationObject for MutexOptions {
-    fn required_cachelines(ctx: &Ctx) -> usize {
-        // Header + lock impl
-        1 + match ctx.config.mutex.mutex {
-            Bakery => BakeryLock::required_cachelines(ctx),
-            TournamentPeterson => TournamentPetersonLock::required_cachelines(ctx),
-        }
-    }
-}
-
 // ------------------------------------------------------
 // Mutex creation
 // ------------------------------------------------------
 
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConfigurationObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{CXLConstantSized,cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::mutex::CXLMutexVariant::{Bakery, TournamentPeterson};
 
 #[derive(Debug)]
@@ -114,6 +104,16 @@ pub struct CXLLockObject {
     lock_impl: CXLLockImpl,
 }
 
+impl CXLConstantSized for CXLLockObject {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        // Header + lock impl
+        1 + match ctx.config.mutex.mutex {
+            Bakery => BakeryLock::required_cachelines(ctx),
+            TournamentPeterson => TournamentPetersonLock::required_cachelines(ctx),
+        }
+    }
+}
+
 impl CXLLockObject {
     const MAGIC: u64 = 0x1337A;
 
@@ -123,10 +123,7 @@ impl CXLLockObject {
     }
 
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        let lock_cl = cxl_sized_obj_new::<CXLLockObject>(
-            base_cl,
-            MutexOptions::required_cachelines(&ctx) as u64,
-        );
+        let lock_cl = cxl_sized_obj_new::<CXLLockObject>(base_cl, &ctx);
 
         let lock_impl: CXLLockImpl = match ctx.config.mutex.mutex {
             CXLMutexVariant::Bakery => {
@@ -141,7 +138,7 @@ impl CXLLockObject {
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        cxl_sized_obj_from_cl_sync(base_cl, |_m, lock_cl| {
+        cxl_obj_from_cl_sync(base_cl, |_m, lock_cl| {
             let lock_impl: CXLLockImpl = match ctx.config.mutex.mutex {
                 CXLMutexVariant::Bakery => {
                     CXLLockImpl::CXLBakery(BakeryLock::from_cl_sync(lock_cl, ctx.clone()))

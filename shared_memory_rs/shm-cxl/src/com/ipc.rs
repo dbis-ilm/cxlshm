@@ -15,7 +15,9 @@ use crate::core::host::{self, PeerID, PeerMachineID};
 use crate::core::structs::{CXLRingBuffer, RingError};
 use crate::core::{CXLRBParams, Cacheline, RBSlice};
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{
+    CXLConstantSizedObject, CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
+};
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
 use allocator_api2::alloc::Allocator;
@@ -47,14 +49,6 @@ impl CXLIpcOptions {
     }
 }
 
-impl CXLConfigurationObject for CXLIpcOptions {
-    fn required_cachelines(ctx: &Ctx) -> usize {
-        // Header + N*(N-1) * RB
-        1 + (ctx.num_hosts() * (ctx.num_hosts() - 1))
-            * CXLRBParams::required_cachelines(ctx)
-    }
-}
-
 // ------------------------------------------------------
 // CXLIpc
 // ------------------------------------------------------
@@ -73,6 +67,13 @@ pub struct CXLIpc {
     readers: Vec<Option<CXLRingBuffer>>,
 
     pub ctx: Ctx,
+}
+
+impl CXLConstantSized for CXLIpc {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        // Header + N*(N-1) * RB
+        1 + (ctx.num_hosts() * (ctx.num_hosts() - 1)) * CXLRingBuffer::required_cachelines(ctx)
+    }
 }
 
 impl CXLIpc {
@@ -129,12 +130,11 @@ impl CXLIpc {
     pub fn new(ctx: Ctx, alloc: Arc<impl Allocator>) -> Self {
         debug!("CXLIpc::new(ctx={ctx:?})");
 
-        let mem_layout =
-            Layout::from_size_align(CXLIpcOptions::required_bytes(&ctx), 64).unwrap();
+        let mem_layout = Layout::from_size_align(Self::required_bytes(&ctx), 64).unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        CXLIpc::init(base_cl, ctx)
+        Self::init(base_cl, ctx)
     }
 
     /// Creates all necessary data structures for the given number of `n_hosts` starting at `base_cl`.
@@ -147,12 +147,9 @@ impl CXLIpc {
             ctx.num_hosts()
         );
 
-        cxl_sized_obj_new::<Self>(
-            base_cl,
-            CXLIpcOptions::required_cachelines(&ctx) as u64,
-        );
+        cxl_sized_obj_new::<Self>(base_cl, &ctx);
 
-        let stride = CXLRBParams::required_cachelines(&ctx);
+        let stride = CXLRingBuffer::required_cachelines(&ctx);
 
         let mut writers: Vec<Option<CXLRingBuffer>> = (0..ctx.num_hosts()).map(|_| None).collect();
         let mut readers: Vec<Option<CXLRingBuffer>> = (0..ctx.num_hosts()).map(|_| None).collect();
@@ -179,19 +176,15 @@ impl CXLIpc {
             if src != ctx.id() {
                 let peer_id = src as u16;
                 let idx = src - 1;
-                writers[idx] = Some(
-                    CXLRingBuffer::from_cl_sync(
-                        CXLIpc::ring_base_cl(stride,base_cl, ctx.id() as u16, peer_id, ctx.clone()),
-                        ctx.clone(),
-                    ),
-                );
+                writers[idx] = Some(CXLRingBuffer::from_cl_sync(
+                    CXLIpc::ring_base_cl(stride, base_cl, ctx.id() as u16, peer_id, ctx.clone()),
+                    ctx.clone(),
+                ));
                 trace!("Writer self {} -> {peer_id} peer", ctx.id());
-                readers[idx] = Some(
-                    CXLRingBuffer::from_cl_sync(
-                        CXLIpc::ring_base_cl(stride,base_cl, peer_id, ctx.id() as u16, ctx.clone()),
-                        ctx.clone(),
-                    ),
-                );
+                readers[idx] = Some(CXLRingBuffer::from_cl_sync(
+                    CXLIpc::ring_base_cl(stride, base_cl, peer_id, ctx.id() as u16, ctx.clone()),
+                    ctx.clone(),
+                ));
                 trace!("Reader peer {peer_id} -> {} self", ctx.id());
             }
         }
@@ -214,9 +207,9 @@ impl CXLIpc {
             ctx.id()
         );
 
-         let stride = CXLRBParams::required_cachelines(&ctx);
+        let stride = CXLRingBuffer::required_cachelines(&ctx);
 
-        let mut ipc = cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta, _next_cl| CXLIpc {
+        let mut ipc = cxl_obj_from_cl_sync::<Self>(base_cl, |_meta, _next_cl| CXLIpc {
             stride,
             base_cl,
             writers: (0..ctx.num_hosts()).map(|_| None).collect(),
@@ -232,22 +225,28 @@ impl CXLIpc {
             let peer_id = PeerID::from_machine_id(peer_id_m).machine_id;
             let idx = (peer_id_m - 1) as usize;
 
-            ipc.writers[idx] = Some(
-                CXLRingBuffer::from_cl_sync(
-                    CXLIpc::ring_base_cl(stride, base_cl, ipc.ctx.id() as u16, peer_id, ipc.ctx.clone()),
+            ipc.writers[idx] = Some(CXLRingBuffer::from_cl_sync(
+                CXLIpc::ring_base_cl(
+                    stride,
+                    base_cl,
+                    ipc.ctx.id() as u16,
+                    peer_id,
                     ipc.ctx.clone(),
-                )
-                ,
-            );
+                ),
+                ipc.ctx.clone(),
+            ));
             trace!("Writer self {} -> {peer_id} peer", ipc.ctx.id());
 
-            ipc.readers[idx] = Some(
-                CXLRingBuffer::from_cl_sync(
-                    CXLIpc::ring_base_cl(stride, base_cl, peer_id, ipc.ctx.id() as u16, ipc.ctx.clone()),
+            ipc.readers[idx] = Some(CXLRingBuffer::from_cl_sync(
+                CXLIpc::ring_base_cl(
+                    stride,
+                    base_cl,
+                    peer_id,
+                    ipc.ctx.id() as u16,
                     ipc.ctx.clone(),
-                )
-                ,
-            );
+                ),
+                ipc.ctx.clone(),
+            ));
             trace!("Reader peer {peer_id} -> {} self", ipc.ctx.id());
         }
         ipc
@@ -627,8 +626,7 @@ mod test {
             threads.push(thread::spawn(move || {
                 let thread_ctx = new_ctx_with_default_options_for(machine_id as u16, hosts);
 
-                let mut my_ipc_ep =
-                    CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx);
+                let mut my_ipc_ep = CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx);
                 assert_eq!(hosts, my_ipc_ep.ctx.num_hosts());
 
                 let mut dummy_data = Cacheline::empty();
@@ -686,8 +684,7 @@ mod test {
             threads.push(thread::spawn(move || {
                 let thread_ctx = new_ctx_with_default_options_for(machine_id as u16, hosts);
 
-                let mut my_ipc_ep =
-                    CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx);
+                let mut my_ipc_ep = CXLIpc::from_cl_sync(base_ptr as *mut Cacheline, thread_ctx);
                 assert_eq!(hosts as usize, my_ipc_ep.ctx.num_hosts());
 
                 let mut dummy_data = Cacheline::empty();

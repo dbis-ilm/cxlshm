@@ -2,7 +2,7 @@ use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, invalidate, range_flush, range_invalidate,
 };
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{CXLConstantSized, CXLObject, cxl_obj_drop, cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::trace;
@@ -40,6 +40,12 @@ where
     _t: PhantomData<T>,
 
     pub ctx: Ctx,
+}
+
+impl<T, A: Allocator> CXLConstantSized for CXLVector<T, A> {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        1 + 1
+    }
 }
 
 unsafe impl<T: Send, A: Allocator> Send for CXLVector<T, A> {}
@@ -86,14 +92,9 @@ where
         cxl_read_cacheline_sync(self.base_cl);
     }
 
-    /// `alloc` is the Allocator to use.
-    pub fn new(alloc: Arc<A>) -> Self {
-        CXLVector::new_with_capacity(0, alloc)
-    }
-
     /// `default_capacity` space that is allocated by default for this CXLVector instance.
     /// `alloc` is the Allocator to use.
-    pub fn new_with_capacity(mut default_capacity: usize, alloc: Arc<A>) -> Self {
+    pub fn new_with_capacity(mut default_capacity: usize, alloc: Arc<A>, ctx: Ctx) -> Self {
         // Maybe we do two allocations here:
         // First for the meta data anchor Cacheline.
         // Second for the moving data storage.
@@ -111,17 +112,18 @@ where
 
         trace!(
             "[{:#}] CXLVec::init(cap={default_capacity}) -> cl:{base_cl:p} size:{alloc_size}",
-            Cacheline::ptr_to_offset(base_cl)
+            ctx.cl_to_offset(base_cl),
         );
 
-        cxl_sized_obj_new::<Self>(base_cl, 1 + 1);
+        cxl_sized_obj_new::<Self>(base_cl, &ctx);
 
         cxl_write_flush!((base_cl => [
             (VEC_LEN_IDX, 0),
             (VEC_CAP_IDX, alloc_size),
-            (VEC_CL_IDX, Cacheline::ptr_to_offset(base_cl.add(1))) // TODO for now we place the data directly ahead of the anchor cl
+            (VEC_CL_IDX, ctx.cl_to_offset(base_cl.add(1))) // TODO for now we place the data directly ahead of the anchor cl
         ]));
         CXLVector {
+            ctx,
             base_cl,
             alloc,
             _t: PhantomData,
@@ -129,12 +131,13 @@ where
     }
 
     /// Recreate a CXLVector from a cacheline.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>) -> Self {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>, ctx: Ctx) -> Self {
         trace!(
             "[{:#}] CXLVec::from_cl_sync(addr={base_cl:p})",
-            Cacheline::ptr_to_offset(base_cl)
+            ctx.cl_to_offset(base_cl)
         );
-        cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta, next_cl| CXLVector {
+        cxl_obj_from_cl_sync::<Self>(base_cl, |_meta, _next_cl| CXLVector {
+            ctx,
             alloc,
             base_cl,
             _t: PhantomData,
@@ -248,10 +251,10 @@ where
 
 impl<T: Sized, A: Allocator> Drop for CXLVector<T, A> {
     fn drop(&mut self) {
-        let full_drop = cxl_typed_drop_guard::<Self>(self.get_base_cl());
+        let full_drop = cxl_obj_drop::<Self>(self.get_base_cl());
         trace!(
             "[{:#}] CXLVec::drop(addr={:p}) -> full_drop:{full_drop}",
-            Cacheline::ptr_to_offset(self.get_base_cl()),
+            self.ctx.cl_to_offset(self.get_base_cl()),
             self.get_base_cl()
         );
         if full_drop {

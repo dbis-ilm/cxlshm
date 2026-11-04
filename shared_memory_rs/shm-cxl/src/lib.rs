@@ -34,7 +34,7 @@ use crate::com::ComManager;
 use crate::core::Cacheline;
 use crate::core::host::{LEADER_ID, PeerID};
 use crate::cxl::{Ctx, RuntimeContext};
-use crate::cxl_obj::{CXLConfigurationObject, CXLObject};
+use crate::cxl_obj::{CXLConstantSizedObject,CXLConstantSized};
 use crate::cxl_shm::{CXLSharedMemSegment, CXLSharedStateHeader, SharedMemSegmentOptions};
 use crate::mutex::CXLMutexImpl;
 use crate::utils::init_n_host_ids;
@@ -82,7 +82,7 @@ pub fn create_shared_memory_segment(
         PeerID::from_machine_id(machine_id),
     ));
 
-    let required_cl = 1 + SharedMemSegmentOptions::required_cachelines(&ctx);
+    let required_cl = 1 + CXLSharedMemSegment::required_cachelines(&ctx);
     assert!(
         required_cl <= size / 64,
         "segment too small: config requires {required_cl} CLs, size provides {} CLs",

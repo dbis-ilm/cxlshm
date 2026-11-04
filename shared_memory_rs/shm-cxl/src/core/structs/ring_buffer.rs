@@ -12,7 +12,7 @@ use crate::core::{
     load_and_store_fence, prefetch_into_l0, range_flush, range_invalidate, store_fence,
 };
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::debug;
@@ -49,13 +49,6 @@ impl CXLRBParams {
     pub fn with_capacity(mut self, capacity: usize) -> Self {
         self.capacity = capacity;
         self
-    }
-}
-
-impl CXLConfigurationObject for CXLRBParams {
-    fn required_cachelines(ctx: &Ctx) -> usize {
-        // Meta + Head_idx + Tail_idx + (capacity * slot size)
-        3 + (ctx.config.com.ipc_opts.rb_opts.capacity * ctx.config.com.ipc_opts.rb_opts.slot_size_cl)
     }
 }
 
@@ -110,6 +103,13 @@ pub struct CXLRingBuffer {
     pub ctx: Ctx,
 }
 
+impl CXLConstantSized for CXLRingBuffer {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        // Meta + Head_idx + Tail_idx + (capacity * slot size)
+        3 + (ctx.config.com.ipc_opts.rb_opts.capacity * ctx.config.com.ipc_opts.rb_opts.slot_size_cl)
+    }
+}
+
 impl CXLRingBuffer {
     #[inline]
     fn options(&self) -> CXLRBParams {
@@ -146,11 +146,11 @@ impl CXLRingBuffer {
         let rb_options = ctx.config.com.ipc_opts.rb_opts;
         debug!("CXLRingBuffer::new(params={:?})", rb_options);
 
-        let mem_layout = Layout::from_size_align(CXLRBParams::required_bytes(&ctx), 64).unwrap();
+        let mem_layout = Layout::from_size_align(Self::required_bytes(&ctx), 64).unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        CXLRingBuffer::init(base_cl, ctx)
+        Self::init(base_cl, ctx)
     }
 
     /// Treat `base_cl` as the start of a CXLRingBuffer.
@@ -163,7 +163,7 @@ impl CXLRingBuffer {
             ctx.cl_to_offset(base_cl),
             rb_options,
         );
-        cxl_sized_obj_new::<Self>(base_cl, CXLRBParams::required_cachelines(&ctx) as u64);
+        cxl_sized_obj_new::<Self>(base_cl, &ctx);
         let rb = CXLRingBuffer {
             base_cl,
             msg_counter: 0,
@@ -183,7 +183,7 @@ impl CXLRingBuffer {
             "[{:#}] CXLRingBuffer::from_cl_sync(base_cl={base_cl:p})",
             ctx.cl_to_offset(base_cl),
         );
-        cxl_sized_obj_from_cl_sync(base_cl, |_m, _next_cl| {
+        cxl_obj_from_cl_sync(base_cl, |_m, _next_cl| {
             let mut rb = CXLRingBuffer {
                 base_cl,
                 msg_counter: 0,

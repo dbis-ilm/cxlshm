@@ -6,7 +6,7 @@ use crate::allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc};
 use crate::core::Cacheline;
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new,
+    CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use log::debug;
 use std::panic;
@@ -28,8 +28,8 @@ pub enum CXLAllocVariant {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MemOptions {
-    size_cl: usize, // Indicates how many cachelines are under control of the MemoryManager
-    alloc: CXLAllocVariant,
+    pub size_cl: usize, // Indicates how many cachelines are under control of the MemoryManager
+    pub alloc: CXLAllocVariant,
 }
 impl MemOptions {
     pub fn is_enabled(&self) -> bool {
@@ -55,14 +55,6 @@ impl MemOptions {
     // TODO maybe add a function to calcuate how much memory is allocatable with the chosen options?
 }
 
-impl CXLConfigurationObject for MemOptions {
-    fn required_cachelines(ctx: &Ctx) -> usize {
-        // this object occupies all memory it has been given regardless of configuration.
-        // Does not reflect the allocatable memory!
-        ctx.config.mem.size_cl
-    }
-}
-
 // ------------------------------------------------------
 // MemManager
 // ------------------------------------------------------
@@ -85,6 +77,14 @@ pub struct MemManager {
     alloc_impl: CXLAlloc,
 }
 
+impl CXLConstantSized for MemManager {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        // this object occupies all memory it has been given regardless of configuration.
+        // Does not reflect the allocatable memory!
+        ctx.config.mem.size_cl
+    }
+}
+
 impl MemManager {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!(
@@ -92,7 +92,7 @@ impl MemManager {
             ctx.config.mem
         );
 
-        let next_cl = cxl_sized_obj_new::<MemManager>(base_cl, ctx.config.mem.size_cl as u64);
+        let next_cl = cxl_sized_obj_new::<MemManager>(base_cl, &ctx);
 
         let remaining_space = ctx
             .config
@@ -157,7 +157,7 @@ impl MemManager {
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        cxl_sized_obj_from_cl_sync(base_cl, |_m, alloc_cl| {
+        cxl_obj_from_cl_sync(base_cl, |_m, alloc_cl| {
             let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
                 NoAlloc => CXLAlloc::NoAlloc,
                 Bump => CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx.clone())),

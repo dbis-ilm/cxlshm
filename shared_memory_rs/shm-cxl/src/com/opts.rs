@@ -1,10 +1,10 @@
 use crate::com::barrier::CXLBarrier;
 use crate::com::ipc::{CXLIpc, CXLIpcOptions};
-use crate::com::pipe::{NamedPipeOptions, NamedPipes};
+use crate::com::pipe::{NamedPipes, NamedPipeOptions};
 use crate::core::Cacheline;
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new,
+    CXLConstantSizedObject, CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use log::debug;
 
@@ -41,19 +41,6 @@ impl ComOptions {
     }
 }
 
-impl CXLConfigurationObject for ComOptions {
-    fn required_cachelines(ctx: &Ctx) -> usize {
-        // Header + Barrier + IPC + Pipe
-        let base =
-            1 + CXLBarrier::required_cachelines(ctx) + CXLIpcOptions::required_cachelines(ctx);
-        if ctx.config.com.include_named_pipes {
-            base + NamedPipeOptions::required_cachelines(ctx)
-        } else {
-            base
-        }
-    }
-}
-
 // ------------------------------------------------------
 // ComManager
 // ------------------------------------------------------
@@ -70,12 +57,26 @@ pub struct ComManager {
     pub named_pipes: Option<NamedPipes>,
 }
 
+
+impl CXLConstantSized for ComManager {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        // Header + Barrier + IPC + Pipe
+        let base =
+            1 + CXLBarrier::required_cachelines(ctx) + CXLIpc::required_cachelines(ctx);
+        if ctx.config.com.include_named_pipes {
+            base + NamedPipes::required_cachelines(ctx)
+        } else {
+            base
+        }
+    }
+}
+
 impl ComManager {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!("ComManager::init(base_cl={base_cl:p}, ctx={ctx:?})");
 
         let mut next_cl =
-            cxl_sized_obj_new::<ComManager>(base_cl, ComOptions::required_cachelines(&ctx) as u64);
+            cxl_sized_obj_new::<ComManager>(base_cl, &ctx);
 
         // Barrier
         let cl_barrier = next_cl;
@@ -121,7 +122,7 @@ impl ComManager {
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        cxl_sized_obj_from_cl_sync::<Self>(base_cl, |_meta, mut next_cl| {
+        cxl_obj_from_cl_sync::<Self>(base_cl, |_meta, mut next_cl| {
             let cl_barrier = next_cl;
             let barrier = CXLBarrier::from_cl(cl_barrier, ctx.clone());
             next_cl = barrier.next_cl();

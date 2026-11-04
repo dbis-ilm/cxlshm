@@ -3,7 +3,7 @@
 
 pub use crate::core::{Cacheline, SegmentOffset};
 use crate::create_shared_memory_segment;
-use crate::cxl_obj::CXLObject;
+use crate::cxl_obj::CXLConstantSizedObject;
 use crate::cxl_shm::{CXLSharedMemSegment, SharedMemSegmentOptions};
 use crate::utils::open_test_cxl_dev;
 

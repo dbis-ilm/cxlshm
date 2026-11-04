@@ -1,7 +1,8 @@
 use crate::core::{Cacheline, SegmentOffset, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CUSTOM_FIELD_IDX_START, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new,
+    CUSTOM_FIELD_IDX_START, CXLConstantSized, CXLConstantSizedObject, CXLObject,
+    cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl};
@@ -30,6 +31,12 @@ pub struct CXLBumpAlloc {
     ctx: Ctx,
 }
 
+impl CXLConstantSized for CXLBumpAlloc {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        ctx.config.mem.size_cl
+    }
+}
+
 impl CXLBumpAlloc {
     #[inline]
     fn read_meta(&self) -> Cacheline {
@@ -53,7 +60,7 @@ impl CXLBumpAlloc {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx, capacity_cls: u64) -> Self {
         debug!("CXLBumpAlloc::init(base_cl={base_cl:p}, capacity_cls={capacity_cls})");
 
-        let mut next_cl = cxl_sized_obj_new::<Self>(base_cl, capacity_cls);
+        let mut next_cl = cxl_sized_obj_new::<Self>(base_cl, &ctx);
 
         // Create Lock
         let lock = CXLMutexImpl::init(next_cl, ctx.clone());
@@ -82,7 +89,7 @@ impl CXLBumpAlloc {
 
     ///Reconstruct from shared memory at `base_cl`.
     pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        cxl_sized_obj_from_cl_sync(base_cl, |_meta, lock_cl| {
+        cxl_obj_from_cl_sync(base_cl, |_meta, lock_cl| {
             let lock = CXLMutexImpl::from_cl_sync(lock_cl, ctx.clone());
 
             Self { base_cl, lock, ctx }

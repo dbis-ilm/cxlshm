@@ -6,7 +6,7 @@ use crate::core::cxl_read_cacheline_sync;
 use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID};
 use crate::core::{Cacheline, SegmentOffset};
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLObject, CXLConfigurationObject};
+use crate::cxl_obj::{CXLObject, CXLConstantSized};
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
 #[cfg(feature = "metric-timer")]
@@ -193,15 +193,6 @@ impl SharedMemSegmentOptions {
     }
 }
 
-impl CXLConfigurationObject for SharedMemSegmentOptions {
-    fn required_cachelines(ctx: &Ctx) -> usize {
-        // Global mutex + ComManager + MemManager
-        CXLMutexImpl::required_cachelines(ctx)
-        + ComOptions::required_cachelines(ctx)
-        + MemOptions::required_cachelines(ctx)
-    }
-}
-
 // ------------------------------------------------------
 // CXLSharedMemSegment
 // ------------------------------------------------------
@@ -227,6 +218,15 @@ pub struct CXLSharedMemSegment {
     // Also contains offset and id on the segment
     // NOTE must be last to ensure pointer is valid during lifetime of other members
     pub context: Ctx,
+}
+
+impl CXLConstantSized for CXLSharedMemSegment {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        // Global mutex + ComManager + MemManager
+        CXLMutexImpl::required_cachelines(ctx)
+        + ComManager::required_cachelines(ctx)
+        + MemManager::required_cachelines(ctx)
+    }
 }
 
 impl CXLSharedMemSegment {

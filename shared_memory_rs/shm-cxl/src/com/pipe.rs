@@ -1,7 +1,7 @@
 use crate::core::{CXLRBParams, CXLRingBuffer, Cacheline, RingError, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new,
+    CXLConstantSizedObject, CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
@@ -35,13 +35,6 @@ impl PipeOptions {
     }
 }
 
-impl CXLConfigurationObject for PipeOptions {
-    fn required_cachelines(ctx: &Ctx) -> usize {
-        // ID + (2 * cachelines of a ringbuffer)
-        1 + (2 * CXLRBParams::required_cachelines(ctx))
-    }
-}
-
 // ------------------------------------------------------
 // Pipe
 // ------------------------------------------------------
@@ -56,6 +49,13 @@ pub struct Pipe {
     tx: CXLRingBuffer,
 
     pub ctx: Ctx,
+}
+
+impl CXLConstantSized for Pipe {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        // ID + (2 * cachelines of a ringbuffer)
+        1 + (2 * CXLRingBuffer::required_cachelines(ctx))
+    }
 }
 
 impl Pipe {
@@ -73,8 +73,7 @@ impl Pipe {
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
         debug!("Pipe::init(base_cl={base_cl:p})");
 
-        let next_cl =
-            cxl_sized_obj_new::<Self>(base_cl, PipeOptions::required_cachelines(&ctx) as u64);
+        let next_cl = cxl_sized_obj_new::<Self>(base_cl, &ctx);
 
         let rx = CXLRingBuffer::init(next_cl, ctx.clone());
 
@@ -92,7 +91,7 @@ impl Pipe {
     /// If `id` is given then directly set the
     pub fn from_cl_sync(base_cl: *mut Cacheline, id: Option<u64>, ctx: Ctx) -> Self {
         debug!("Pipe::from_cl_sync(base_cl={base_cl:p})");
-        cxl_sized_obj_from_cl_sync(base_cl, |meta, next_cl| {
+        cxl_obj_from_cl_sync(base_cl, |meta, next_cl| {
             let rx = CXLRingBuffer::from_cl_sync(next_cl, ctx.clone());
             let tx = CXLRingBuffer::from_cl_sync(rx.next_cl(), ctx.clone());
             let rmeote_id = Pipe::get_id(&meta);
@@ -188,14 +187,6 @@ impl NamedPipeOptions {
     }
 }
 
-impl CXLConfigurationObject for NamedPipeOptions {
-    fn required_cachelines(ctx: &Ctx) -> usize {
-        // Meta + Lock + (N * Pipe)
-        1 + MutexOptions::required_cachelines(ctx)
-            + (PipeOptions::required_cachelines(ctx) * ctx.config.com.named_pipe_options.pipe_count)
-    }
-}
-
 // ------------------------------------------------------
 // NamedPipes
 // ------------------------------------------------------
@@ -219,16 +210,23 @@ pub struct NamedPipes {
     pub ctx: Ctx,
 }
 
+impl CXLConstantSized for NamedPipes {
+    fn required_cachelines(ctx: &Ctx) -> usize {
+        // Meta + Lock + (N * Pipe)
+        1 + CXLMutexImpl::required_cachelines(ctx)
+            + (Pipe::required_cachelines(ctx) * ctx.config.com.named_pipe_options.pipe_count)
+    }
+}
+
 impl NamedPipes {
     pub fn new(alloc: Arc<impl Allocator>, ctx: Ctx) -> Self {
         debug!("NamedPipes::new(ctx={ctx:?})");
 
-        let mem_layout =
-            Layout::from_size_align(NamedPipeOptions::required_bytes(&ctx), 64).unwrap();
+        let mem_layout = Layout::from_size_align(Self::required_bytes(&ctx), 64).unwrap();
         let mem = alloc.allocate(mem_layout).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        NamedPipes::init(base_cl, ctx)
+        Self::init(base_cl, ctx)
     }
 
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
@@ -239,11 +237,10 @@ impl NamedPipes {
 
         // Parameter
         let pipes = ctx.config.com.named_pipe_options.pipe_count;
-        let stride = PipeOptions::required_cachelines(&ctx);
+        let stride = Pipe::required_cachelines(&ctx);
 
         // Header + Structs
-        let cl_lock =
-            cxl_sized_obj_new::<Self>(base_cl, NamedPipeOptions::required_cachelines(&ctx) as u64);
+        let cl_lock = cxl_sized_obj_new::<Self>(base_cl, &ctx);
 
         cxl_write_sync!((base_cl => [ (NP_PIPES_IDX, pipes), (NP_PIPE_STRIDE_IDX, stride) ]));
 
@@ -272,7 +269,7 @@ impl NamedPipes {
             "[{:#}] NamedPipes::from_cl(base_cl={base_cl:p})",
             ctx.cl_to_offset(base_cl),
         );
-        cxl_sized_obj_from_cl_sync(base_cl, |meta, lock_cl| {
+        cxl_obj_from_cl_sync(base_cl, |meta, lock_cl| {
             let tpl = CXLMutexImpl::from_cl_sync(lock_cl, ctx.clone());
 
             let next_cl = tpl.next_cl();
@@ -327,7 +324,7 @@ impl NamedPipes {
 
         trace!(
             "id={id} not found. Using free slot @ {}",
-            free_pipe_offset / PipeOptions::required_cachelines(&self.ctx)
+            free_pipe_offset / Self::required_cachelines(&self.ctx)
         );
         let p = Pipe::from_cl_sync(
             unsafe { self.cl_pipes.add(free_pipe_offset) },

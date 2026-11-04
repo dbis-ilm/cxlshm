@@ -1,6 +1,6 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_sync;
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
@@ -28,7 +28,7 @@ pub struct CXLBarrier {
 unsafe impl Send for CXLBarrier {}
 unsafe impl Sync for CXLBarrier {}
 
-impl CXLConfigurationObject for CXLBarrier {
+impl CXLConstantSized for CXLBarrier {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Header + 1 CL per host
         1 + ctx.num_hosts()
@@ -56,7 +56,7 @@ impl CXLBarrier {
             ctx.id()
         );
 
-        let hosts_cl = cxl_sized_obj_new::<Self>(base_cl, CXLBarrier::required_cachelines(&ctx) as u64);
+        let hosts_cl = cxl_sized_obj_new::<Self>(base_cl, &ctx);
 
         let barrier = CXLBarrier {
             base_cl,
@@ -78,7 +78,7 @@ impl CXLBarrier {
             ctx.cl_to_offset(base_cl)
         );
 
-        cxl_sized_obj_from_cl_sync(base_cl, |_m, _next_cl| CXLBarrier {
+        cxl_obj_from_cl_sync(base_cl, |_m, _next_cl| CXLBarrier {
             base_cl,
             generation: AtomicU64::new(0),
             ctx,

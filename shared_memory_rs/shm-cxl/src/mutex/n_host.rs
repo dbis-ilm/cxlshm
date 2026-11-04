@@ -2,7 +2,7 @@ use crate::core::host::{MAX_HOSTS, PeerID};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CXLConfigurationObject, CXLObject, cxl_sized_obj_from_cl_sync, cxl_sized_obj_new,
+    CXLConstantSized, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutex;
@@ -26,7 +26,7 @@ pub struct PetersonLightLock {
     prev_index: usize,
 }
 
-impl CXLConfigurationObject for PetersonLightLock {
+impl CXLConstantSized for PetersonLightLock {
     fn required_cachelines(_ctx: &Ctx) -> usize {
         PetersonLightLock::SIZE_CL
     }
@@ -169,7 +169,7 @@ pub struct TournamentPetersonLock {
     pub ctx: Ctx,
 }
 
-impl CXLConfigurationObject for TournamentPetersonLock {
+impl CXLConstantSized for TournamentPetersonLock {
     // 1 + ((n + (n / 2)) * PetersonLightLock::required_cxl_shared_state_cachelines_static())
     fn required_cachelines(ctx: &Ctx) -> usize {
         1 + ((ctx.num_hosts() + (ctx.num_hosts() / 2))
@@ -180,8 +180,11 @@ impl CXLConfigurationObject for TournamentPetersonLock {
 impl TournamentPetersonLock {
     pub fn print_state(&self) {
         for i in 0..self.ctx.num_hosts() {
-            let p =
-                PetersonLightLock::from_ptr(unsafe { self.base_cl().add(i * PetersonLightLock::SIZE_CL) }, self.ctx.id, 0);
+            let p = PetersonLightLock::from_ptr(
+                unsafe { self.base_cl().add(i * PetersonLightLock::SIZE_CL) },
+                self.ctx.id,
+                0,
+            );
             p.print_state(&self.ctx);
         }
     }
@@ -193,10 +196,7 @@ impl TournamentPetersonLock {
             "[{:}] TPL::init(base_cl={base_cl:p})",
             ctx.cl_to_offset(base_cl),
         );
-        cxl_sized_obj_new::<Self>(
-            base_cl,
-            TournamentPetersonLock::required_cachelines(&ctx) as u64,
-        );
+        cxl_sized_obj_new::<Self>(base_cl, &ctx);
 
         let t = TournamentPetersonLock { base_cl, ctx };
         t.init_locks(1, t.ctx.num_hosts() / 2, t.ctx.num_hosts() / 2);
@@ -204,7 +204,7 @@ impl TournamentPetersonLock {
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        cxl_sized_obj_from_cl_sync(base_cl, |_meta, _state_cl| TournamentPetersonLock {
+        cxl_obj_from_cl_sync(base_cl, |_meta, _state_cl| TournamentPetersonLock {
             base_cl,
             ctx,
         })
@@ -223,7 +223,9 @@ impl TournamentPetersonLock {
             );
             // init Peterson lock at specified node
             // A lightlock is just 3 cachelines.
-            let l = PetersonLightLock::init(unsafe { self.base_cl().add(index * PetersonLightLock::SIZE_CL) });
+            let l = PetersonLightLock::init(unsafe {
+                self.base_cl().add(index * PetersonLightLock::SIZE_CL)
+            });
             // Set intended PeerIDs for flags of leaf nodes
             if self.is_leaf_index(index) {
                 l.set_peerid_for_flag(0, PeerID::from_machine_id((less_than) as u16));
@@ -328,7 +330,7 @@ pub struct BakeryLock {
     pub ctx: Ctx,
 }
 
-impl CXLConfigurationObject for BakeryLock {
+impl CXLConstantSized for BakeryLock {
     fn required_cachelines(_ctx: &Ctx) -> usize {
         // As long as we are using constant size slices we need to stay with MAX_HOSTS here.
         1 + (MAX_HOSTS * 2)
@@ -339,8 +341,7 @@ impl BakeryLock {
     const MAGIC: u64 = 0x51;
 
     pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> BakeryLock {
-        let lock_start_cl =
-            cxl_sized_obj_new::<Self>(base_cl, BakeryLock::required_cachelines(&ctx) as u64);
+        let lock_start_cl = cxl_sized_obj_new::<Self>(base_cl, &ctx);
 
         let mut r = BakeryLock {
             base_cl,
@@ -360,7 +361,7 @@ impl BakeryLock {
     }
 
     pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> BakeryLock {
-        cxl_sized_obj_from_cl_sync(base_cl, |_meta, lock_start_cl| {
+        cxl_obj_from_cl_sync(base_cl, |_meta, lock_start_cl| {
             let mut r = BakeryLock {
                 base_cl,
                 myid: ctx.idx(),
