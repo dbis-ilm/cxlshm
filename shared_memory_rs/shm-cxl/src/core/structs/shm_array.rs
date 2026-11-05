@@ -50,32 +50,35 @@ pub fn alloc_u64_region<A: Allocator>(alloc: &A, len_u64: usize) -> *mut Cacheli
 /// index it with whatever bounds the surrounding data structure defines.
 pub struct ShmU64Array {
     base: *mut u64,
+    ctx: Ctx,
 }
 
 unsafe impl Send for ShmU64Array {}
 unsafe impl Sync for ShmU64Array {}
 
 impl ShmU64Array {
-    pub fn from_cl(base_cl: *mut Cacheline) -> Self {
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
         ShmU64Array {
             base: base_cl as *mut u64,
+            ctx: ctx.clone(),
         }
     }
 
     /// View a region that is already addressed as `u64`.
-    pub fn from_ptr(base: *mut u64) -> Self {
-        ShmU64Array { base }
+    pub fn from_ptr(base: *mut u64, ctx: &Ctx) -> Self {
+        ShmU64Array { base,ctx: ctx.clone(), }
     }
 
-    pub fn from_offset(ctx: &Ctx, offset: SegmentOffset) -> Self {
+    pub fn from_offset(offset: SegmentOffset, ctx: &Ctx) -> Self {
         ShmU64Array {
             base: ctx.offset_to_cl(offset) as *mut u64,
+            ctx: ctx.clone(),
         }
     }
 
     /// Offset of this region within the mapping, for publishing to peers.
-    pub fn offset(&self, ctx: &Ctx) -> u64 {
-        ctx.cl_to_offset(self.base as *mut Cacheline)
+    pub fn offset(&self) -> u64 {
+        self.ctx.cl_to_offset(self.base as *mut Cacheline)
     }
 
     pub fn as_ptr(&self) -> *const u64 {
@@ -226,21 +229,21 @@ unsafe impl Send for ShmF64Array {}
 unsafe impl Sync for ShmF64Array {}
 
 impl ShmF64Array {
-    pub fn from_cl(base_cl: *mut Cacheline) -> Self {
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
         Self {
-            inner: ShmU64Array::from_cl(base_cl),
+            inner: ShmU64Array::from_cl(base_cl, ctx),
         }
     }
 
-    pub fn from_ptr(base: *mut u64) -> Self {
+    pub fn from_ptr(base: *mut u64, ctx: &Ctx) -> Self {
         Self {
-            inner: ShmU64Array::from_ptr(base),
+            inner: ShmU64Array::from_ptr(base, ctx),
         }
     }
 
-    pub fn from_offset(offset: u64) -> Self {
+    pub fn from_offset(offset: u64, ctx: &Ctx) -> Self {
         Self {
-            inner: ShmU64Array::from_offset(offset),
+            inner: ShmU64Array::from_offset(offset, ctx),
         }
     }
 
@@ -335,46 +338,46 @@ unsafe impl Sync for ShmSegmentedU64Array {}
 impl ShmSegmentedU64Array {
     /// Allocate an uninitialised logical array of `len` values, using
     /// [`SEGMENT_U64S_DEFAULT`] segments. Returns the segment table's offset.
-    pub fn create_uninit<A: Allocator>(alloc: &A, ctx: Ctx, len: usize) -> (Self, u64) {
-        Self::create_uninit_with(alloc, ctx, len, SEGMENT_U64S_DEFAULT)
+    pub fn create_uninit<A: Allocator>(alloc: &A, len: usize, ctx: &Ctx) -> (Self, u64) {
+        Self::create_uninit_with(alloc, len, SEGMENT_U64S_DEFAULT, ctx)
     }
 
     /// As [`create_uninit`](Self::create_uninit), with an explicit segment
     /// length. `segment_len` must be a power of two.
     pub fn create_uninit_with<A: Allocator>(
         alloc: &A,
-        ctx: Ctx,
         len: usize,
         segment_len: usize,
+        ctx: &Ctx,
     ) -> (Self, u64) {
         assert!(
             segment_len.is_power_of_two(),
             "segment length must be a power of two"
         );
         let segment_count = len.max(1).div_ceil(segment_len);
-        let table = ShmU64Array::from_cl(alloc_u64_region(alloc, 3 + segment_count));
+        let table = ShmU64Array::from_cl(alloc_u64_region(alloc, 3 + segment_count), ctx);
         let mut segments = Vec::with_capacity(segment_count);
         for segment_index in 0..segment_count {
             let begin = segment_index * segment_len;
             let this_len = (len.saturating_sub(begin)).min(segment_len).max(1);
-            let segment = ShmU64Array::from_cl(alloc_u64_region(alloc, this_len));
-            table.store_local(3 + segment_index, segment.offset(&ctx));
+            let segment = ShmU64Array::from_cl(alloc_u64_region(alloc, this_len), ctx);
+            table.store_local(3 + segment_index, segment.offset());
             segments.push(segment);
         }
         Self::publish_table(table, len, segment_len, segment_count, segments).with_table_offset()
     }
 
     /// Allocate a logical array initialised from `values` and publish it.
-    pub fn create_from<A: Allocator>(alloc: &A, ctx: Ctx, values: &[u64]) -> (Self, u64) {
-        Self::create_from_with(alloc, ctx, values, SEGMENT_U64S_DEFAULT)
+    pub fn create_from<A: Allocator>(alloc: &A, values: &[u64], ctx: &Ctx) -> (Self, u64) {
+        Self::create_from_with(alloc, values, SEGMENT_U64S_DEFAULT, ctx)
     }
 
     /// As [`create_from`](Self::create_from), with an explicit segment length.
     pub fn create_from_with<A: Allocator>(
         alloc: &A,
-        ctx: Ctx,
         values: &[u64],
         segment_len: usize,
+        ctx: &Ctx,
     ) -> (Self, u64) {
         assert!(
             segment_len.is_power_of_two(),
@@ -382,24 +385,25 @@ impl ShmSegmentedU64Array {
         );
         let len = values.len();
         let segment_count = len.max(1).div_ceil(segment_len);
-        let table = ShmU64Array::from_cl(alloc_u64_region(alloc, 3 + segment_count));
+        let table = ShmU64Array::from_cl(alloc_u64_region(alloc, 3 + segment_count), ctx);
         let mut segments = Vec::with_capacity(segment_count);
         for segment_index in 0..segment_count {
             let begin = segment_index * segment_len;
             let end = (begin + segment_len).min(len);
-            let segment = ShmU64Array::from_cl(alloc_u64_region(alloc, (end - begin).max(1)));
+            let segment =
+                ShmU64Array::from_cl(alloc_u64_region(alloc, (end - begin).max(1)), ctx);
             if begin < end {
                 segment.store_slice_flush(&values[begin..end]);
             }
-            table.store_local(3 + segment_index, segment.offset(&ctx));
+            table.store_local(3 + segment_index, segment.offset());
             segments.push(segment);
         }
         Self::publish_table(table, len, segment_len, segment_count, segments).with_table_offset()
     }
 
     /// Attach to an array published by another host.
-    pub fn attach(ctx: &Ctx, table_offset: u64) -> Self {
-        let table = ShmU64Array::from_offset(ctx, table_offset);
+    pub fn attach(table_offset: u64, ctx: &Ctx) -> Self {
+        let table = ShmU64Array::from_offset(table_offset, ctx);
         table.invalidate_range(3);
         let len = table.load_local(0) as usize;
         let segment_len = table.load_local(1) as usize;
@@ -410,7 +414,7 @@ impl ShmSegmentedU64Array {
         );
         table.invalidate_range(3 + segment_count);
         let segments = (0..segment_count)
-            .map(|index| ShmU64Array::from_offset(ctx, table.load_local(3 + index)))
+            .map(|index| ShmU64Array::from_offset(table.load_local(3 + index), ctx))
             .collect();
         Self {
             segments,

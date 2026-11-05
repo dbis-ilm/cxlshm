@@ -64,7 +64,7 @@ where
         buckets: usize,
         bucket_default_capacity: usize,
         alloc: Arc<A>,
-        ctx: Ctx,
+        ctx: &Ctx,
     ) -> anyhow::Result<Self> {
         assert!(buckets >= 1, "buckets should be more than 1");
         assert!(
@@ -111,7 +111,7 @@ where
             v.push(None);
         }
         Ok(CXLHashMap {
-            ctx,
+            ctx: ctx.clone(),
             buckets: buckets as u64,
             bucket_default_capacity,
             alloc,
@@ -123,7 +123,7 @@ where
     }
 
     /// Tries to create Self from the given `base_cl`.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>, ctx: Ctx) -> Self {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>, ctx: &Ctx) -> Self {
         cxl_obj_from_cl_sync::<Self>(base_cl, |meta, next_cl| {
             let buckets = meta.d[HM_BUCKET_COUNTER_IDX] as usize;
             let bucket_default_capacity = meta.d[HM_BUCKET_DEFAULT_CAPACITY_IDX] as usize;
@@ -147,7 +147,7 @@ where
                 v.push(None);
             }
             CXLHashMap {
-                ctx,
+                ctx: ctx.clone(),
                 buckets: buckets as u64,
                 bucket_default_capacity,
                 alloc,
@@ -168,7 +168,10 @@ where
     }
 
     fn get_lock_of_bucket_sync(&self, bucket_idx: usize) -> CXLMutexImpl {
-        let lock_cl = unsafe { self.cl_bucket_locks.add(CXLMutexImpl::required_cachelines(&self.ctx) * bucket_idx) };
+        let lock_cl = unsafe {
+            self.cl_bucket_locks
+                .add(CXLMutexImpl::required_cachelines(&self.ctx) * bucket_idx)
+        };
         CXLMutexImpl::from_cl_sync(lock_cl, self.ctx.clone())
     }
 
@@ -371,10 +374,10 @@ impl<A: Allocator> CXLObject for CXLHashMap<A> {
     }
 }
 
-impl <A: Allocator> CXLConstantSizedObject for CXLHashMap<A> {
-    fn required_cachelines(ctx: &Ctx) -> usize {
+impl<A: Allocator> CXLConstantSizedObject for CXLHashMap<A> {
+    fn required_cachelines(_ctx: &Ctx) -> usize {
         // Header + LockCLs + buckets * Locks
-        1
+        todo!()
     }
 }
 
@@ -553,7 +556,6 @@ mod tests {
     use super::*;
     use crate::{
         allocator::{CXL_ALLOC_MIN_SIZE, bitmap::CXLBitMapAlloc},
-        core::host::MAX_HOSTS,
         cxl_shm::SharedMemSegmentOptions,
         utils::{open_test_cxl_dev, test::new_ctx_leader},
     };
@@ -578,7 +580,7 @@ mod tests {
             buckets,
             bucket_default_capacity,
             Arc::new(std::alloc::System),
-            ctx.clone(),
+            &ctx,
         )
         .unwrap();
         info!("{hm:?}");
@@ -614,13 +616,9 @@ mod tests {
 
         let buckets = 32;
         let bucket_default_capacity = 256;
-        let mut hm = CXLHashMap::try_new(
-            buckets,
-            bucket_default_capacity,
-            Arc::new(cxl_alloc),
-            ctx.clone(),
-        )
-        .unwrap();
+        let mut hm =
+            CXLHashMap::try_new(buckets, bucket_default_capacity, Arc::new(cxl_alloc), &ctx)
+                .unwrap();
         info!("{hm:?}");
 
         hm.insert_sync(1, 10);

@@ -2,7 +2,9 @@ use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, invalidate, range_flush, range_invalidate,
 };
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_drop, cxl_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{
+    CXLConstantSizedObject, CXLObject, cxl_obj_drop, cxl_obj_from_cl_sync, cxl_sized_obj_new,
+};
 use crate::cxl_write_flush;
 use allocator_api2::alloc::Allocator;
 use log::trace;
@@ -95,7 +97,7 @@ where
 
     /// `default_capacity` space that is allocated by default for this CXLVector instance.
     /// `alloc` is the Allocator to use.
-    pub fn new_with_capacity(mut default_capacity: usize, alloc: Arc<A>, ctx: Ctx) -> Self {
+    pub fn new_with_capacity(mut default_capacity: usize, alloc: Arc<A>, ctx: &Ctx) -> Self {
         // Maybe we do two allocations here:
         // First for the meta data anchor Cacheline.
         // Second for the moving data storage.
@@ -124,23 +126,23 @@ where
             (VEC_CL_IDX, ctx.cl_to_offset(base_cl.add(1))) // TODO for now we place the data directly ahead of the anchor cl
         ]));
         CXLVector {
-            ctx,
             base_cl,
             alloc,
+            ctx: ctx.clone(),
             _t: PhantomData,
         }
     }
 
     /// Recreate a CXLVector from a cacheline.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>, ctx: Ctx) -> Self {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>, ctx: &Ctx) -> Self {
         trace!(
             "[{:#}] CXLVec::from_cl_sync(addr={base_cl:p})",
             ctx.cl_to_offset(base_cl)
         );
         cxl_obj_from_cl_sync::<Self>(base_cl, |_meta, _next_cl| CXLVector {
-            ctx,
             alloc,
             base_cl,
+            ctx: ctx.clone(),
             _t: PhantomData,
         })
     }
@@ -311,7 +313,9 @@ impl<T, A: Allocator> CXLObject for CXLVector<T, A> {
 #[cfg(test)]
 mod test {
     use super::CXLVector;
-    use crate::{allocator::os::OSAlloc, cxl_shm::SharedMemSegmentOptions, utils::test::new_ctx_leader};
+    use crate::{
+        allocator::os::OSAlloc, cxl_shm::SharedMemSegmentOptions, utils::test::new_ctx_leader,
+    };
     use log::trace;
     use std::sync::Arc;
 
@@ -326,7 +330,8 @@ mod test {
         let opts = SharedMemSegmentOptions::default();
         let ctx = new_ctx_leader(opts);
 
-        let mut v: CXLVector<u64, OSAlloc> = CXLVector::new_with_capacity(0,Arc::new(os_alloc), ctx.clone());
+        let mut v: CXLVector<u64, OSAlloc> =
+            CXLVector::new_with_capacity(0, Arc::new(os_alloc), &ctx);
 
         assert!(v.pop_sync() == None);
 
@@ -353,7 +358,7 @@ mod test {
 
         // Recreate the vec again and check it shows the same entries
         let mut v2: CXLVector<u64, OSAlloc> =
-            CXLVector::from_cl_sync(v.get_base_cl(), Arc::new(os_alloc), ctx.clone());
+            CXLVector::from_cl_sync(v.get_base_cl(), Arc::new(os_alloc), &ctx);
         assert!(v2.cap() == org_cap);
         assert!(v2.len() == org_len);
 
@@ -377,17 +382,18 @@ mod test {
         //drop(v2);
 
         // from_sync -> grow on org -> check that new from_sync on old ptr yields new state
-        let mut new_vec: CXLVector<u64, OSAlloc> = CXLVector::new_with_capacity(0, Arc::new(os_alloc), ctx.clone());
+        let mut new_vec: CXLVector<u64, OSAlloc> =
+            CXLVector::new_with_capacity(0, Arc::new(os_alloc), &ctx);
         let org_cap = new_vec.cap();
         for i in 0..org_cap {
             new_vec.push_sync(i as u64);
         }
         let current_base = new_vec.get_base_cl();
-        let mut new_vec_ref2 = CXLVector::from_cl_sync(current_base, Arc::new(os_alloc), ctx.clone());
+        let mut new_vec_ref2 = CXLVector::from_cl_sync(current_base, Arc::new(os_alloc), &ctx);
         new_vec_ref2.push_sync(1 as u64);
         // Reconstruct from old base_cl -> should use the update base_cl instead!
         let new_vec_ref3: CXLVector<u64, OSAlloc> =
-            CXLVector::from_cl_sync(current_base, Arc::new(os_alloc), ctx.clone());
+            CXLVector::from_cl_sync(current_base, Arc::new(os_alloc), &ctx);
         assert!(
             new_vec.get_base_cl() == new_vec_ref2.get_base_cl()
                 && new_vec_ref2.get_base_cl() == new_vec_ref3.get_base_cl()
