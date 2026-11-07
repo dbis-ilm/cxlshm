@@ -29,14 +29,11 @@ pub use error::{Result, ShmError};
 // API entrypoint
 // ---------------
 
-use crate::allocator::MemManager;
-use crate::com::ComManager;
 use crate::core::Cacheline;
 use crate::core::host::{LEADER_ID, PeerID};
 use crate::cxl::{Ctx, RuntimeContext};
 use crate::cxl_obj::CXLConstantSizedObject;
-use crate::cxl_shm::{CXLSharedMemSegment, CXLSharedStateHeader, SharedMemSegmentOptions};
-use crate::mutex::CXLMutexImpl;
+use crate::cxl_shm::{CXLSharedMemSegment, SharedMemSegmentOptions};
 use crate::utils::init_n_host_ids;
 use log::debug;
 
@@ -50,10 +47,9 @@ use log::debug;
 ///     CXL_NUM_HOSTS
 pub fn create_shared_memory_segment(
     base_cl: *mut Cacheline,
-    size: usize,
     options: SharedMemSegmentOptions,
 ) -> CXLSharedMemSegment {
-    debug!("create_shared_memory_segment(base_cl={base_cl:p}, size={size}, options={options:?})");
+    debug!("create_shared_memory_segment(base_cl={base_cl:p}, options={options:?})");
     if options.num_hosts == 0 {
         panic!("num_hosts cant be 0!");
     }
@@ -84,61 +80,15 @@ pub fn create_shared_memory_segment(
 
     let required_cl = 1 + CXLSharedMemSegment::required_cachelines(&ctx);
     assert!(
-        required_cl <= size / 64,
+        required_cl <= options.size / 64,
         "segment too small: config requires {required_cl} CLs, size provides {} CLs",
-        size / 64
+        options.size / 64
     );
 
-    // Next is com followed by mem
-    let (header, global_lock, com, mem) = if ctx.is_leader() {
-        // First Element is the header
-        let header_cl = base_cl;
-        let header = CXLSharedStateHeader::init(header_cl, size, ctx.num_hosts() as u16);
-        let mut next_cl = unsafe { base_cl.add(CXLSharedStateHeader::SIZE_CL) };
-
-        // Init global lock
-        let global_lock = CXLMutexImpl::init(next_cl, ctx.clone());
-        next_cl = global_lock.next_cl();
-
-        // Init com
-        let com = ComManager::init(next_cl, ctx.clone());
-        next_cl = com.next_cl();
-
-        // Init mem
-        let mem = MemManager::init(next_cl, ctx.clone());
-
-        // Mark as cxl shared state header as correctly initialized
-        CXLSharedStateHeader::set_finished(header_cl);
-
-        (header, global_lock, com, mem)
+    let segment = if ctx.is_leader() {
+        CXLSharedMemSegment::init(base_cl, &ctx)
     } else {
-        // this is still race condition prone...
-        std::thread::sleep(std::time::Duration::from_millis(50));
-
-        let header = CXLSharedStateHeader::blocking_from_cl_sync(base_cl);
-        let mut next_cl = unsafe { base_cl.add(CXLSharedStateHeader::SIZE_CL) };
-
-        // Init global lock
-        let global_lock = CXLMutexImpl::from_cl_sync(next_cl, ctx.clone());
-        next_cl = global_lock.next_cl();
-
-        // Init com
-        let com = ComManager::from_cl_sync(next_cl, ctx.clone());
-        next_cl = com.next_cl();
-
-        // Init mem
-        let mem = MemManager::from_cl_sync(next_cl, ctx.clone());
-
-        (header, global_lock, com, mem)
-    };
-
-    let segment = CXLSharedMemSegment {
-        base_cl,
-        context: ctx,
-        header,
-        com,
-        mem,
-        lock: global_lock,
+        CXLSharedMemSegment::from_cl(base_cl, &ctx)
     };
 
     segment.com.barrier.wait_for_all();

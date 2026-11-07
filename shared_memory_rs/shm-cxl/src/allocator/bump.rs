@@ -1,8 +1,8 @@
 use crate::core::{Cacheline, SegmentOffset, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CUSTOM_FIELD_IDX_START, CXLConstantSizedObject, CXLObject,
-    cxl_obj_from_cl_sync, cxl_sized_obj_new,
+    CUSTOM_FIELD_IDX_START, CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync,
+    cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl};
@@ -57,13 +57,13 @@ impl CXLBumpAlloc {
 
     /// Create this allocator at the given starting address `base_cl`.
     /// Allows to allocate up to (`capacity_cls` - required management metadata cachelines) of cachelines.
-    pub fn init(base_cl: *mut Cacheline, ctx: Ctx, capacity_cls: u64) -> Self {
+    pub fn init(base_cl: *mut Cacheline, capacity_cls: u64, ctx: &Ctx) -> Self {
         debug!("CXLBumpAlloc::init(base_cl={base_cl:p}, capacity_cls={capacity_cls})");
 
         let mut next_cl = cxl_sized_obj_new::<Self>(base_cl, &ctx);
 
         // Create Lock
-        let lock = CXLMutexImpl::init(next_cl, ctx.clone());
+        let lock = CXLMutexImpl::init(next_cl, ctx);
         next_cl = lock.next_cl();
 
         // (Header + Lock) as offset
@@ -84,15 +84,15 @@ impl CXLBumpAlloc {
             ]
         ));
 
-        CXLBumpAlloc { base_cl, lock, ctx }
+        CXLBumpAlloc { base_cl, lock, ctx: ctx.clone() }
     }
 
     ///Reconstruct from shared memory at `base_cl`.
-    pub fn from_cl(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
         cxl_obj_from_cl_sync(base_cl, |_meta, lock_cl| {
-            let lock = CXLMutexImpl::from_cl_sync(lock_cl, ctx.clone());
+            let lock = CXLMutexImpl::from_cl(lock_cl, ctx);
 
-            Self { base_cl, lock, ctx }
+            Self { base_cl, lock, ctx: ctx.clone() }
         })
     }
 
@@ -138,13 +138,6 @@ impl CXLObject for CXLBumpAlloc {
         self.base_cl
     }
 
-    /*
-    fn required_cachelines(&self, _ctx: &Ctx) -> usize {
-        // Metadata + allocatable memory
-        let m = self.read_meta();
-        CXLBumpAlloc::meta_get_max_offset(&m) as usize
-            - self.ctx.cl_to_offset(self.base_cl) as usize
-    }*/
 }
 
 #[cfg(test)]
@@ -169,7 +162,7 @@ mod test {
         // ═══════════════════════════════════════════════════════════════════
         // 1. init / from_cl_sync must yield identical views
         // ═══════════════════════════════════════════════════════════════════
-        let a = CXLBumpAlloc::init(base, ctx.clone(), capacity_cls);
+        let a = CXLBumpAlloc::init(base, capacity_cls, &ctx);
         let mut ma = a.read_meta();
         Cacheline::print_hex(&mut ma);
         assert_eq!(
@@ -178,7 +171,7 @@ mod test {
             "Required cachelines calculation broken"
         );
 
-        let b = CXLBumpAlloc::from_cl(base, ctx.clone());
+        let b = CXLBumpAlloc::from_cl(base, &ctx);
         let mut mb = b.read_meta();
         Cacheline::print_hex(&mut mb);
         assert_eq!(

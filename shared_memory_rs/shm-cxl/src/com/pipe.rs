@@ -59,6 +59,47 @@ impl CXLConstantSizedObject for Pipe {
 }
 
 impl Pipe {
+    pub fn init(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
+        debug!("Pipe::init(base_cl={base_cl:p})");
+
+        let next_cl = cxl_sized_obj_new::<Self>(base_cl, ctx);
+
+        let rx = CXLRingBuffer::init(next_cl, ctx);
+        let tx = CXLRingBuffer::init(rx.next_cl(), ctx);
+
+        Pipe {
+            base_cl,
+            rx,
+            tx,
+            ctx: ctx.clone(),
+        }
+    }
+
+    pub fn from_cl(base_cl: *mut Cacheline, id: Option<u64>, ctx: &Ctx) -> Self {
+        debug!("Pipe::from_cl_sync(base_cl={base_cl:p})");
+        cxl_obj_from_cl_sync(base_cl, |meta, next_cl| {
+            let rx = CXLRingBuffer::from_cl(next_cl, ctx);
+            let tx = CXLRingBuffer::from_cl(rx.next_cl(), ctx);
+            let rmeote_id = Pipe::get_id(&meta);
+            if rmeote_id > 0 {
+                Pipe {
+                    base_cl,
+                    rx: tx,
+                    tx: rx,
+                    ctx: ctx.clone(),
+                }
+            } else {
+                cxl_write_sync!((base_cl, PIPE_ID_IDX, id.unwrap()));
+                Pipe {
+                    base_cl,
+                    rx: rx,
+                    tx: tx,
+                    ctx: ctx.clone(),
+                }
+            }
+        })
+    }
+
     /// If id == 0 -> this Pipe is not used yet.
     #[inline]
     pub fn get_id(meta: &Cacheline) -> u64 {
@@ -67,51 +108,6 @@ impl Pipe {
     #[inline]
     fn clear_id(&self) {
         cxl_write_sync!((self.base_cl => [(PIPE_ID_IDX, 0)]));
-    }
-
-    /// Creates a RingBuffer Pair at `base_cl`.
-    pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        debug!("Pipe::init(base_cl={base_cl:p})");
-
-        let next_cl = cxl_sized_obj_new::<Self>(base_cl, &ctx);
-
-        let rx = CXLRingBuffer::init(next_cl, ctx.clone());
-
-        let tx = CXLRingBuffer::init(rx.next_cl(), ctx.clone());
-
-        Pipe {
-            base_cl,
-            rx,
-            tx,
-            ctx,
-        }
-    }
-
-    ///Treats `base_cl` as a pointer to Pipe.
-    /// If `id` is given then directly set the
-    pub fn from_cl_sync(base_cl: *mut Cacheline, id: Option<u64>, ctx: Ctx) -> Self {
-        debug!("Pipe::from_cl_sync(base_cl={base_cl:p})");
-        cxl_obj_from_cl_sync(base_cl, |meta, next_cl| {
-            let rx = CXLRingBuffer::from_cl_sync(next_cl, ctx.clone());
-            let tx = CXLRingBuffer::from_cl_sync(rx.next_cl(), ctx.clone());
-            let rmeote_id = Pipe::get_id(&meta);
-            if rmeote_id > 0 {
-                Pipe {
-                    base_cl,
-                    rx: tx,
-                    tx: rx,
-                    ctx,
-                }
-            } else {
-                cxl_write_sync!((base_cl, PIPE_ID_IDX, id.unwrap()));
-                Pipe {
-                    base_cl,
-                    rx: rx,
-                    tx: tx,
-                    ctx,
-                }
-            }
-        })
     }
 
     #[inline]
@@ -210,6 +206,9 @@ pub struct NamedPipes {
     pub ctx: Ctx,
 }
 
+unsafe impl Send for NamedPipes {}
+unsafe impl Sync for NamedPipes {}
+
 impl CXLConstantSizedObject for NamedPipes {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Meta + Lock + (N * Pipe)
@@ -219,7 +218,7 @@ impl CXLConstantSizedObject for NamedPipes {
 }
 
 impl NamedPipes {
-    pub fn new(alloc: Arc<impl Allocator>, ctx: Ctx) -> Self {
+    pub fn new(alloc: Arc<impl Allocator>, ctx: &Ctx) -> Self {
         debug!("NamedPipes::new(ctx={ctx:?})");
 
         let mem_layout = Layout::from_size_align(Self::required_bytes(&ctx), 64).unwrap();
@@ -229,7 +228,7 @@ impl NamedPipes {
         Self::init(base_cl, ctx)
     }
 
-    pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+    pub fn init(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
         debug!(
             "[{:#}] NamedPipes::init(base_cl={base_cl:p})",
             ctx.cl_to_offset(base_cl),
@@ -245,12 +244,12 @@ impl NamedPipes {
         cxl_write_sync!((base_cl => [ (NP_PIPES_IDX, pipes), (NP_PIPE_STRIDE_IDX, stride) ]));
 
         // Init data structures
-        let tpl = CXLMutexImpl::init(cl_lock, ctx.clone());
+        let tpl = CXLMutexImpl::init(cl_lock, &ctx);
         let next_cl = tpl.next_cl();
 
         for n in 0..pipes {
             // Create pipes without assigning IDs!
-            Pipe::init(unsafe { next_cl.add(n * stride) }, ctx.clone());
+            Pipe::init(unsafe { next_cl.add(n * stride) }, &ctx);
         }
 
         NamedPipes {
@@ -259,18 +258,17 @@ impl NamedPipes {
             base_cl,
             lock: tpl,
             cl_pipes: next_cl,
-            ctx,
+            ctx: ctx.clone(),
         }
     }
 
-    ///Treat `base_cl` as a pointer to a `NamedPipes` metadata and create an object from it.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
         debug!(
             "[{:#}] NamedPipes::from_cl(base_cl={base_cl:p})",
             ctx.cl_to_offset(base_cl),
         );
         cxl_obj_from_cl_sync(base_cl, |meta, lock_cl| {
-            let tpl = CXLMutexImpl::from_cl_sync(lock_cl, ctx.clone());
+            let tpl = CXLMutexImpl::from_cl(lock_cl, &ctx);
 
             let next_cl = tpl.next_cl();
 
@@ -280,7 +278,7 @@ impl NamedPipes {
                 base_cl,
                 lock: tpl,
                 cl_pipes: next_cl,
-                ctx,
+                ctx: ctx.clone(),
             }
         })
     }
@@ -309,10 +307,10 @@ impl NamedPipes {
             // If we encounter a pipe with the desired ID we use that instead
             if npid == id {
                 trace!("found id {id} @ {n}");
-                let p = Pipe::from_cl_sync(
+                let p = Pipe::from_cl(
                     unsafe { self.cl_pipes.add(offset) },
                     None,
-                    self.ctx.clone(),
+                    &self.ctx,
                 );
                 return Some(p);
             }
@@ -326,10 +324,10 @@ impl NamedPipes {
             "id={id} not found. Using free slot @ {}",
             free_pipe_offset / Self::required_cachelines(&self.ctx)
         );
-        let p = Pipe::from_cl_sync(
+        let p = Pipe::from_cl(
             unsafe { self.cl_pipes.add(free_pipe_offset) },
             Some(id),
-            self.ctx.clone(),
+            &self.ctx,
         );
         Some(p)
     }
@@ -344,9 +342,6 @@ impl CXLObject for NamedPipes {
         self.base_cl
     }
 }
-
-unsafe impl Send for NamedPipes {}
-unsafe impl Sync for NamedPipes {}
 
 #[cfg(test)]
 mod test {
@@ -370,14 +365,14 @@ mod test {
 
         let ctx = new_ctx_leader(SharedMemSegmentOptions::default().with_hosts(1));
 
-        let np = NamedPipes::new(Arc::new(os_alloc), ctx.clone());
+        let np = NamedPipes::new(Arc::new(os_alloc), &ctx);
 
         let np_ptr = ctx.cl_to_offset(np.base_cl);
 
         let join_handle = thread::spawn(move || {
             let thread_ctx = new_ctx_for(2, SharedMemSegmentOptions::default());
 
-            let my_np = NamedPipes::from_cl_sync(thread_ctx.offset_to_cl(np_ptr), thread_ctx);
+            let my_np = NamedPipes::from_cl(thread_ctx.offset_to_cl(np_ptr), &thread_ctx);
 
             let mut my_pipe = my_np.get_or_create_pipe(target_id).unwrap();
 
@@ -403,7 +398,7 @@ mod test {
         let base = unsafe { base.add(16 * 1024) };
 
         let ctx = new_ctx_leader(SharedMemSegmentOptions::default().with_hosts(1));
-        let _np = NamedPipes::init(base, ctx.clone());
+        let _np = NamedPipes::init(base, &ctx);
 
         let mem_ptr = base as usize;
 
@@ -413,7 +408,7 @@ mod test {
         for c in channels {
             let thread_ctx = ctx.clone();
             threads.push(thread::spawn(move || {
-                let named_pipes = NamedPipes::from_cl_sync(mem_ptr as *mut Cacheline, thread_ctx);
+                let named_pipes = NamedPipes::from_cl(mem_ptr as *mut Cacheline, &thread_ctx);
 
                 let mut myc = named_pipes.get_or_create_pipe(c).unwrap();
 

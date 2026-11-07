@@ -1,9 +1,7 @@
 use crate::core::host::{MAX_HOSTS, PeerID};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::Ctx;
-use crate::cxl_obj::{
-    CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
-};
+use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutex;
 use log::{debug, trace};
@@ -166,12 +164,33 @@ pub struct TournamentPetersonLock {
 impl CXLConstantSizedObject for TournamentPetersonLock {
     // 1 + ((n + (n / 2)) * PetersonLightLock::required_cxl_shared_state_cachelines_static())
     fn required_cachelines(ctx: &Ctx) -> usize {
-        1 + ((ctx.num_hosts() + (ctx.num_hosts() / 2))
-            * PetersonLightLock::SIZE_CL)
+        1 + ((ctx.num_hosts() + (ctx.num_hosts() / 2)) * PetersonLightLock::SIZE_CL)
     }
 }
 
 impl TournamentPetersonLock {
+    pub fn init(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
+        debug!(
+            "[{:}] TPL::init(base_cl={base_cl:p})",
+            ctx.cl_to_offset(base_cl),
+        );
+        cxl_sized_obj_new::<Self>(base_cl, &ctx);
+
+        let t = TournamentPetersonLock {
+            base_cl,
+            ctx: ctx.clone(),
+        };
+        t.init_locks(1, t.ctx.num_hosts() / 2, t.ctx.num_hosts() / 2);
+        t
+    }
+
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
+        cxl_obj_from_cl_sync(base_cl, |_meta, _state_cl| TournamentPetersonLock {
+            base_cl,
+            ctx: ctx.clone(),
+        })
+    }
+
     pub fn print_state(&self) {
         for i in 0..self.ctx.num_hosts() {
             let p = PetersonLightLock::from_ptr(
@@ -181,27 +200,6 @@ impl TournamentPetersonLock {
             );
             p.print_state(&self.ctx);
         }
-    }
-
-    /// `base` is the start of the CXL memory region where this lock will be placed.
-    /// `hosts` indicates how many concurrent processes shall be supported.
-    pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        debug!(
-            "[{:}] TPL::init(base_cl={base_cl:p})",
-            ctx.cl_to_offset(base_cl),
-        );
-        cxl_sized_obj_new::<Self>(base_cl, &ctx);
-
-        let t = TournamentPetersonLock { base_cl, ctx };
-        t.init_locks(1, t.ctx.num_hosts() / 2, t.ctx.num_hosts() / 2);
-        t
-    }
-
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        cxl_obj_from_cl_sync(base_cl, |_meta, _state_cl| TournamentPetersonLock {
-            base_cl,
-            ctx,
-        })
     }
 
     fn is_leaf_index(&self, index: usize) -> bool {
@@ -334,7 +332,7 @@ impl CXLConstantSizedObject for BakeryLock {
 impl BakeryLock {
     const MAGIC: u64 = 0x51;
 
-    pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> BakeryLock {
+    pub fn init(base_cl: *mut Cacheline, ctx: &Ctx) -> BakeryLock {
         let lock_start_cl = cxl_sized_obj_new::<Self>(base_cl, &ctx);
 
         let mut r = BakeryLock {
@@ -354,14 +352,14 @@ impl BakeryLock {
         r
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> BakeryLock {
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: &Ctx) -> BakeryLock {
         cxl_obj_from_cl_sync(base_cl, |_meta, lock_start_cl| {
             let mut r = BakeryLock {
                 base_cl,
                 myid: ctx.idx(),
                 entering: [0 as *mut Cacheline; MAX_HOSTS],
                 number: [0 as *mut Cacheline; MAX_HOSTS],
-                ctx,
+                ctx: ctx.clone(),
             };
             for i in 0..r.ctx.num_hosts() {
                 r.entering[i] = unsafe { lock_start_cl.add(i) };
@@ -411,21 +409,21 @@ impl BakeryLock {
     }
 }
 
-impl CXLMutex for BakeryLock {
-    fn lock(&self) {
-        self.lock();
-    }
-    fn unlock(&self) {
-        self.unlock();
-    }
-}
-
 impl CXLObject for BakeryLock {
     fn obj_type_id() -> u64 {
         BakeryLock::MAGIC
     }
     fn base_cl(&self) -> *mut Cacheline {
         self.base_cl
+    }
+}
+
+impl CXLMutex for BakeryLock {
+    fn lock(&self) {
+        self.lock();
+    }
+    fn unlock(&self) {
+        self.unlock();
     }
 }
 
@@ -463,7 +461,7 @@ mod test_nhost {
         let opts = SharedMemSegmentOptions::default().with_hosts(lock_slots);
         let ctx = new_ctx_leader(opts);
 
-        let tpl = TournamentPetersonLock::init(cl_locks_header, ctx.clone());
+        let tpl = TournamentPetersonLock::init(cl_locks_header, &ctx);
         assert_eq!(
             cxl_read_cacheline_sync(cl_locks_header).d[2],
             TournamentPetersonLock::required_cachelines(&ctx) as u64,
@@ -474,7 +472,7 @@ mod test_nhost {
         let machine_ids: Vec<usize> = (1..lock_slots + 1).collect();
         for i in machine_ids {
             let thread_ctx = new_ctx_for(i as u16, opts);
-            let thread_tpl = TournamentPetersonLock::from_cl_sync(tpl.base_cl(), thread_ctx);
+            let thread_tpl = TournamentPetersonLock::from_cl(tpl.base_cl(), &thread_ctx);
             threads.push(thread::spawn(move || {
                 thread_tpl.lock();
 

@@ -22,7 +22,6 @@ pub struct ComOptions {
     pub named_pipe_options: NamedPipeOptions,
 }
 impl ComOptions {
-    ///
     pub fn default() -> Self {
         let ipc_opts = CXLIpcOptions::default();
         ComOptions {
@@ -72,7 +71,7 @@ impl CXLConstantSizedObject for ComManager {
 }
 
 impl ComManager {
-    pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+     pub fn init(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
         debug!("ComManager::init(base_cl={base_cl:p}, ctx={ctx:?})");
 
         let mut next_cl =
@@ -80,7 +79,7 @@ impl ComManager {
 
         // Barrier
         let cl_barrier = next_cl;
-        let barrier = CXLBarrier::init(cl_barrier, ctx.clone());
+        let barrier = CXLBarrier::init(cl_barrier, &ctx);
         next_cl = barrier.next_cl();
         debug!(
             "ComManager::init()   Barrier: {} <-> {}",
@@ -90,7 +89,7 @@ impl ComManager {
 
         // IPC state structure
         let cl_ipc = next_cl;
-        let ipc = CXLIpc::init(cl_ipc, ctx.clone());
+        let ipc = CXLIpc::init(cl_ipc, &ctx);
         next_cl = ipc.next_cl();
         debug!(
             "ComManager::init()   IPC: {} <-> {}",
@@ -101,7 +100,7 @@ impl ComManager {
         // Named pipes stuff
         let named_pipes = if ctx.config.com.include_named_pipes {
             let cl_named_pipes_base = next_cl;
-            let named_pipes = NamedPipes::init(cl_named_pipes_base, ctx.clone());
+            let named_pipes = NamedPipes::init(cl_named_pipes_base, &ctx);
             next_cl = named_pipes.next_cl();
             debug!(
                 "ComManager::init()   NamedPipes: {} <-> {}",
@@ -121,10 +120,10 @@ impl ComManager {
         }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
         cxl_obj_from_cl_sync::<Self>(base_cl, |_meta, mut next_cl| {
             let cl_barrier = next_cl;
-            let barrier = CXLBarrier::from_cl(cl_barrier, ctx.clone());
+            let barrier = CXLBarrier::from_cl(cl_barrier, &ctx);
             next_cl = barrier.next_cl();
             debug!(
                 "ComManager::init()   Barrier: {} <-> {}",
@@ -134,7 +133,7 @@ impl ComManager {
 
             // IPC state
             let cl_ipc = next_cl;
-            let ipc = CXLIpc::from_cl_sync(cl_ipc, ctx.clone());
+            let ipc = CXLIpc::from_cl(cl_ipc, &ctx);
             next_cl = ipc.next_cl();
             debug!(
                 "ComManager::init()   IPC: {} <-> {}",
@@ -145,7 +144,7 @@ impl ComManager {
             // Named pipes stuff
             let named_pipes = if ctx.config.com.include_named_pipes {
                 let cl_named_pipes_base = next_cl;
-                let named_pipes = NamedPipes::from_cl_sync(cl_named_pipes_base, ctx.clone());
+                let named_pipes = NamedPipes::from_cl(cl_named_pipes_base, &ctx);
                 next_cl = named_pipes.next_cl();
                 debug!(
                     "ComManager::init()   NamedPipes: {} <-> {}",

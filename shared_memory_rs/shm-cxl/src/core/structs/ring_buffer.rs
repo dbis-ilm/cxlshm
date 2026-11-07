@@ -106,7 +106,8 @@ pub struct CXLRingBuffer {
 impl CXLConstantSizedObject for CXLRingBuffer {
     fn required_cachelines(ctx: &Ctx) -> usize {
         // Meta + Head_idx + Tail_idx + (capacity * slot size)
-        3 + (ctx.config.com.ipc_opts.rb_opts.capacity * ctx.config.com.ipc_opts.rb_opts.slot_size_cl)
+        3 + (ctx.config.com.ipc_opts.rb_opts.capacity
+            * ctx.config.com.ipc_opts.rb_opts.slot_size_cl)
     }
 }
 
@@ -178,7 +179,7 @@ impl CXLRingBuffer {
 
     /// Recreate a RingBuffer from its shared state.
     /// Increments the reference counter.
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
         debug!(
             "[{:#}] CXLRingBuffer::from_cl_sync(base_cl={base_cl:p})",
             ctx.cl_to_offset(base_cl),
@@ -486,6 +487,8 @@ mod test {
     use crate::cxl_write_sync;
     use crate::utils::open_test_cxl_dev;
     use crate::utils::test::{new_ctx_leader, new_ctx_with_default_options_for_leader};
+    use allocator_api2::alloc::Allocator;
+    use std::sync::Arc;
     use std::thread;
     use std::time::SystemTime;
 
@@ -792,7 +795,7 @@ mod test {
         });
         let con = thread::spawn(move || {
             let ctx = new_ctx_with_default_options_for_leader(1);
-            let mut rb = CXLRingBuffer::from_cl_sync(mem_ptr as *mut Cacheline, &ctx);
+            let mut rb = CXLRingBuffer::from_cl(mem_ptr as *mut Cacheline, &ctx);
             let mut stalled = 0;
             let start = SystemTime::now();
             for _i in 0..target {

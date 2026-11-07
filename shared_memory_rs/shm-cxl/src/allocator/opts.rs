@@ -86,7 +86,7 @@ impl CXLConstantSizedObject for MemManager {
 }
 
 impl MemManager {
-    pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+    pub fn init(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
         debug!(
             "MemManager::init(base_cl={base_cl:p}, ctx={ctx:?}) -> {:?}",
             ctx.config.mem
@@ -105,11 +105,11 @@ impl MemManager {
             NoAlloc => CXLAlloc::NoAlloc,
             Bump => CXLAlloc::Bump(CXLBumpAlloc::init(
                 cl_alloc,
-                ctx.clone(),
                 remaining_space as u64,
+                ctx,
             )),
             BitMap => CXLAlloc::BitMap(
-                CXLBitMapAlloc::try_new(cl_alloc, CXL_ALLOC_MIN_SIZE, remaining_space, ctx.clone())
+                CXLBitMapAlloc::try_new(cl_alloc, CXL_ALLOC_MIN_SIZE, remaining_space, ctx)
                     .unwrap(),
             ),
             #[cfg(feature = "llfree")]
@@ -156,12 +156,12 @@ impl MemManager {
         }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+    pub fn from_cl(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
         cxl_obj_from_cl_sync(base_cl, |_m, alloc_cl| {
             let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
                 NoAlloc => CXLAlloc::NoAlloc,
-                Bump => CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx.clone())),
-                BitMap => CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl, ctx.clone())),
+                Bump => CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx)),
+                BitMap => CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl, ctx)),
                 #[cfg(feature = "llfree")]
                 LLfree => {
                     unimplemented!();

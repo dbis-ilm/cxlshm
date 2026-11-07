@@ -87,7 +87,7 @@ impl MutexOptions {
 // ------------------------------------------------------
 
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConstantSizedObject,cxl_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{CXLConstantSizedObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::mutex::CXLMutexVariant::{Bakery, TournamentPeterson};
 
 #[derive(Debug)]
@@ -122,29 +122,29 @@ impl CXLLockObject {
         unsafe { self.base_cl.add(1) }
     }
 
-    pub fn init(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
-        let lock_cl = cxl_sized_obj_new::<CXLLockObject>(base_cl, &ctx);
+    pub fn init(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
+        let lock_cl = cxl_sized_obj_new::<CXLLockObject>(base_cl, ctx);
 
         let lock_impl: CXLLockImpl = match ctx.config.mutex.mutex {
             CXLMutexVariant::Bakery => {
-                CXLLockImpl::CXLBakery(BakeryLock::init(lock_cl, ctx.clone()))
+                CXLLockImpl::CXLBakery(BakeryLock::init(lock_cl, ctx))
             }
             CXLMutexVariant::TournamentPeterson => CXLLockImpl::CXLTournamentPeterson(
-                TournamentPetersonLock::init(lock_cl, ctx.clone()),
+                TournamentPetersonLock::init(lock_cl, ctx),
             ),
         };
 
         CXLLockObject { base_cl, lock_impl }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: Ctx) -> Self {
+    pub fn from_cl_sync(base_cl: *mut Cacheline, ctx: &Ctx) -> Self {
         cxl_obj_from_cl_sync(base_cl, |_m, lock_cl| {
             let lock_impl: CXLLockImpl = match ctx.config.mutex.mutex {
                 CXLMutexVariant::Bakery => {
-                    CXLLockImpl::CXLBakery(BakeryLock::from_cl_sync(lock_cl, ctx.clone()))
+                    CXLLockImpl::CXLBakery(BakeryLock::from_cl(lock_cl, ctx))
                 }
                 CXLMutexVariant::TournamentPeterson => CXLLockImpl::CXLTournamentPeterson(
-                    TournamentPetersonLock::from_cl_sync(lock_cl, ctx.clone()),
+                    TournamentPetersonLock::from_cl(lock_cl, ctx),
                 ),
             };
 

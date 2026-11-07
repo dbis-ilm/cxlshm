@@ -137,6 +137,7 @@ typedef struct MemOptions {
 typedef struct SharedMemSegmentOptions {
   uintptr_t num_hosts;
   bool use_offset_zero;
+  uintptr_t size;
   struct MutexOptions mutex;
   struct ComOptions com;
   struct MemOptions mem;
@@ -172,7 +173,6 @@ struct CXLDev open_cxl_daxdev_default(void);
  * -
  */
 CXLSharedSegmentHandle *cxl_shared_segment_create(struct Cacheline *base_cl,
-                                                  uintptr_t size,
                                                   struct SharedMemSegmentOptions opts);
 
 void cxl_shared_segment_destroy(CXLSharedSegmentHandle *handle);

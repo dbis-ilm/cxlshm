@@ -32,14 +32,21 @@ pub trait CXLObject {
         unsafe { self.base_cl().add(1) }
     }
 
+    //type Config;
+
+    // Creates Self at `base_cl` without checking if something else was present.
+    // Consumes cachelines depening on the given context.
+    //fn init(base_cl: *mut Cacheline, ctx: &Ctx, cfg: Self::Config) -> Self;
+
+    // Expects Self to have been created at `base_cl` and attaches to the existing CXLObject.
+    //fn from_cl(base_cl: *mut Cacheline, ctx: &Ctx) -> Self;
+
+    // fn new_with_alloc(A: impl Alloc, ctx) -> new()
+
     // During recover of from_cl this should be validated as well
     //fn checksum()->
-
-    // fn new() calls new or from_cl depending on id
-    // fn new_with_alloc(A: impl Alloc, ctx) -> new()
-    // fn from_cl(base_cl, ctx) -> T Panics if not T
-    // fn init(base_cl, ctx) -> T
 }
+//impl<O: CXLObject<Config = ()>> dyn O {}
 
 /// Creates the allocation metadata for a newly created data structure.
 /// Returns a pointer to the address directly after the metadata.
@@ -113,6 +120,19 @@ pub trait CXLConstantSizedObject: CXLObject {
         let size_in_cl = self.cxl_sized_obj_get_size_cl();
         unsafe { self.base_cl().add(size_in_cl) }
     }
+
+    /*
+    fn new(alloc: Arc<impl Allocator>, ctx: &Ctx) -> Self
+    where
+        Self: Sized,
+    {
+        let mem_layout = Layout::from_size_align(Self::required_bytes(&ctx), 64).unwrap();
+        let mem = alloc.allocate(mem_layout).unwrap();
+        let base_cl = mem.as_ptr() as *mut Cacheline;
+
+        CXLObject::init(base_cl, ctx)
+    }
+    */
 }
 
 /// Creates the allocation metadata for a newly created data structure.

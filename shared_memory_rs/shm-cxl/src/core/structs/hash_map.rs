@@ -91,7 +91,7 @@ where
         let cl_bucket_locks = unsafe { cl_bucket_offsets.add(required_cls_for_buckets) };
         let mut next_cl = cl_bucket_locks;
         for _ in 0..buckets {
-            let l = CXLMutexImpl::init(next_cl, ctx.clone());
+            let l = CXLMutexImpl::init(next_cl, &ctx);
             next_cl = l.next_cl();
         }
 
@@ -133,7 +133,7 @@ where
             let cl_bucket_locks = unsafe { cl_bucket_offsets.add(required_cl_for_buckets) };
 
             let next_cl = cl_bucket_locks;
-            let _lock_at_idx_1 = CXLMutexImpl::from_cl_sync(next_cl, ctx.clone());
+            let _lock_at_idx_1 = CXLMutexImpl::from_cl(next_cl, &ctx);
 
             debug!(
                 "[{:#}] CXLHashMap::from_cl_sync(base_cl={base_cl:p}) -> buckets:{} locks:{}",
@@ -172,7 +172,7 @@ where
             self.cl_bucket_locks
                 .add(CXLMutexImpl::required_cachelines(&self.ctx) * bucket_idx)
         };
-        CXLMutexImpl::from_cl_sync(lock_cl, self.ctx.clone())
+        CXLMutexImpl::from_cl(lock_cl, &self.ctx)
     }
 
     fn get_bucket_offset_sync(&self, bucket_idx: usize) -> u64 {
@@ -226,7 +226,7 @@ where
                 bucket
             }
             // Append to existing bucket
-            false => CXLHashMapBucket::from_cl_sync(
+            false => CXLHashMapBucket::from_cl(
                 self.ctx.offset_to_cl(bucket_offset),
                 self.alloc.clone(),
             ),
@@ -247,7 +247,7 @@ where
 
         match bucket_offset == 0 {
             true => {}
-            false => CXLHashMapBucket::from_cl_sync(
+            false => CXLHashMapBucket::from_cl(
                 self.ctx.offset_to_cl(bucket_offset),
                 self.alloc.clone(),
             )
@@ -267,7 +267,7 @@ where
                 true => {
                     encountered_empty_bucket = true;
                 }
-                false => CXLHashMapBucket::from_cl_sync(
+                false => CXLHashMapBucket::from_cl(
                     self.ctx.offset_to_cl(bucket_offset),
                     self.alloc.clone(),
                 )
@@ -344,7 +344,7 @@ where
         let result = match bucket_offset == 0 {
             true => vec![],
             false => {
-                let b = CXLHashMapBucket::from_cl_sync(
+                let b = CXLHashMapBucket::from_cl(
                     self.ctx.offset_to_cl(bucket_offset),
                     self.alloc.clone(),
                 );
@@ -435,7 +435,7 @@ where
         }
     }
 
-    pub fn from_cl_sync(base_cl: *mut Cacheline, alloc: Arc<A>) -> Self {
+    pub fn from_cl(base_cl: *mut Cacheline, alloc: Arc<A>) -> Self {
         cxl_obj_from_cl_sync::<Self>(base_cl, |meta, _next_cl| CXLHashMapBucket {
             base_cl,
             alloc_size_bytes: meta.d[BUCKET_CAPACITY_IDX],
@@ -612,7 +612,7 @@ mod tests {
         let ctx = new_ctx_leader(opts);
 
         let cxl_alloc =
-            CXLBitMapAlloc::try_new(mem_base, CXL_ALLOC_MIN_SIZE, size, ctx.clone()).unwrap();
+            CXLBitMapAlloc::try_new(mem_base, CXL_ALLOC_MIN_SIZE, size, &ctx).unwrap();
 
         let buckets = 32;
         let bucket_default_capacity = 256;

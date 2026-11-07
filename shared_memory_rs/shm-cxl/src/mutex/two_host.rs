@@ -29,7 +29,7 @@ pub struct DekkersLock {
 }
 
 impl DekkersLock {
-    fn init(base_ptr: *mut Cacheline, ctx: Ctx) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn init(base_ptr: *mut Cacheline, ctx: &Ctx) -> Result<Self, Box<dyn std::error::Error>> {
         let id = ctx.id();
 
         let l = DekkersLock {
@@ -83,7 +83,7 @@ pub struct PetersonLock {
     turn: *mut Cacheline,
 }
 impl PetersonLock {
-    pub fn init(base_ptr: *mut Cacheline, ctx: Ctx) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn init(base_ptr: *mut Cacheline, ctx: &Ctx) -> Result<Self, Box<dyn std::error::Error>> {
         let l = PetersonLock {
             id: (ctx.id() % 2) as usize,
             turn: base_ptr,
@@ -150,7 +150,7 @@ mod test_two_hosts {
         cxl_write_sync!((counter, 0));
 
         let ctx = new_ctx_leader(SharedMemSegmentOptions::default());
-        let lock = PetersonLock::init(mem, ctx).unwrap();
+        let lock = PetersonLock::init(mem, &ctx).unwrap();
         lock.print_state();
 
         lock.lock();
@@ -179,7 +179,7 @@ mod test_two_hosts {
             let barrier_b = unsafe { mem_ptr.add(4) };
 
             let thread_ctx = new_ctx_for(2, SharedMemSegmentOptions::default());
-            let lock_b = PetersonLock::init(mem_ptr, thread_ctx).unwrap();
+            let lock_b = PetersonLock::init(mem_ptr, &thread_ctx).unwrap();
 
             lock_b.lock();
             cxl_write_sync!((counter_ptr, cxl_read_cacheline_sync(counter_ptr).d[0] + 1));
