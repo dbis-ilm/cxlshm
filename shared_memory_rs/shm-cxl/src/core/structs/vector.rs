@@ -77,9 +77,10 @@ where
     pub fn len(&self) -> usize {
         unsafe { *self.base_cl }.d[VEC_LEN_IDX] as usize
     }
+    /// We store the full allocation size in bytes. So remove Anchor and divide by type size
     #[inline]
     pub fn cap(&self) -> usize {
-        unsafe { *self.base_cl }.d[VEC_CAP_IDX] as usize
+        (unsafe { *self.base_cl }.d[VEC_CAP_IDX] as usize - 64) / size_of::<T>()
     }
     /// Pointer to the start of the actual memory of this vector.
     /// Should only be called after reloading shared state
@@ -118,7 +119,7 @@ where
             ctx.cl_to_offset(base_cl),
         );
 
-        cxl_sized_obj_new::<Self>(base_cl, &ctx);
+        cxl_sized_obj_new::<Self>(base_cl, ctx);
 
         cxl_write_flush!((base_cl => [
             (VEC_LEN_IDX, 0),
@@ -159,9 +160,11 @@ where
     fn grow_sync(&mut self) {
         let old_data_ptr = self.get_data_start();
 
+        let new_num_elems = self.cap() * 2;
+        // Alloc Anchor CL + Current capactiy * 2
         let new_mem = self
             .alloc
-            .allocate(Layout::from_size_align(self.cap() * 2, 64).unwrap())
+            .allocate(Layout::from_size_align(64 + (new_num_elems * size_of::<T>()), 64).unwrap())
             .unwrap();
 
         let new_data_cl = new_mem.as_ptr() as *mut Cacheline;
@@ -174,9 +177,9 @@ where
 
         // Copy data to new vector and make sure that new data gets written to CXL shared memory without local cache eviction
         unsafe {
-            std::ptr::copy(old_data_ptr as *mut Cacheline, new_data_cl, self.len());
+            std::ptr::copy(old_data_ptr, new_data_cl as *mut T, self.len());
         }
-        range_flush(new_data_cl, self.len());
+        range_flush(new_data_cl, (self.len() * size_of::<T>()).div_ceil(64));
 
         // TODO Call drop on previous vector elements?
         // do this once we actually use a double alloc
@@ -266,18 +269,16 @@ impl<T: Sized, A: Allocator> Drop for CXLVector<T, A> {
                 let capa = self.cap();
                 // Drop each individual element
                 while let Some(_) = self.pop_sync() {}
+                // Kill the metadata
+                cl_set_zero_sync(self.get_base_cl());
                 // Drop the allocation
-                let layout = Layout::array::<T>(capa).unwrap();
+                let layout = Layout::array::<u8>(64 + (capa * size_of::<T>())).unwrap();
                 unsafe {
                     self.alloc.deallocate(
                         std::ptr::NonNull::new_unchecked(self.get_base_cl() as *mut u8),
                         layout,
                     );
                 }
-
-                // TODO drop anchor
-                // Kill the metadata
-                cl_set_zero_sync(self.get_base_cl());
             }
         }
     }
@@ -321,8 +322,6 @@ mod test {
 
     #[test]
     fn base() {
-        // This test does not verify correct cross host behaviour!
-
         let _ = env_logger::try_init();
 
         let os_alloc = OSAlloc::create();
@@ -331,7 +330,7 @@ mod test {
         let ctx = new_ctx_leader(opts);
 
         let mut v: CXLVector<u64, OSAlloc> =
-            CXLVector::new_with_capacity(0, Arc::new(os_alloc), &ctx);
+            CXLVector::new_with_capacity(10, Arc::new(os_alloc), &ctx);
 
         assert!(v.pop_sync() == None);
 

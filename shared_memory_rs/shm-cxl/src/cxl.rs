@@ -63,7 +63,7 @@ impl RuntimeContext {
     }
     #[inline]
     pub fn offset_to_cl(&self, offset: SegmentOffset) -> *mut Cacheline {
-        unsafe { (self.mem_offset as *mut Cacheline).byte_add(offset as usize) }
+        (self.mem_offset + (offset as u64) * 64) as *mut Cacheline
     }
 
     /// Number of hosts present
