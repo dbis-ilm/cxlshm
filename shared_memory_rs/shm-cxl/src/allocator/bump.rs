@@ -60,7 +60,7 @@ impl CXLBumpAlloc {
     pub fn init(base_cl: *mut Cacheline, capacity_cls: u64, ctx: &Ctx) -> Self {
         debug!("CXLBumpAlloc::init(base_cl={base_cl:p}, capacity_cls={capacity_cls})");
 
-        let mut next_cl = cxl_sized_obj_new::<Self>(base_cl, &ctx);
+        let mut next_cl = cxl_sized_obj_new::<Self>(base_cl, ctx);
 
         // Create Lock
         let lock = CXLMutexImpl::init(next_cl, ctx);
@@ -84,7 +84,11 @@ impl CXLBumpAlloc {
             ]
         ));
 
-        CXLBumpAlloc { base_cl, lock, ctx: ctx.clone() }
+        CXLBumpAlloc {
+            base_cl,
+            lock,
+            ctx: ctx.clone(),
+        }
     }
 
     ///Reconstruct from shared memory at `base_cl`.
@@ -92,7 +96,11 @@ impl CXLBumpAlloc {
         cxl_obj_from_cl_sync(base_cl, |_meta, lock_cl| {
             let lock = CXLMutexImpl::from_cl(lock_cl, ctx);
 
-            Self { base_cl, lock, ctx: ctx.clone() }
+            Self {
+                base_cl,
+                lock,
+                ctx: ctx.clone(),
+            }
         })
     }
 
@@ -137,13 +145,14 @@ impl CXLObject for CXLBumpAlloc {
     fn base_cl(&self) -> *mut Cacheline {
         self.base_cl
     }
-
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::utils::test::new_ctx_with_default_options_for;
+    use crate::{
+        allocator::MemOptions, cxl_shm::SharedMemSegmentOptions, utils::test::new_ctx_leader,
+    };
     use log::*;
     use std::alloc::Layout;
 
@@ -157,7 +166,10 @@ mod test {
         let heap = unsafe { std::alloc::alloc(Layout::from_size_align(heap_bytes, 64).unwrap()) };
         let base = heap as *mut Cacheline;
 
-        let ctx = new_ctx_with_default_options_for(0, 2);
+        let opts = SharedMemSegmentOptions::default()
+            .with_hosts(2)
+            .with_mem_opts(MemOptions::default().with_size_cl(capacity_cls as usize));
+        let ctx = new_ctx_leader(opts);
 
         // ═══════════════════════════════════════════════════════════════════
         // 1. init / from_cl_sync must yield identical views

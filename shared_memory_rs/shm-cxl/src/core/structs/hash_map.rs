@@ -563,7 +563,7 @@ mod tests {
     use std::alloc::Layout;
 
     #[test]
-    fn base_sys_alloc() {
+    fn base() {
         let _ = env_logger::try_init();
 
         let block_size = CXL_ALLOC_MIN_SIZE;
@@ -605,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn base_cxl_alloc() {
+    fn base_cxl() {
         let (mem_base, size) = open_test_cxl_dev();
 
         let opts = SharedMemSegmentOptions::default();
