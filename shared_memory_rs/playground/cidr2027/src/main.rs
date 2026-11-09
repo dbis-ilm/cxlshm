@@ -4,8 +4,9 @@ use shm_cxl::com::ComOptions;
 use shm_cxl::com::ipc::{CXLIpc, CXLIpcOptions};
 use shm_cxl::core::host::PeerMachineID;
 use shm_cxl::core::{CXLRBParams, Cacheline};
-use shm_cxl::cxl_v2::{SharedMemSegmentOptions, create_shared_memory_segment};
 use shm_cxl::utils::open_test_cxl_dev;
+use shm_cxl::cxl_shm::{SharedMemSegmentOptions};
+use shm_cxl::create_shared_memory_segment;
 use std::sync::{Arc, Mutex, RwLock};
 use std::{thread, time};
 
@@ -26,7 +27,7 @@ struct RuntimedataConsumer {
 
 // Jeder Host schickt jedem anderen Host X Werte
 fn dist_buffers_producer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedata>>) {
-    println!("Producer {tid} using ipc at {:p}", ipc.get_base_cl());
+    println!("Producer {tid} using ipc at {:p}", ipc.base_cl);
 
     let start = time::SystemTime::now();
     for i in 0..args.msgs {
@@ -63,7 +64,7 @@ fn dist_buffer_consumer(
     ipc: &mut CXLIpc,
     rt: Arc<RwLock<RuntimedataConsumer>>,
 ) {
-    println!("Consumer {tid} using ipc at {:p}", ipc.get_base_cl());
+    println!("Consumer {tid} using ipc at {:p}", ipc.base_cl);
     let mut local_msg_counter = 0;
     let msg_target = args.msgs * (args.num_hosts - 1);
 
@@ -119,8 +120,9 @@ fn main() {
     let com_opts = ComOptions::default().with_ipc_options(ipc_opts);
     let options = SharedMemSegmentOptions::default()
         .with_com_opts(com_opts)
+        .with_size(size)
         .with_hosts(args.num_hosts);
-    let segment = create_shared_memory_segment(dev, size, options);
+    let segment = create_shared_memory_segment(dev, options);
 
     println!(
         "Running... target={} msgs per host init={:?}",
@@ -136,7 +138,7 @@ fn main() {
     };
     let rt_consumer = Arc::new(RwLock::new(d));
 
-    let base_cl = segment.com.ipc.get_base_cl() as u64;
+    let base_cl = segment.com.ipc.base_cl as u64;
 
     // Observer thread
     let timer = timer::Timer::new();
@@ -181,7 +183,7 @@ fn main() {
         let rt_consumer_clone = rt_consumer.clone();
         let ctx = segment.context.clone();
         threads.push(thread::spawn(move || {
-            let mut ipc = CXLIpc::from_cl_sync(base_cl as *mut Cacheline, ctx).unwrap();
+            let mut ipc = CXLIpc::from_cl(base_cl as *mut Cacheline, &ctx);
             dist_buffer_consumer(i, &args2, &mut ipc, rt_consumer_clone);
         }));
     }
@@ -192,7 +194,7 @@ fn main() {
         let rt_prod_clone = rt_prod.clone();
         let ctx = segment.context.clone();
         threads.push(thread::spawn(move || {
-            let mut ipc = CXLIpc::from_cl_sync(base_cl as *mut Cacheline, ctx).unwrap();
+            let mut ipc = CXLIpc::from_cl(base_cl as *mut Cacheline, &ctx);
             dist_buffers_producer(i, &args2, &mut ipc, rt_prod_clone);
         }));
     }

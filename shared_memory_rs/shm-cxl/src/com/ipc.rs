@@ -56,7 +56,7 @@ pub const IPC_NO_OFFSET: u64 = u64::MAX;
 
 #[derive(Debug)]
 pub struct CXLIpc {
-    base_cl: *mut Cacheline,
+    pub base_cl: *mut Cacheline,
 
     rr_cursor: usize, // Round-robin cursor for fairness across multiple peers.
 
