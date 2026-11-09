@@ -98,7 +98,7 @@ impl MemManager {
             .config
             .mem
             .size_cl
-            .saturating_sub(next_cl as usize - base_cl as usize);
+            .saturating_sub((next_cl as usize - base_cl as usize) / 64);
 
         let cl_alloc = next_cl;
         let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {

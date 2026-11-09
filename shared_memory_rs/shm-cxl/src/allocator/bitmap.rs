@@ -1,8 +1,8 @@
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CUSTOM_FIELD_IDX_START, CXLConstantSizedObject, CXLObject,
-    cxl_obj_from_cl_sync, cxl_sized_obj_new,
+    CUSTOM_FIELD_IDX_START, CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync,
+    cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutexImpl;
@@ -57,10 +57,13 @@ impl CXLBitMapAlloc {
     pub fn try_new(
         base_cl: *mut Cacheline,
         block_size: usize,
-        memory_size: usize,
+        memory_size_cl: usize,
         ctx: &Ctx,
     ) -> Result<Self, allocator_api2::alloc::AllocError> {
         let mut next_cl = cxl_sized_obj_new::<Self>(base_cl, ctx);
+
+        // Convert to bytes
+        let memory_size = memory_size_cl * 64;
 
         cxl_write_sync!( (base_cl=>[(ALLOC_COUNTER_IDX, 0), (MEM_SIZE_IDX, memory_size), (BLOCK_SIZE_IDX, block_size)]) );
 
@@ -70,7 +73,7 @@ impl CXLBitMapAlloc {
 
         let bit_map_start_cl = next_cl;
         // How many blocks we could alloc
-        let bit_map_entries = memory_size.div_ceil(block_size);
+        let bit_map_entries = memory_size_cl.div_ceil(block_size);
         // How many cachelines we need to track allocs.
         // We need require that each cacheline needs to be full so we
         // drop the last if its non empty.

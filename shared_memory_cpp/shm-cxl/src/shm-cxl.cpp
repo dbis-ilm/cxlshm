@@ -55,7 +55,8 @@ void print_cachelines(const uint64_t *data, size_t n) {
 // segment constructor panics. A zeroed SharedMemSegmentOptions{} is invalid.
 CXLSharedSegment::CXLSharedSegment(SharedMemSegmentOptions options) {
   auto dev = open_cxl_daxdev_default();
-  handle_ = cxl_shared_segment_create(dev.ptr, dev.size, options);
+  options.size = dev.size;
+  handle_ = cxl_shared_segment_create(dev.ptr, options);
 }
 
 CXLSharedSegment::~CXLSharedSegment() { cxl_shared_segment_destroy(handle_); }
