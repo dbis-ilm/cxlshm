@@ -49,6 +49,10 @@ void print_cachelines(const uint64_t *data, size_t n) {
   }
 }
 
+SharedMemSegmentOptions CXLSharedSegmentDefaultOptions(){
+    return cxl_shared_segment_default_options();
+}
+
 // Segment specifics
 
 // options must be valid: num_hosts != 0 and mem.alloc != NoAlloc, else the

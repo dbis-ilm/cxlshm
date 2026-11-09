@@ -27,7 +27,7 @@ int main() {
   auto expected_hosts = 2;
   size_t total = 1ULL << 32;
 
-  auto opts = SharedMemSegmentOptions{};
+  auto opts = CXLSharedSegmentDefaultOptions();
   opts.num_hosts = expected_hosts;
   opts.mem.alloc = CXLAllocVariant::Bump;
   opts.mem.size_cl = total / 64; // How many cachelines we can allocate using the memory manager

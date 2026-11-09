@@ -92,8 +92,6 @@ typedef struct CXLDev {
   uintptr_t size;
 } CXLDev;
 
-typedef void CXLSharedSegmentHandle;
-
 typedef struct MutexOptions {
   enum CXLMutexVariant mutex;
 } MutexOptions;
@@ -143,6 +141,8 @@ typedef struct SharedMemSegmentOptions {
   struct MemOptions mem;
 } SharedMemSegmentOptions;
 
+typedef void CXLSharedSegmentHandle;
+
 typedef uint64_t SegmentOffset;
 
 /**
@@ -162,6 +162,8 @@ extern "C" {
 #endif // __cplusplus
 
 struct CXLDev open_cxl_daxdev_default(void);
+
+struct SharedMemSegmentOptions cxl_shared_segment_default_options(void);
 
 /**
  * Blocks until all expected hosts have joined the creation call.

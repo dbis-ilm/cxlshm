@@ -25,6 +25,11 @@ pub extern "C" fn open_cxl_daxdev_default() -> CXLDev {
 
 pub type CXLSharedSegmentHandle = std::ffi::c_void;
 
+#[unsafe(no_mangle)]
+pub extern "C" fn cxl_shared_segment_default_options() -> SharedMemSegmentOptions {
+    SharedMemSegmentOptions::default()
+}
+
 /// Blocks until all expected hosts have joined the creation call.
 ///
 /// Creates

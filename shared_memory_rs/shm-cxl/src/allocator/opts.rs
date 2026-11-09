@@ -226,14 +226,14 @@ impl MemManager {
                 panic!("NoAlloc configured but tried MemManager::mem_free");
             }
             CXLAlloc::Bump(_alloc) => {
-                unimplemented!()
+                // Bump has no free. It frees all once its dropped.
             }
             CXLAlloc::BitMap(_alloc) => {
-                unimplemented!()
+                todo!()
             }
             #[cfg(feature = "llfree")]
             CXLAlloc::LLfree(_alloc) => {
-                unimplemented!()
+                todo!()
             }
         }
     }

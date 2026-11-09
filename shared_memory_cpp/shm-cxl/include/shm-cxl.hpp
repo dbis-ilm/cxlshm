@@ -15,6 +15,8 @@ void range_invalidate_sync(void *, uint64_t);
 void print_cachelines(const uint8_t*, size_t);
 void print_cachelines(const uint64_t*, size_t);
 
+SharedMemSegmentOptions CXLSharedSegmentDefaultOptions();
+
 class CXLSharedSegment {
 public:
   CXLSharedSegment(SharedMemSegmentOptions);

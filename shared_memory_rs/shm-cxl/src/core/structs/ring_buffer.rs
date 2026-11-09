@@ -233,8 +233,11 @@ impl CXLRingBuffer {
     /// Add an element into the buffer if there is an empty slot
     pub fn try_push(&mut self, entry: &Cacheline) -> Result<(), RingError> {
         trace!(
-            "[{:#}] CXLRingBuffer::try_push()",
+            "[{:#}] CXLRingBuffer::try_push() -> head: {}, tail: {}, msgs: {}",
             self.ctx.cl_to_offset(self.base_cl),
+            self.local_head_counter,
+            self.local_tail_counter,
+            self.msg_counter,
         );
         if self.is_full() {
             return Err(RingError::Full);

@@ -251,9 +251,11 @@ impl CXLIpc {
 
     /// Send `Payload` to the `target_peer`.
     pub fn try_send_to(&mut self, target_peer: PeerMachineID, payload: &Cacheline) -> Result<()> {
+        // Todo mark this as unlikely?
         if target_peer == host::MACHINE_ID_INVALID {
             return Err(anyhow!("ipc send: cannot send invalid machine id"));
         }
+        // Todo mark this as unlikely?
         if target_peer as usize > self.ctx.num_hosts() {
             return Err(anyhow!(
                 "ipc send: target_host={} out of range (num_hosts={})",
@@ -261,6 +263,7 @@ impl CXLIpc {
                 self.ctx.num_hosts()
             ));
         }
+        // Todo mark this as unlikely?
         if self.is_this_machine(target_peer) {
             return Err(anyhow!("ipc send: cannot send to self"));
         }
@@ -280,13 +283,12 @@ impl CXLIpc {
 
     /// Send `Payload` to each registered host that is not this machine.
     pub fn try_broadcast(&mut self, payload: &Cacheline) -> Result<()> {
-        for i in 0..self.ctx.num_hosts() {
-            let target = i + 1;
+        for i in 1..self.ctx.num_hosts()+1 {
             // Dont send to self
-            if target == self.ctx.id() {
+            if i == self.ctx.id() {
                 continue;
             }
-            self.try_send_to(target as u16, payload)?;
+            self.try_send_to(i as u16, payload)?;
         }
         Ok(())
     }
