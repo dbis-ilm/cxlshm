@@ -231,6 +231,14 @@ impl CXLConstantSizedObject for CXLSharedMemSegment {
             + ComManager::required_cachelines(ctx)
             + MemManager::required_cachelines(ctx)
     }
+
+    /// Need to override the default impl because the header works a bit different than all sub objects
+    fn next_cl(&self) -> *mut Cacheline {
+        unsafe {
+            self.base_cl
+                .add(1 + CXLSharedMemSegment::required_cachelines(&self.context))
+        }
+    }
 }
 
 impl CXLSharedMemSegment {
@@ -363,9 +371,9 @@ mod test {
     use crate::allocator::os::OSAlloc;
     use crate::core::Cacheline;
     use crate::core::host::{LEADER_ID, PeerID};
-use crate::cxl::{Ctx, RuntimeContext};
+    use crate::cxl::{Ctx, RuntimeContext};
     use crate::cxl_obj::CXLConstantSizedObject;
-use crate::cxl_shm::{CXLSharedMemSegment, SharedMemSegmentOptions};
+    use crate::cxl_shm::{CXLSharedMemSegment, SharedMemSegmentOptions};
     use allocator_api2::alloc::Allocator;
 
     #[test]
