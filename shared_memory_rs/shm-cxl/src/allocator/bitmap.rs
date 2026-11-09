@@ -73,7 +73,7 @@ impl CXLBitMapAlloc {
 
         let bit_map_start_cl = next_cl;
         // How many blocks we could alloc
-        let bit_map_entries = memory_size_cl.div_ceil(block_size);
+        let bit_map_entries = memory_size.div_ceil(block_size);
         // How many cachelines we need to track allocs.
         // We need require that each cacheline needs to be full so we
         // drop the last if its non empty.
@@ -374,13 +374,13 @@ mod tests {
 
         let ctx = new_ctx_leader(SharedMemSegmentOptions::default().with_hosts(2));
 
-        let mem_size = BLOCK_SIZE * 512 * 4; // 2048 blocks
+        let mem_size_cl = (BLOCK_SIZE * 512 * 4) / 64; // 2048 blocks
         let base = make_heap(64); // 64 CLs of headroom for meta + lock + bitmap
 
         // ═══════════════════════════════════════════════════════════════════
         // 1. init / from_cl yield identical views
         // ═══════════════════════════════════════════════════════════════════
-        let a = CXLBitMapAlloc::try_new(base, BLOCK_SIZE, mem_size, &ctx).unwrap();
+        let a = CXLBitMapAlloc::try_new(base, BLOCK_SIZE, mem_size_cl, &ctx).unwrap();
         let b = CXLBitMapAlloc::from_cl(base, &ctx);
 
         assert_eq!(a.block_size, b.block_size);
@@ -391,7 +391,7 @@ mod tests {
         assert_eq!(a.calc_used_space(), 0);
         assert_eq!(b.calc_used_space(), 0);
 
-        let total_blocks = mem_size / BLOCK_SIZE; // 2048
+        let total_blocks = (mem_size_cl * 64) / BLOCK_SIZE; // 2048
         info!(
             "blocks={total_blocks} bitmap_cls={} free_mem={:p}",
             a.bit_map_cls, a.free_memory_start
