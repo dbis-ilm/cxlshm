@@ -233,11 +233,9 @@ impl CXLConstantSizedObject for CXLSharedMemSegment {
     }
 
     /// Need to override the default impl because the header works a bit different than all sub objects
-    fn next_cl(&self) -> *mut Cacheline {
-        unsafe {
-            self.base_cl
-                .add(1 + CXLSharedMemSegment::required_cachelines(&self.context))
-        }
+    /// We dont store the actual object size in the header itself.
+    fn cxl_sized_obj_get_size_cl(&self) -> usize {
+        1 + CXLSharedMemSegment::required_cachelines(&self.context)
     }
 }
 
