@@ -362,15 +362,14 @@ impl CXLObject for CXLSharedMemSegment {
 mod test {
     use crate::allocator::os::OSAlloc;
     use crate::core::Cacheline;
-    use crate::create_shared_memory_segment;
-    use crate::cxl_shm::SharedMemSegmentOptions;
+    use crate::core::host::{LEADER_ID, PeerID};
+use crate::cxl::{Ctx, RuntimeContext};
+    use crate::cxl_obj::CXLConstantSizedObject;
+use crate::cxl_shm::{CXLSharedMemSegment, SharedMemSegmentOptions};
     use allocator_api2::alloc::Allocator;
 
     #[test]
     fn base() {
-        //
-        // NOTE To run this test the from_cl_sync need to not try to set global stuff...
-        //
         let _ = env_logger::try_init();
 
         let mem_size = 0x1_000_000_000;
@@ -379,17 +378,26 @@ mod test {
         let mem = os_alloc.allocate(mem_request).unwrap();
         let base_cl = mem.as_ptr() as *mut Cacheline;
 
-        let options = SharedMemSegmentOptions::default().with_size(mem_size);
-        let _cxl_seg = create_shared_memory_segment(base_cl, options);
+        // Segment options
+        let options = SharedMemSegmentOptions::default()
+            .with_size(mem_size)
+            .with_hosts(2);
 
-        /*
-        let cxl_seg_2 = CXLSharedMemSegment::from_cl_sync(base_cl);
+        // Create the segment as the leader
+        let rt = RuntimeContext::new(options, 0, PeerID::from_machine_id(LEADER_ID as u16));
+        let ctx = Ctx::new(rt);
+        let cxl_seg = CXLSharedMemSegment::init(base_cl, &ctx);
 
-        assert_eq!(cxl_seg.base, cxl_seg_2.base);
-        assert_eq!(cxl_seg.cl_alloc, cxl_seg_2.cl_alloc);
-        assert_eq!(cxl_seg.cl_barrier, cxl_seg_2.cl_barrier);
-        assert_eq!(cxl_seg.cl_ipc, cxl_seg_2.cl_ipc);
-        assert_eq!(cxl_seg.cl_named_pipes_base, cxl_seg_2.cl_named_pipes_base);
-        */
+        // Recreate the segment as another host
+        let rt_2 = RuntimeContext::new(options, 0, PeerID::from_machine_id(LEADER_ID as u16 + 1));
+        let ctx_2 = Ctx::new(rt_2);
+        let cxl_seg_2 = CXLSharedMemSegment::from_cl(base_cl, &ctx_2);
+
+        assert_eq!(cxl_seg.base_cl, cxl_seg_2.base_cl);
+        assert_eq!(cxl_seg.next_cl(), cxl_seg_2.next_cl());
+        //assert_eq!(cxl_seg.header, cxl_seg_2.header);
+        //assert_eq!(cxl_seg.cl_barrier, cxl_seg_2.cl_barrier);
+        //assert_eq!(cxl_seg.cl_ipc, cxl_seg_2.cl_ipc);
+        //assert_eq!(cxl_seg.cl_named_pipes_base, cxl_seg_2.cl_named_pipes_base);
     }
 }

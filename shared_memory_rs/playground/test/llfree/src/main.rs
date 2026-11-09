@@ -1,25 +1,27 @@
 use core::slice;
-use std::ops::Div;
 use shm_cxl::core::isa;
-use shm_cxl::cxl_v2::SharedMemSegmentOptions;
-use shm_cxl::cxl_v2::create_shared_memory_segment;
+use shm_cxl::create_shared_memory_segment;
+use shm_cxl::cxl_obj::CXLConstantSizedObject;
+use shm_cxl::cxl_shm::SharedMemSegmentOptions;
 use shm_cxl::llfree::{
-    self, CacheLine, FrameId, HUGE_FRAMES, Init, LLFree, Uncached,
-    FRAME_SIZE, util::alloc_buf,
+    self, CacheLine, FRAME_SIZE, FrameId, HUGE_FRAMES, Init, LLFree, Uncached, util::alloc_buf,
 };
+use std::ops::Div;
 
 use log::{debug, info};
 
 fn main() {
     let (dev, size) = shm_cxl::utils::open_test_cxl_dev();
-    let options = SharedMemSegmentOptions::default().with_hosts(2);
-    let segment = create_shared_memory_segment(dev, size, options);
+    let options = SharedMemSegmentOptions::default()
+        .with_hosts(2)
+        .with_size(size);
+    let segment = create_shared_memory_segment(dev, options);
 
     debug!("CXL Range {:?} - {:?}", segment.base_cl, unsafe {
         segment.base_cl.byte_add(size)
     });
 
-    let next_cl = segment.next_free_cl();
+    let next_cl = segment.next_cl();
     debug!("Expecting next_cl at {next_cl:p}");
     let next_huge = unsafe { next_cl.add(next_cl.align_offset(FRAME_SIZE * HUGE_FRAMES)) };
     debug!("Expecting next_huge at {next_huge:p}");

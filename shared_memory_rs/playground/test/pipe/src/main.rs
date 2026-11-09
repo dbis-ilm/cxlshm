@@ -1,8 +1,9 @@
-use shm_cxl::core::host::get_machine_id;
-use shm_cxl::cxl::PersistantDataStructs;
-use shm_cxl::core::Cacheline;
-use shm_cxl::com::barrier::barrier_wait_all;
-use shm_cxl::utils::{init_n_host_ids, open_test_cxl_dev};
+use shm_cxl::com::ComOptions;
+use shm_cxl::core::host::PeerID;
+use shm_cxl::cxl::{Ctx, RuntimeContext};
+use shm_cxl::cxl_shm::SharedMemSegmentOptions;
+use shm_cxl::utils::open_test_cxl_dev;
+use shm_cxl::{core::Cacheline, cxl_shm::CXLSharedMemSegment};
 use std::{env, thread, time};
 
 fn main() {
@@ -10,7 +11,7 @@ fn main() {
     let mut channels = Vec::new();
 
     let mut it = env::args().skip(1);
-    let mut num_hosts = 0;
+    let mut num_hosts;
     while let Some(a) = it.next() {
         if let Some(r) = a.strip_prefix("id=") {
             let id = r.to_string().parse::<u64>().unwrap();
@@ -26,40 +27,41 @@ fn main() {
     println!("Reset? {force_reset}");
 
     let (dev, size) = open_test_cxl_dev();
-    init_n_host_ids(dev, num_hosts, Some(5000));
-    let myid = get_machine_id();
-    if myid > 1 {
-        thread::sleep(time::Duration::from_millis(50)); // "force" 0 to be first
-    }
 
-    if myid == 0 {
-        PersistantDataStructs::init(dev, size);
-    } else {
-        PersistantDataStructs::from_cl_sync(dev);
-    }
+    let opts = SharedMemSegmentOptions::default()
+        .with_size(size)
+        .with_com_opts(ComOptions::default().with_named_pipes());
+    let ctx = Ctx::new(RuntimeContext::default_leader());
+    let segment = CXLSharedMemSegment::init(dev, &ctx);
 
     println!("cxl init done");
-    barrier_wait_all();
+    segment.barrier_all();
 
-    thread::sleep(time::Duration::from_millis(1000 + 5 * (myid as u64)));
+    thread::sleep(time::Duration::from_millis(
+        1000 + 5 * (segment.id() as u64),
+    ));
     println!("done sleeping");
-    barrier_wait_all();
+    segment.barrier_all();
 
     let dev_ptr = dev as u64;
     let mut threads = vec![];
     for c in channels {
         //spawn thread + ping pong
         threads.push(thread::spawn(move || {
+            // Get the segment as another host
             let base_cl = dev_ptr as *mut Cacheline;
-            let persist = PersistantDataStructs::from_cl_sync(base_cl);
-            // CASE A (static shm_cxl::Communication::get_or_create....
-            //let mut myc = shm_cxl::Communication::get_or_create_pipe(c).unwrap()
+            let ctx = Ctx::new(RuntimeContext::new(
+                opts,
+                0,
+                PeerID::from_machine_id(c as u16),
+            ));
+            let segment = CXLSharedMemSegment::from_cl(base_cl, &ctx);
 
             //Case B
-            let mut myc = persist.named_pipes.get_or_create_pipe(c).unwrap();
+            let mut myc = segment.com.named_pipes.unwrap().get_or_create_pipe(c).unwrap();
 
             for n in 0..64 {
-                myc.try_push(&Cacheline::from_b0(c + n));
+                let _ = myc.try_push(&Cacheline::from_b0(c + n));
                 let r = myc.try_pop().unwrap();
                 assert_eq!(c + n, r.d[0]);
             }

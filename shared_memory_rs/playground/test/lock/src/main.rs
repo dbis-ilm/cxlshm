@@ -1,38 +1,37 @@
 use clap::Parser;
-use shm_cxl::com::barrier::CXLBarrier;
-use shm_cxl::cxl::CXLSharedState;
-use shm_cxl::cxl_v2::{CXLSizedObject, Ctx};
-use shm_cxl::mutex::CXLLockObject;
+use shm_cxl::create_shared_memory_segment;
+use shm_cxl::cxl_obj::CXLConstantSizedObject;
+use shm_cxl::cxl_shm::{CXLSharedMemSegment, SharedMemSegmentOptions};
+use shm_cxl::mutex::CXLMutex;
 use shm_cxl::mutex::n_host::{BakeryLock, TournamentPetersonLock};
 use shm_cxl::mutex::two_host::PetersonLock;
-use shm_cxl::utils::init_n_host_ids;
-use shm_cxl::utils::test::new_ctx_with_default_options_for;
 use shm_cxl::{
-    core::{Cacheline, cxl_read_cacheline_sync},
+    core::cxl_read_cacheline_sync,
     cxl_write_sync,
     utils::{now_nsec, open_test_cxl_dev},
 };
 
-fn run_peterson(cxl_mem: *mut Cacheline, args: &Cli, barrier: &CXLBarrier, ctx: Ctx) {
+fn run_peterson(args: &Cli, segment: CXLSharedMemSegment) {
     let n = args.n as usize;
 
-    if ctx.num_hosts() != 2 {
+    if segment.num_hosts() != 2 {
         panic!("PetersonLock requires num_hosts==2");
     }
+    let cxl_mem = segment.next_cl();
 
-    let l = PetersonLock::init(cxl_mem).unwrap();
+    let l = PetersonLock::init(cxl_mem, &segment.context).unwrap();
     let counter_cl = unsafe { cxl_mem.add(3) };
     cxl_write_sync!((counter_cl, 0));
 
-    let stepcnt = if ctx.is_leader() {
-        n - (ctx.num_hosts() - 1) * (n / ctx.num_hosts())
+    let stepcnt = if segment.is_leader() {
+        n - (segment.num_hosts() - 1) * (n / segment.num_hosts())
     } else {
-        n / ctx.num_hosts()
+        n / segment.num_hosts()
     };
     let mut steps = vec![0; stepcnt];
 
     // Bench
-    barrier.wait_for_all();
+    segment.barrier_all();
     let ts = now_nsec();
     for i in 0..stepcnt {
         l.lock();
@@ -47,7 +46,7 @@ fn run_peterson(cxl_mem: *mut Cacheline, args: &Cli, barrier: &CXLBarrier, ctx: 
 
     println!("Finished in {te}ns/step");
 
-    barrier.wait_for_all();
+    segment.barrier_all();
     let final_step = cxl_read_cacheline_sync(counter_cl).d[0];
 
     if final_step != n as u64 {
@@ -59,18 +58,20 @@ fn run_peterson(cxl_mem: *mut Cacheline, args: &Cli, barrier: &CXLBarrier, ctx: 
     println!("");
 }
 
-fn run_tournament(cxl_mem: *mut Cacheline, args: &Cli, barrier: &CXLBarrier, ctx: Ctx) {
+fn run_tournament(args: &Cli, segment: CXLSharedMemSegment) {
     let n = args.n as usize;
 
-    let l = TournamentPetersonLock::init(cxl_mem, ctx.num_hosts());
-    let counter_cl = unsafe { cxl_mem.add(l.required_cxl_shared_state_cachelines()) };
+    let cxl_mem = segment.next_cl();
+
+    let l = TournamentPetersonLock::init(cxl_mem, &segment.context);
+    let counter_cl = l.next_cl();
     cxl_write_sync!((counter_cl, 0));
 
-    let stepcnt = n / ctx.num_hosts();
+    let stepcnt = n / segment.num_hosts();
     let mut steps = vec![0; stepcnt];
 
     // Bench
-    barrier.wait_for_all();
+    segment.barrier_all();
     let ts = now_nsec();
     for i in 0..stepcnt {
         l.lock();
@@ -85,7 +86,7 @@ fn run_tournament(cxl_mem: *mut Cacheline, args: &Cli, barrier: &CXLBarrier, ctx
 
     println!("Finished in {te}ns/step");
 
-    barrier.wait_for_all();
+    segment.barrier_all();
     let final_step = cxl_read_cacheline_sync(counter_cl).d[0];
 
     if final_step != n as u64 {
@@ -97,24 +98,25 @@ fn run_tournament(cxl_mem: *mut Cacheline, args: &Cli, barrier: &CXLBarrier, ctx
     println!("");
 }
 
-fn run_bakery(cxl_mem: *mut Cacheline, args: &Cli, barrier: &CXLBarrier, ctx: Ctx) {
+fn run_bakery(args: &Cli, segment: CXLSharedMemSegment) {
     let n = args.n as usize;
 
-    let l = BakeryLock::init(cxl_mem, ctx.num_hosts());
+    let cxl_mem = segment.next_cl();
 
-    let counter_cl = unsafe { cxl_mem.add(l.required_cachelines()) };
+    let l = BakeryLock::init(cxl_mem, &segment.context);
+    let counter_cl = l.next_cl();
     cxl_write_sync!((counter_cl, 0));
 
     let stepcnt: usize;
-    if ctx.is_leader() {
-        stepcnt = n - (ctx.num_hosts() - 1) * (n / ctx.num_hosts());
+    if segment.is_leader() {
+        stepcnt = n - (segment.num_hosts() - 1) * (n / segment.num_hosts());
     } else {
-        stepcnt = n / ctx.num_hosts();
+        stepcnt = n / segment.num_hosts();
     }
     let mut steps = vec![0; stepcnt];
 
     // Bench
-    barrier.wait_for_all();
+    segment.barrier_all();
     let ts = now_nsec();
     for i in 0..stepcnt {
         l.lock();
@@ -129,7 +131,7 @@ fn run_bakery(cxl_mem: *mut Cacheline, args: &Cli, barrier: &CXLBarrier, ctx: Ct
 
     println!("Finished in {te}ns/step");
 
-    barrier.wait_for_all();
+    segment.barrier_all();
     let final_step = cxl_read_cacheline_sync(counter_cl).d[0];
 
     if final_step != n as u64 {
@@ -150,7 +152,7 @@ pub struct Cli {
     pub n: u32,
 
     #[arg(long, default_value_t = 2)]
-    pub num_hosts: u16,
+    pub num_hosts: usize,
 }
 
 ///
@@ -160,25 +162,21 @@ fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
 
-    assert!(args.n as usize % args.num_hosts as usize == 0);
+    assert!(args.n as usize % args.num_hosts == 0);
 
-    let (dev, _size) = open_test_cxl_dev();
-    let myid = init_n_host_ids(dev, args.num_hosts, Some(5000));
+    let (dev, size) = open_test_cxl_dev();
 
-    let ctx = new_ctx_with_default_options_for(myid, args.num_hosts as usize);
+    let opts = SharedMemSegmentOptions::default()
+        .with_size(size)
+        .with_hosts(args.num_hosts);
+    let segment = create_shared_memory_segment(dev, opts);
 
-    let barrier = if ctx.is_leader() {
-        CXLBarrier::init(dev, ctx.clone())
-    } else {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        CXLBarrier::from_cl(dev, ctx.clone()).unwrap()
-    };
-    let free_space = unsafe { dev.add(barrier.required_cxl_shared_state_cachelines()) };
+    println!("Running locktest for {}", args.locktype.as_str());
 
     match args.locktype.as_str() {
-        "peterson" => run_peterson(free_space, &args, &barrier, ctx),
-        "pt" => run_tournament(free_space, &args, &barrier, ctx),
-        "bakery" => run_bakery(free_space, &args, &barrier, ctx),
+        "peterson" => run_peterson(&args, segment),
+        "pt" => run_tournament(&args, segment),
+        "bakery" => run_bakery(&args, segment),
         _ => panic!("Invalid locktype"),
     };
 }
