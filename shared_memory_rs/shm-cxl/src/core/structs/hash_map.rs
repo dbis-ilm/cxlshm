@@ -96,7 +96,7 @@ where
         }
 
         // Metadata
-        cxl_sized_obj_new::<Self>(base_cl, &ctx);
+        cxl_obj_new::<Self>(base_cl);
         cxl_write_sync!( (base_cl => [(HM_BUCKET_COUNTER_IDX, buckets), (HM_BUCKET_DEFAULT_CAPACITY_IDX, bucket_default_capacity)]) );
 
         debug!(
@@ -371,13 +371,6 @@ impl<A: Allocator> CXLObject for CXLHashMap<A> {
 
     fn base_cl(&self) -> *mut Cacheline {
         self.base_cl
-    }
-}
-
-impl<A: Allocator> CXLConstantSizedObject for CXLHashMap<A> {
-    fn required_cachelines(_ctx: &Ctx) -> usize {
-        // Header + LockCLs + buckets * Locks
-        todo!()
     }
 }
 
