@@ -34,7 +34,6 @@ pub struct BenchMetrics {
     pub wait_spins: u64,
 }
 
-#[cfg(feature = "metric-timer")]
 #[derive(Clone, Copy)]
 enum MetricKind {
     Load,
@@ -53,7 +52,6 @@ pub struct CxlMetricTimer {
 }
 
 impl CxlMetricTimer {
-    #[cfg(feature = "metric-timer")]
     pub fn load() -> Self {
         Self::new(MetricKind::Load)
     }
@@ -61,7 +59,7 @@ impl CxlMetricTimer {
     #[cfg(not(feature = "metric-timer"))]
     pub fn load() -> () { () }
 
-    #[cfg(feature = "metric-timer")]
+
     pub fn store() -> Self {
         Self::new(MetricKind::Store)
     }
