@@ -355,27 +355,18 @@ unsafe impl Allocator for CXLBitMapAlloc {
 mod tests {
     use super::*;
     use crate::cxl_shm::SharedMemSegmentOptions;
+    use crate::utils::open_test_ram_dev;
     use crate::utils::test::new_ctx_leader;
     use log::*;
-    use std::alloc::Layout;
 
     const BLOCK_SIZE: usize = 64; // 1 CL per block → simplest mapping
 
-    fn make_heap(extra_cls: usize) -> *mut Cacheline {
-        let total_cls = (64 * 512 * 4) + extra_cls; // free mem + plenty of slack for meta/lock/bitmap
-        let heap =
-            unsafe { std::alloc::alloc(Layout::from_size_align(total_cls * 64, 64).unwrap()) };
-        heap as *mut Cacheline
-    }
-
     #[test]
     fn base() {
-        let _ = env_logger::try_init();
-
-        let ctx = new_ctx_leader(SharedMemSegmentOptions::default().with_hosts(2));
-
         let mem_size_cl = (BLOCK_SIZE * 512 * 4) / 64; // 2048 blocks
-        let base = make_heap(64); // 64 CLs of headroom for meta + lock + bitmap
+        let (base, _size) = open_test_ram_dev();
+
+        let ctx = new_ctx_leader(SharedMemSegmentOptions::default());
 
         // ═══════════════════════════════════════════════════════════════════
         // 1. init / from_cl yield identical views

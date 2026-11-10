@@ -60,13 +60,23 @@ pub extern "C" fn cxl_shared_segment_destroy(handle: *mut CXLSharedSegmentHandle
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn cxl_shared_segment_id(handle: *mut CXLSharedSegmentHandle) -> u16 {
+pub extern "C" fn cxl_shared_segment_id(handle: *mut CXLSharedSegmentHandle) -> usize {
     assert!(
         !handle.is_null(),
         "null handle passed to cxl_shared_segment_id"
     );
     let segment = unsafe { &*(handle as *mut CXLSharedMemSegment) };
     segment.id()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn cxl_shared_segment_idx(handle: *mut CXLSharedSegmentHandle) -> usize {
+    assert!(
+        !handle.is_null(),
+        "null handle passed to cxl_shared_segment_id"
+    );
+    let segment = unsafe { &*(handle as *mut CXLSharedMemSegment) };
+    segment.idx()
 }
 
 #[unsafe(no_mangle)]

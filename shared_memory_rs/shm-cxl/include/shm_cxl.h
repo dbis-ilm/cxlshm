@@ -179,7 +179,9 @@ CXLSharedSegmentHandle *cxl_shared_segment_create(struct Cacheline *base_cl,
 
 void cxl_shared_segment_destroy(CXLSharedSegmentHandle *handle);
 
-uint16_t cxl_shared_segment_id(CXLSharedSegmentHandle *handle);
+uintptr_t cxl_shared_segment_id(CXLSharedSegmentHandle *handle);
+
+uintptr_t cxl_shared_segment_idx(CXLSharedSegmentHandle *handle);
 
 bool cxl_shared_segment_is_leader(CXLSharedSegmentHandle *handle);
 

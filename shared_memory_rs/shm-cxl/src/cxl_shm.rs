@@ -301,13 +301,17 @@ impl CXLSharedMemSegment {
     }
 
     /// Thread local ID
-    pub fn id(&self) -> u16 {
-        self.context.id.machine_id
+    pub fn id(&self) -> usize {
+        self.context.id()
+    }
+
+    pub fn idx(&self) -> usize {
+        self.context.idx()
     }
 
     /// Checks if this Thread local ID is equal to the leader ID
     pub fn is_leader(&self) -> bool {
-        self.id() == LEADER_ID as u16
+        self.id() == LEADER_ID
     }
 
     /// How many hosts are activly participating here

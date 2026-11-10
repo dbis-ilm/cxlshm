@@ -65,7 +65,8 @@ CXLSharedSegment::CXLSharedSegment(SharedMemSegmentOptions options) {
 
 CXLSharedSegment::~CXLSharedSegment() { cxl_shared_segment_destroy(handle_); }
 
-uint16_t CXLSharedSegment::id() { return cxl_shared_segment_id(handle_); }
+uintptr_t CXLSharedSegment::id() { return cxl_shared_segment_id(handle_); }
+uintptr_t CXLSharedSegment::idx() { return cxl_shared_segment_idx(handle_); }
 bool CXLSharedSegment::is_leader() {
   return cxl_shared_segment_is_leader(handle_);
 }

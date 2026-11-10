@@ -22,7 +22,8 @@ public:
   CXLSharedSegment(SharedMemSegmentOptions);
   ~CXLSharedSegment();
 
-  uint16_t id();
+  uintptr_t id();
+  uintptr_t idx();
   bool is_leader();
   uintptr_t num_hosts();
   Cacheline *next_free_cl();
