@@ -19,10 +19,10 @@ int main(int argc, char **argv) {
     fprintf(stderr, "usage: db-cxl [num_hosts] [rows] [batch] [date_limit]\n");
     return 1;
   }
-  int n_hosts = argc > 2 ? atoi(argv[1]) : 2;
-  int64_t rows = argc > 3 ? atoll(argv[2]) : 10'000'000;
-  int64_t batch = argc > 4 ? atoll(argv[3]) : 8192;
-  int32_t date_limit = argc > 5 ? atoi(argv[4]) : poc::DEFAULT_DATE_LIMIT;
+  int n_hosts = argc > 1 ? atoi(argv[1]) : 2;
+  int64_t rows = argc > 2 ? atoll(argv[2]) : 10'000'000;
+  int64_t batch = argc > 3 ? atoll(argv[3]) : 8192;
+  int32_t date_limit = argc > 4 ? atoi(argv[4]) : poc::DEFAULT_DATE_LIMIT;
 
   auto opts = CXLSharedSegmentDefaultOptions();
   opts.num_hosts = n_hosts;
