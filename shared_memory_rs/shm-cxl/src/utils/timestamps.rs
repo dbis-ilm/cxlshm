@@ -34,6 +34,7 @@ pub struct BenchMetrics {
     pub wait_spins: u64,
 }
 
+#[cfg(feature = "metric-timer")]
 #[derive(Clone, Copy)]
 enum MetricKind {
     Load,

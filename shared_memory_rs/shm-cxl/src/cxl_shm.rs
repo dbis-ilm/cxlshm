@@ -366,23 +366,15 @@ impl CXLObject for CXLSharedMemSegment {
 
 #[cfg(test)]
 mod test {
-    use crate::allocator::os::OSAlloc;
-    use crate::core::Cacheline;
     use crate::core::host::{LEADER_ID, PeerID};
     use crate::cxl::{Ctx, RuntimeContext};
     use crate::cxl_obj::CXLConstantSizedObject;
     use crate::cxl_shm::{CXLSharedMemSegment, SharedMemSegmentOptions};
-    use allocator_api2::alloc::Allocator;
+    use crate::utils::open_test_ram_dev;
 
     #[test]
     fn base() {
-        let _ = env_logger::try_init();
-
-        let mem_size = 0x1_000_000_000;
-        let mem_request = std::alloc::Layout::from_size_align(mem_size, 64).unwrap();
-        let os_alloc = OSAlloc::create();
-        let mem = os_alloc.allocate(mem_request).unwrap();
-        let base_cl = mem.as_ptr() as *mut Cacheline;
+        let (base_cl, mem_size) = open_test_ram_dev();
 
         // Segment options
         let options = SharedMemSegmentOptions::default()

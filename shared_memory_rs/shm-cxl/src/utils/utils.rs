@@ -2,6 +2,7 @@ use crate::core::host::{MAX_HOSTS, get_hostname};
 use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::{ShmError, cxl_write_sync};
 use libc::{major, minor};
+use mid::debug;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -150,6 +151,19 @@ pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
     };
 
     region
+}
+
+/// Allocates 16Mb of system memory
+/// Inits logging
+pub fn open_test_ram_dev() -> (*mut Cacheline, usize) {
+    let _ = env_logger::try_init();
+
+    let size = 1 << 24;
+    debug!("open_test_ram_dev() -> size:{size}");
+    let layout = unsafe{std::alloc::Layout::from_size_align_unchecked(size, 64)};
+    let mem = unsafe{std::alloc::alloc(layout)};
+    assert!(!mem.is_null(), "open_test_ram_dev: alloc of {size} bytes failed");
+    (mem as *mut Cacheline, size)
 }
 
 pub fn open_cxl_daxdev(path: impl AsRef<Path>) -> io::Result<File> {

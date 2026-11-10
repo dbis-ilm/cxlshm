@@ -114,7 +114,7 @@ impl MemManager {
             ),
             #[cfg(feature = "llfree")]
             LLfree => {
-                unimplemented!();
+                unimplemented!()
                 /*use crate::llfree::{
                     self, CacheLine, FrameId, HUGE_FRAMES, Init, LLFree, Uncached,
                     FRAME_SIZE, util::alloc_buf,
