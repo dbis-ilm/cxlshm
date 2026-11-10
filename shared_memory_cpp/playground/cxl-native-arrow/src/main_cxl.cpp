@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
 
   segment.barrier_all();
 
-  if (segment.is_leader() == 0) {
+  if (segment.is_leader()) {
     // shortcut: with n_hosts > 2 the broadcast also reaches the other
     // producers; they never recv, upgrade to point-to-point messaging if
     // the queue semantics become a problem.
