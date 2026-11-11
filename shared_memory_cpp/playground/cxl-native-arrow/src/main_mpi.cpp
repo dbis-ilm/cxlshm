@@ -14,11 +14,10 @@
 #include <arrow/result.h>
 
 #include "lineitem.hpp"
+#include "cli.hpp"
 
 int main(int argc, char **argv) {
-  int64_t rows = argc > 1 ? atoll(argv[1]) : 10'000'000;
-  int64_t batch = argc > 2 ? atoll(argv[2]) : 8192;
-  int32_t date_limit = argc > 3 ? atoi(argv[3]) : poc::DEFAULT_DATE_LIMIT;
+  auto cfg = poc::Config::parse(argc, argv);
 
   MPI_Init(&argc, &argv);
   int rank = 0, size = 0;
@@ -27,7 +26,7 @@ int main(int argc, char **argv) {
 
   auto pool = arrow::default_memory_pool();
   auto schema = poc::q1_schema();
-  const int64_t num_batches = (rows + batch - 1) / batch;
+  const int64_t num_batches = (cfg.rows + cfg.batch - 1) / cfg.batch;
 
   double t_scan = 0, t_filter = 0, t_ser = 0, t_send = 0, t_recv = 0,
          t_deser = 0, t_agg = 0;
@@ -38,10 +37,10 @@ int main(int argc, char **argv) {
     poc::LineitemGen gen(rank);
     for (int64_t i = 0; i < num_batches; ++i) {
       auto t = poc::clk::now();
-      auto b = gen.next(batch, pool).ValueOrDie();
+      auto b = gen.next(cfg.batch, pool).ValueOrDie();
       t_scan += poc::ms_since(t); t = poc::clk::now();
 
-      auto f = poc::filter_q1(*b, date_limit, pool).ValueOrDie();
+      auto f = poc::filter_q1(*b, cfg.date_limit, pool).ValueOrDie();
       t_filter += poc::ms_since(t); t = poc::clk::now();
 
       auto out = arrow::io::BufferOutputStream::Create(1 << 20, pool).ValueOrDie();

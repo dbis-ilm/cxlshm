@@ -10,6 +10,7 @@
 #include <arrow/pretty_print.h>
 #include <stdexcept>
 
+#include "cli.hpp"
 #include "cxl_arrow_pool.hpp"
 #include "cxl_native_arrow.hpp"
 #include "shm_cxl.h"
@@ -23,14 +24,18 @@ void timed_section(std::chrono::time_point<std::chrono::steady_clock> t0,
   std::cout << name << " took " << std::fixed << ms << " ms" << std::endl;
 }
 
-int main() {
-  auto expected_hosts = 2;
+int main(int argc, char **argv) {
+  auto cfg = poc::Config::parse(argc, argv);
+
+  auto expected_hosts = cfg.num_hosts;
   size_t total = 1ULL << 32;
 
   auto opts = CXLSharedSegmentDefaultOptions();
   opts.num_hosts = expected_hosts;
   opts.mem.alloc = CXLAllocVariant::Bump;
-  opts.mem.size_cl = total / 64; // How many cachelines we can allocate using the memory manager
+  opts.mem.size_cl =
+      total /
+      64; // How many cachelines we can allocate using the memory manager
   auto segment = CXLSharedSegment(opts);
   // cacheline to coordinate
   auto coordination_cl = segment.next_free_cl();
@@ -42,7 +47,7 @@ int main() {
   CXLMemoryPool pool(&segment);
 
   int failed = 0;
-  for (auto &t : tests()) {
+  for (auto &t : poc::tests()) {
     // Init
     segment.barrier_all();
 
@@ -57,7 +62,7 @@ int main() {
       timed_section(t0, "Build");
 
       // --- Verify
-      uint64_t h = batch_hash(batch.get());
+      uint64_t h = poc::batch_hash(batch.get());
       timed_section(t0, "verify");
 
       // --- Share prep
@@ -95,7 +100,7 @@ int main() {
         timed_section(t0, "from shared");
 
         // --- Verify
-        uint64_t h = batch_hash(batch.get());
+        uint64_t h = poc::batch_hash(batch.get());
         timed_section(t0, "verify");
         if (h != coord.d[1]) {
           throw std::runtime_error("hash mismatch");
@@ -114,7 +119,8 @@ int main() {
                     std::chrono::steady_clock::now() - t0)
                     .count();
     std::cout << (ok ? "PASS " : "FAIL ") << t.name << "  (" << std::fixed << ms
-              << " ms, " << (segment.is_leader() ? "leader" : "follower") << ")\n";
+              << " ms, " << (segment.is_leader() ? "leader" : "follower")
+              << ")\n";
 
     if (!ok) {
       failed++;
