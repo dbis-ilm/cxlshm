@@ -24,6 +24,11 @@ int main(int argc, char **argv) {
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &size);
 
+  if (size != cfg.num_hosts) {
+    fprintf(stderr, "--hosts %d but %d MPI ranks\n", cfg.num_hosts, size);
+    MPI_Abort(MPI_COMM_WORLD, 1);
+  }
+
   auto pool = arrow::default_memory_pool();
   auto schema = poc::q1_schema();
   const int64_t num_batches = (cfg.rows + cfg.batch - 1) / cfg.batch;
@@ -33,7 +38,9 @@ int main(int argc, char **argv) {
   int64_t bytes_net = 0, n_rows = 0;
   poc::Q1Result res;
 
-  if (rank != 0) {
+  MPI_Barrier(MPI_COMM_WORLD);
+
+  if (rank == 1) {
     poc::LineitemGen gen(rank);
     for (int64_t i = 0; i < num_batches; ++i) {
       const int64_t n =
@@ -91,6 +98,21 @@ int main(int argc, char **argv) {
         n_rows += rb->num_rows();
       }
     }
+  }
+
+  // ---- handshake: drain barrier + hash broadcast (mirrors main_cxl.cpp)
+  double t_drain = 0;
+  uint64_t global_hash = 0;
+  if (rank == 0) {
+    global_hash = poc::result_hash(res);
+    for (int dst = 1; dst < size; ++dst) {
+      MPI_Send(&global_hash, 1, MPI_UINT64_T, dst, 3, MPI_COMM_WORLD);
+    }
+  } else {
+    auto t = poc::clk::now();
+    MPI_Recv(&global_hash, 1, MPI_UINT64_T, 0, 3, MPI_COMM_WORLD,
+             MPI_STATUS_IGNORE);
+    t_drain = poc::ms_since(t);
   }
 
   printf("engine,rank,phase,ms,bytes\n");

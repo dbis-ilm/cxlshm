@@ -67,7 +67,7 @@ int main(int argc, char **argv) {
       }
     }
   } else {
-    poc::LineitemGen gen(segment.id() - 1);
+    poc::LineitemGen gen(segment.id());
     for (int64_t i = 0; i < num_batches; ++i) {
       const int64_t n =
           (i == num_batches - 1) ? (cfg.rows - i * cfg.batch) : cfg.batch; // tail batch
