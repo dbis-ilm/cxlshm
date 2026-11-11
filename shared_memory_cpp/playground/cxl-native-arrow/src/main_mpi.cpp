@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
 
   MPI_Barrier(MPI_COMM_WORLD);
 
-  if (rank == 1) {
+  if (rank != 0) {
     poc::LineitemGen gen(rank);
     for (int64_t i = 0; i < num_batches; ++i) {
       const int64_t n =
@@ -123,6 +123,7 @@ int main(int argc, char **argv) {
   poc::csv({"mpi", rank, "ipc_deserialize", t_deser, 0});
   poc::csv({"mpi", rank, "aggregate", t_agg, 0});
   poc::csv({"mpi", rank, "filtered_rows", 0, n_rows});
+  poc::csv({"mpi", rank, "drain_wait", t_drain, 64});
 
   if (rank == 0) {
     poc::print_result(res);
