@@ -17,15 +17,15 @@ public:
 
   arrow::Status Allocate(int64_t size, int64_t alignment,
                          uint8_t **out) override {
-    printf("CXLMemoryPool::Allocate(size=%lu) \n", size);
+    //printf("CXLMemoryPool::Allocate(size=%lu) \n", size);
     auto cls = (size + 63) / 64;
     auto alloced_mem = segment_->cl_alloc(cls);
     *out = reinterpret_cast<uint8_t *>(alloced_mem);
     if (*out == nullptr) {
-      printf("CXLMemoryPool::Allocate(size=%lu) -> OOM\n", size);
+      //printf("CXLMemoryPool::Allocate(size=%lu) -> OOM\n", size);
       return arrow::Status::OutOfMemory("CXLMemoryPool alloc failed");
     }
-    printf("CXLMemoryPool::Allocate(size=%lu) -> %p\n", size, *out);
+    //printf("CXLMemoryPool::Allocate(size=%lu) -> %p\n", size, *out);
     bytes_allocated_ += size;
     total_bytes_allocated_ += size;
     num_allocations_ += 1;
@@ -37,11 +37,10 @@ public:
     auto alloced_mem = segment_->cl_alloc(new_size);
     auto new_ptr = reinterpret_cast<uint8_t *>(alloced_mem);
     if (new_ptr == nullptr) {
-      printf("CXLMemoryPool::Reallocate(size=%lu) -> OOM\n", new_size);
+      //printf("CXLMemoryPool::Reallocate(size=%lu) -> OOM\n", new_size);
       return arrow::Status::OutOfMemory("CXLMemoryPool realloc failed");
     }
-    printf("CXLMemoryPool::Reallocate(ptr=%p, new_size=%lu) -> %p\n", *ptr,
-           new_size, new_ptr);
+    //printf("CXLMemoryPool::Reallocate(ptr=%p, new_size=%lu) -> %p\n", *ptr,      new_size, new_ptr);
     std::memcpy(new_ptr, *ptr, std::min(old_size, new_size));
     this->Free(*ptr, old_size, 64);
     *ptr = new_ptr;
@@ -52,7 +51,7 @@ public:
   }
 
   void Free(uint8_t *buffer, int64_t size, int64_t alignment) override {
-    printf("CXLMemoryPool::Free(ptr=%p, size=%lu)\n", buffer, size);
+    //printf("CXLMemoryPool::Free(ptr=%p, size=%lu)\n", buffer, size);
     segment_->cl_free(reinterpret_cast<Cacheline *>(buffer));
     bytes_allocated_ -= size;
   }

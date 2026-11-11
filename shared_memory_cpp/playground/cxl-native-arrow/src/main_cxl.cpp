@@ -112,14 +112,15 @@ int main(int argc, char **argv) {
   }
 
   printf("engine,rank,phase,ms,bytes\n");
-  poc::csv({"cxl", segment.idx(), "scan_cxl", t_scan, 0});
-  poc::csv({"cxl", segment.idx(), "filter_cxl", t_filter, 0});
-  poc::csv({"cxl", segment.idx(), "share_flush", t_share, 0});
-  poc::csv({"cxl", segment.idx(), "control_msg", t_ctrl, ctrl_bytes});
-  poc::csv({"cxl", segment.idx(), "drain_wait", t_drain, 64});
-  poc::csv({"cxl", segment.idx(), "reconstruct_zc", t_recon, 0});
-  poc::csv({"cxl", segment.idx(), "aggregate", t_agg, 0});
-  poc::csv({"cxl", segment.idx(), "filtered_rows", 0, n_rows});
+  const int id = static_cast<int>(segment.idx());
+  poc::csv({"cxl", id, "scan_cxl", t_scan, 0});
+  poc::csv({"cxl", id, "filter_cxl", t_filter, 0});
+  poc::csv({"cxl", id, "share_flush", t_share, 0});
+  poc::csv({"cxl", id, "control_msg", t_ctrl, ctrl_bytes});
+  poc::csv({"cxl", id, "drain_wait", t_drain, 64});
+  poc::csv({"cxl", id, "reconstruct_zc", t_recon, 0});
+  poc::csv({"cxl", id, "aggregate", t_agg, 0});
+  poc::csv({"cxl", id, "filtered_rows", 0, n_rows});
   printf("GLOBAL_HASH %016lx\n", (unsigned long)global_hash);
 
   if (is_consumer) {
