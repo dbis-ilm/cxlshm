@@ -13,8 +13,8 @@
 #include <arrow/ipc/writer.h>
 #include <arrow/result.h>
 
-#include "lineitem.hpp"
 #include "cli.hpp"
+#include "lineitem.hpp"
 
 int main(int argc, char **argv) {
   auto cfg = poc::Config::parse(argc, argv);
@@ -36,18 +36,23 @@ int main(int argc, char **argv) {
   if (rank != 0) {
     poc::LineitemGen gen(rank);
     for (int64_t i = 0; i < num_batches; ++i) {
+      const int64_t n =
+          (i == num_batches - 1) ? (cfg.rows - i * cfg.batch) : cfg.batch;
       auto t = poc::clk::now();
-      auto b = gen.next(cfg.batch, pool).ValueOrDie();
-      t_scan += poc::ms_since(t); t = poc::clk::now();
+      auto b = gen.next(n, pool).ValueOrDie();
+      t_scan += poc::ms_since(t);
+      t = poc::clk::now();
 
       auto f = poc::filter_q1(*b, cfg.date_limit, pool).ValueOrDie();
-      t_filter += poc::ms_since(t); t = poc::clk::now();
+      t_filter += poc::ms_since(t);
+      t = poc::clk::now();
 
-      auto out = arrow::io::BufferOutputStream::Create(1 << 20, pool).ValueOrDie();
-      auto wopts = arrow::ipc::IpcWriteOptions::Defaults();
-      ARROW_CHECK_OK(arrow::ipc::WriteRecordBatch(*f, out.get(), &wopts));
-      auto buf = out->Finish().ValueOrDie();
-      t_ser += poc::ms_since(t); t = poc::clk::now();
+      auto buf = arrow::ipc::SerializeRecordBatch(
+                     *f, arrow::ipc::IpcWriteOptions::Defaults())
+                     .ValueOrDie();
+
+      t_ser += poc::ms_since(t);
+      t = poc::clk::now();
 
       int64_t len = buf->size();
       // shortcut: MPI count is int, so batch payload must stay < 2 GiB;
@@ -65,18 +70,20 @@ int main(int argc, char **argv) {
       for (int64_t i = 0; i < num_batches; ++i) {
         auto t = poc::clk::now();
         int64_t len = 0;
-        MPI_Recv(&len, 1, MPI_INT64_T, src, 1, MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+        MPI_Recv(&len, 1, MPI_INT64_T, src, 1, MPI_COMM_WORLD,
+                 MPI_STATUS_IGNORE);
         auto ab = arrow::AllocateBuffer(len, pool).ValueOrDie();
         MPI_Recv(ab->mutable_data(), int(len), MPI_BYTE, src, 2, MPI_COMM_WORLD,
                  MPI_STATUS_IGNORE);
-        t_recv += poc::ms_since(t); t = poc::clk::now();
+        t_recv += poc::ms_since(t);
+        t = poc::clk::now();
 
         std::shared_ptr<arrow::Buffer> buf(std::move(ab));
         arrow::io::BufferReader rd(buf);
-        std::shared_ptr<arrow::RecordBatch> rb;
-        ARROW_ASSIGN_OR_RAISE(rb,
-            arrow::ipc::ReadRecordBatch(*schema, nullptr, ropts, &rd));
-        t_deser += poc::ms_since(t); t = poc::clk::now();
+        auto rb = arrow::ipc::ReadRecordBatch(schema, nullptr, ropts, &rd)
+                      .ValueOrDie();
+        t_deser += poc::ms_since(t);
+        t = poc::clk::now();
 
         poc::agg_update(*rb, res);
         t_agg += poc::ms_since(t);

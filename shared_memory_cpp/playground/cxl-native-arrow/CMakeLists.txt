@@ -28,7 +28,7 @@ set(ARROW_DEPENDENCY_SOURCE "BUNDLED" CACHE STRING "" FORCE)
 
 include(FetchContent)
 
-#find_package(MPI QUIET COMPONENTS CXX)
+find_package(MPI QUIET COMPONENTS CXX)
 
 add_subdirectory(
     "${CMAKE_CURRENT_SOURCE_DIR}/../../shm-cxl"
