@@ -7,6 +7,7 @@ pub mod bitmap;
 pub use bitmap::CXLBitMapAlloc;
 // State: Works
 pub mod bump;
+pub mod llfree;
 
 // Deprecated? -> Seems to be used in a bunch of tests
 pub mod os;
