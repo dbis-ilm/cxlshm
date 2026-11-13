@@ -64,7 +64,10 @@ enum CXLAlloc {
     Bump(CXLBumpAlloc),
     BitMap(CXLBitMapAlloc),
     #[cfg(feature = "llfree")]
-    LLfree(llfree::LLFree<'static>),
+    LLfree {
+        llfree: llfree::LLFree<'static>,
+        start: *mut Cacheline,
+    },
 }
 
 #[derive(Debug)]
@@ -109,43 +112,9 @@ impl MemManager {
             ),
             #[cfg(feature = "llfree")]
             LLfree => {
-                use crate::llfree::{
-                    self, Alloc, FRAME_SIZE, HUGE_FRAMES, Init, LLFree, Uncached, util::alloc_buf,
-                };
-
-                let frames = remaining_space / FRAME_SIZE - 1;
-
-                let cores = 1; // core/thread id
-                let (classing, _request) = llfree::Classing::simple(cores);
-
-                let hosts = ctx.num_hosts();
-                let ms = LLFree::metadata_size(hosts, frames, &classing);
-
-                let next_huge =
-                    unsafe { next_cl.add(base_cl.align_offset(FRAME_SIZE * HUGE_FRAMES)) };
-                let remote_start = unsafe { next_huge.byte_add(frames * FRAME_SIZE) };
-
-                let meta = llfree::MetaData {
-                    local: alloc_buf(ms.local),
-                    remote: unsafe {
-                        Uncached::from_ref(std::slice::from_raw_parts(
-                            remote_start.cast(),
-                            ms.remote,
-                        ))
-                    },
-                };
-
-                CXLAlloc::LLfree(
-                    llfree::LLFree::new(
-                        hosts,
-                        ctx.id() as usize - 1,
-                        frames,
-                        Init::FreeAll,
-                        &classing,
-                        meta,
-                    )
-                    .unwrap(),
-                )
+                let (llfree, start) =
+                    super::llfree::initialize(ctx, next_cl, remaining_space, false);
+                CXLAlloc::LLfree { llfree, start }
             }
         };
 
@@ -164,41 +133,15 @@ impl MemManager {
                 BitMap => CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl, ctx)),
                 #[cfg(feature = "llfree")]
                 LLfree => {
-                    unimplemented!()
-                    /*use crate::llfree::{
-                        self, Alloc, FRAME_SIZE, HUGE_FRAMES, Init, LLFree, Uncached, util::alloc_buf,
-                    };
+                    let remaining_space = ctx
+                        .config
+                        .mem
+                        .size_cl
+                        .saturating_sub((alloc_cl as usize - base_cl as usize) / 64);
 
-                    let frames = remaining_space / FRAME_SIZE - 1;
-
-                    let cores = 1; // core/thread id
-                    let (classing, _request) = llfree::Classing::simple(cores);
-
-                    let hosts = ctx.num_hosts();
-                    let ms = LLFree::metadata_size(hosts, frames, &classing);
-
-                    let next_huge =
-                        unsafe { next_cl.add(base_cl.align_offset(FRAME_SIZE * HUGE_FRAMES)) };
-                    let remote_start = unsafe { next_huge.byte_add(frames * FRAME_SIZE) };
-
-                    let meta = llfree::MetaData {
-                        local: alloc_buf(ms.local),
-                        remote: unsafe {
-                            Uncached::from_ref(std::slice::from_raw_parts(
-                                remote_start.cast(),
-                                ms.remote,
-                            ))
-                        },
-                    };
-
-                    CXLAlloc::LLfree(llfree::LLFree::new(
-                        hosts,
-                        ctx.id() as usize - 1,
-                        frames,
-                        Init::Skip,
-                        &classing,
-                        meta,
-                    ).unwrap())*/
+                    let (llfree, start) =
+                        super::llfree::initialize(ctx, alloc_cl, remaining_space, true);
+                    CXLAlloc::LLfree { llfree, start }
                 }
             };
 
@@ -222,10 +165,11 @@ impl MemManager {
                 alloc.try_alloc(cacheline_count * 64).unwrap() as *mut Cacheline
             }
             #[cfg(feature = "llfree")]
-            CXLAlloc::LLfree(alloc) => {
-                unimplemented!()
-                //use llfree::Alloc;
-                //alloc.get(None, request(0, 0)).unwrap()
+            CXLAlloc::LLfree { llfree, start } => {
+                let (id, _) = llfree
+                    .get(None, super::llfree::request(cacheline_count))
+                    .unwrap();
+                unsafe { start.add((id.0 * llfree::FRAME_SIZE) / size_of::<Cacheline>()) }
             }
         }
     }
@@ -246,7 +190,7 @@ impl MemManager {
     pub fn mem_clone(&self) {}
 
     /// Calls free on the alloc variant
-    pub fn mem_free(&self, ptr: *mut Cacheline) {
+    pub fn mem_free(&self, ptr: *mut Cacheline /*, cacheline_count */) {
         match &self.alloc_impl {
             CXLAlloc::NoAlloc => {
                 panic!("NoAlloc configured but tried MemManager::mem_free");
@@ -259,10 +203,14 @@ impl MemManager {
                 //alloc.deallocate(ptr, layout);
             }
             #[cfg(feature = "llfree")]
-            CXLAlloc::LLfree(alloc) => {
-                unimplemented!()
-                //use llfree::Alloc;
-                //alloc.put(frame, flags)
+            CXLAlloc::LLfree { llfree, start } => {
+                let cacheline_count = todo!("Give me size plz");
+                let offset = unsafe { ptr.byte_offset_from(*start) };
+                assert!(offset >= 0);
+                let id = llfree::FrameId(offset as usize / llfree::FRAME_SIZE);
+                llfree
+                    .put(id, super::llfree::request(cacheline_count))
+                    .unwrap();
             }
         }
     }
