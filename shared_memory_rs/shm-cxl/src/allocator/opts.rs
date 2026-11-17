@@ -6,7 +6,6 @@ use crate::allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc};
 use crate::core::Cacheline;
 use crate::cxl::Ctx;
 use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
-use allocator_api2::alloc::Allocator;
 use log::debug;
 use std::panic;
 

@@ -6,9 +6,8 @@ use crate::cxl_obj::{
     CXLConstantSizedObject, CXLObject, cxl_obj_drop, cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use crate::cxl_write_flush;
-use allocator_api2::alloc::Allocator;
 use log::trace;
-use std::alloc::Layout;
+use std::alloc::{Allocator, Layout};
 use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::sync::Arc;

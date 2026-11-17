@@ -27,7 +27,7 @@ use crate::core::{
 };
 use crate::cxl::Ctx;
 use crate::utils::timestamps::CxlMetricTimer;
-use allocator_api2::alloc::Allocator;
+use std::alloc::Allocator;
 use std::alloc::Layout;
 use std::sync::atomic::AtomicU64;
 
@@ -66,7 +66,10 @@ impl ShmU64Array {
 
     /// View a region that is already addressed as `u64`.
     pub fn from_ptr(base: *mut u64, ctx: &Ctx) -> Self {
-        ShmU64Array { base,ctx: ctx.clone(), }
+        ShmU64Array {
+            base,
+            ctx: ctx.clone(),
+        }
     }
 
     pub fn from_offset(offset: SegmentOffset, ctx: &Ctx) -> Self {
@@ -390,8 +393,7 @@ impl ShmSegmentedU64Array {
         for segment_index in 0..segment_count {
             let begin = segment_index * segment_len;
             let end = (begin + segment_len).min(len);
-            let segment =
-                ShmU64Array::from_cl(alloc_u64_region(alloc, (end - begin).max(1)), ctx);
+            let segment = ShmU64Array::from_cl(alloc_u64_region(alloc, (end - begin).max(1)), ctx);
             if begin < end {
                 segment.store_slice_flush(&values[begin..end]);
             }

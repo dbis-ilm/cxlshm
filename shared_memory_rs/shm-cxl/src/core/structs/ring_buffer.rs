@@ -14,10 +14,8 @@ use crate::core::{
 use crate::cxl::Ctx;
 use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_flush;
-use allocator_api2::alloc::Allocator;
-use log::debug;
-use log::trace;
-use std::alloc::Layout;
+use log::{debug, trace};
+use std::alloc::{Allocator, Layout};
 use std::slice;
 use std::sync::Arc;
 
@@ -490,7 +488,7 @@ mod test {
     use crate::cxl_write_sync;
     use crate::utils::open_test_cxl_dev;
     use crate::utils::test::{new_ctx_leader, new_ctx_with_default_options_for_leader};
-    use allocator_api2::alloc::Allocator;
+    use std::alloc::Allocator;
     use std::sync::Arc;
     use std::thread;
     use std::time::SystemTime;

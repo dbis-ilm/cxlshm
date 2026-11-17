@@ -18,9 +18,9 @@ use crate::cxl::Ctx;
 use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
-use allocator_api2::alloc::Allocator;
 use anyhow::{Result, anyhow};
 use log::{debug, trace};
+use std::alloc::Allocator;
 use std::alloc::Layout;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -283,7 +283,7 @@ impl CXLIpc {
 
     /// Send `Payload` to each registered host that is not this machine.
     pub fn try_broadcast(&mut self, payload: &Cacheline) -> Result<()> {
-        for i in 1..self.ctx.num_hosts()+1 {
+        for i in 1..self.ctx.num_hosts() + 1 {
             // Dont send to self
             if i == self.ctx.id() {
                 continue;

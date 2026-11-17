@@ -1,3 +1,4 @@
+use crate::utils::current_cpu;
 use llfree::{
     Class, FRAME_SIZE, HUGE_FRAMES, HUGE_ORDER, Init, LLFree, Request, Uncached, util::alloc_buf,
 };
@@ -57,7 +58,7 @@ pub fn initialize(
 
 pub fn request(cacheline_count: usize) -> Request {
     let cores = std::thread::available_parallelism().unwrap().get();
-    let core: usize = unsafe { libc::sched_getcpu().try_into().unwrap_or(0) };
+    let core: usize = current_cpu();
     let frames = cacheline_count * size_of::<Cacheline>() / FRAME_SIZE;
     let order = frames.ilog2() as usize;
     Request::new(

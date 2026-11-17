@@ -1,15 +1,13 @@
 use crate::core::{CXLRBParams, CXLRingBuffer, Cacheline, RingError, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
-use crate::cxl_obj::{
-    CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new,
-};
+use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
-use allocator_api2::alloc::Allocator;
 use anyhow::Result;
 use log::{debug, trace};
+use std::alloc::Allocator;
 use std::alloc::Layout;
 use std::sync::Arc;
 
@@ -307,11 +305,7 @@ impl NamedPipes {
             // If we encounter a pipe with the desired ID we use that instead
             if npid == id {
                 trace!("found id {id} @ {n}");
-                let p = Pipe::from_cl(
-                    unsafe { self.cl_pipes.add(offset) },
-                    None,
-                    &self.ctx,
-                );
+                let p = Pipe::from_cl(unsafe { self.cl_pipes.add(offset) }, None, &self.ctx);
                 return Some(p);
             }
         }

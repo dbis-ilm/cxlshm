@@ -4,8 +4,8 @@ use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cx
 use crate::cxl_write_sync;
 #[cfg(feature = "metric-timer")]
 use crate::utils::timestamps::SpinCounter;
-use allocator_api2::alloc::Allocator;
 use log::debug;
+use std::alloc::Allocator;
 use std::alloc::Layout;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -36,7 +36,6 @@ impl CXLConstantSizedObject for CXLBarrier {
 }
 
 impl CXLBarrier {
-
     /// Creates a new CXLBarrier allocating memory from `alloc`.
     pub fn new(alloc: Arc<impl Allocator>, ctx: &Ctx) -> Self {
         debug!("CXLBarrier::init()");

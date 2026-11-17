@@ -3,13 +3,11 @@ use crate::core::{
     load_and_store_fence, range_invalidate,
 };
 use crate::cxl::Ctx;
-use crate::cxl_obj::{
-    CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_obj_new, cxl_sized_obj_new,
-};
+use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_obj_new};
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutexImpl;
-use allocator_api2::alloc::Allocator;
 use log::{debug, trace};
+use std::alloc::Allocator;
 use std::alloc::Layout;
 use std::hash::{Hash, Hasher};
 use std::ops::Add;
@@ -226,10 +224,9 @@ where
                 bucket
             }
             // Append to existing bucket
-            false => CXLHashMapBucket::from_cl(
-                self.ctx.offset_to_cl(bucket_offset),
-                self.alloc.clone(),
-            ),
+            false => {
+                CXLHashMapBucket::from_cl(self.ctx.offset_to_cl(bucket_offset), self.alloc.clone())
+            }
         }
         .insert_sync(key, value);
 
@@ -247,11 +244,10 @@ where
 
         match bucket_offset == 0 {
             true => {}
-            false => CXLHashMapBucket::from_cl(
-                self.ctx.offset_to_cl(bucket_offset),
-                self.alloc.clone(),
-            )
-            .remove(key),
+            false => {
+                CXLHashMapBucket::from_cl(self.ctx.offset_to_cl(bucket_offset), self.alloc.clone())
+                    .remove(key)
+            }
         };
 
         lock.unlock();
@@ -604,8 +600,7 @@ mod tests {
         let opts = SharedMemSegmentOptions::default();
         let ctx = new_ctx_leader(opts);
 
-        let cxl_alloc =
-            CXLBitMapAlloc::try_new(mem_base, CXL_ALLOC_MIN_SIZE, size, &ctx).unwrap();
+        let cxl_alloc = CXLBitMapAlloc::try_new(mem_base, CXL_ALLOC_MIN_SIZE, size, &ctx).unwrap();
 
         let buckets = 32;
         let bucket_default_capacity = 256;

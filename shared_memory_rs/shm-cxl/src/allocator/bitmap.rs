@@ -1,3 +1,4 @@
+use std::alloc::{AllocError, Allocator};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
@@ -6,7 +7,6 @@ use crate::cxl_obj::{
 };
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutexImpl;
-use allocator_api2::alloc::Allocator;
 use log::trace;
 use std::{
     ops::{BitAnd, BitOr},
@@ -59,7 +59,7 @@ impl CXLBitMapAlloc {
         block_size: usize,
         memory_size_cl: usize,
         ctx: &Ctx,
-    ) -> Result<Self, allocator_api2::alloc::AllocError> {
+    ) -> Result<Self, AllocError> {
         let mut next_cl = cxl_sized_obj_new::<Self>(base_cl, ctx);
 
         // Convert to bytes
@@ -79,7 +79,7 @@ impl CXLBitMapAlloc {
         // drop the last if its non empty.
         let bit_map_cls = bit_map_entries.div_ceil((64 * 8) - 1);
         if bit_map_cls == 0 {
-            return Err(allocator_api2::alloc::AllocError);
+            return Err(AllocError);
         }
         // Clear the bitmap
         for i in 0..bit_map_cls {
@@ -177,7 +177,7 @@ impl CXLBitMapAlloc {
 
     /// Tries to Allocate at least `bytes` amount of consecutive memory.
     /// Overfits allocation based on the configured block size.
-    pub fn try_alloc(&self, bytes: usize) -> Result<*mut [u8], allocator_api2::alloc::AllocError> {
+    pub fn try_alloc(&self, bytes: usize) -> Result<*mut [u8], AllocError> {
         self.lock.lock();
 
         if bytes > 64 * self.block_size {
@@ -263,7 +263,7 @@ impl CXLBitMapAlloc {
         }
 
         self.lock.unlock();
-        Err(allocator_api2::alloc::AllocError)
+        Err(AllocError)
     }
 
     fn free_blocks(&self, ptr: *mut [u8]) {
@@ -333,7 +333,7 @@ unsafe impl Allocator for CXLBitMapAlloc {
     fn allocate(
         &self,
         layout: std::alloc::Layout,
-    ) -> Result<std::ptr::NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+    ) -> Result<std::ptr::NonNull<[u8]>, AllocError> {
         match self.try_alloc(layout.size()) {
             Err(e) => Err(e),
             Ok(v) => Ok(NonNull::new(v).unwrap()),

@@ -1,6 +1,4 @@
-use std::alloc::System;
-
-use allocator_api2::alloc::Allocator;
+use std::alloc::{AllocError, Allocator, System};
 
 #[global_allocator]
 static A: System = System;
@@ -17,10 +15,7 @@ impl OSAlloc {
 }
 
 unsafe impl Allocator for OSAlloc {
-    fn allocate(
-        &self,
-        layout: std::alloc::Layout,
-    ) -> Result<std::ptr::NonNull<[u8]>, allocator_api2::alloc::AllocError> {
+    fn allocate(&self, layout: std::alloc::Layout) -> Result<std::ptr::NonNull<[u8]>, AllocError> {
         self.a.allocate(layout)
     }
 

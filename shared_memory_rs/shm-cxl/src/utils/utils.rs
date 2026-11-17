@@ -422,21 +422,21 @@ pub fn init_n_host_ids(base_addr: *mut Cacheline, wait_num: u16, timeout_ms: Opt
     myhostid + 1
 }
 
-pub fn align_up<T>(ptr: *const T, align: usize) -> *const T {
-    let align = align_of::<T>().max(align);
-    (ptr as usize).next_multiple_of(align) as *const T
-}
-pub fn align_down<T>(ptr: *const T, align: usize) -> *const T {
-    let align = align_of::<T>().max(align);
-    ((ptr as usize / align) * align) as *const T
-}
-pub fn align_up_mut<T>(ptr: *mut T, align: usize) -> *mut T {
-    let align = align_of::<T>().max(align);
-    (ptr as usize).next_multiple_of(align) as *mut T
-}
-pub fn align_down_mut<T>(ptr: *mut T, align: usize) -> *mut T {
-    let align = align_of::<T>().max(align);
-    ((ptr as usize / align) * align) as *mut T
+pub fn current_cpu() -> usize {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::sched_getcpu().try_into().unwrap_or(0)
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let mut cpu: libc::size_t = 0;
+        libc::pthread_cpu_number_np(&mut cpu as *mut _);
+        cpu as usize
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        0
+    }
 }
 
 // Copied from: https://github.com/servo/rust-fnv/blob/main/lib.rs
