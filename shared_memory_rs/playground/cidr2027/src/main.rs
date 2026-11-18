@@ -1,32 +1,34 @@
 use cidr2027::utils::Cli;
 use clap::Parser;
+use shm_cxl::allocator::CXLAllocVariant::NoAlloc;
+use shm_cxl::allocator::MemOptions;
 use shm_cxl::com::ComOptions;
 use shm_cxl::com::ipc::{CXLIpc, CXLIpcOptions};
 use shm_cxl::core::host::PeerMachineID;
 use shm_cxl::core::{CXLRBParams, Cacheline};
-use shm_cxl::utils::open_test_cxl_dev;
-use shm_cxl::cxl_shm::{SharedMemSegmentOptions};
 use shm_cxl::create_shared_memory_segment;
-use std::sync::{Arc, Mutex, RwLock};
+use shm_cxl::cxl_shm::SharedMemSegmentOptions;
+use shm_cxl::utils::open_test_cxl_dev;
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{thread, time};
 
 #[derive(Default)]
 struct Runtimedata {
-    msg_counter: u64,
-    spin_counter: u64,
-    _lock: Mutex<u64>,
+    msg_counter: AtomicU64,
+    spin_counter: AtomicU64,
 }
 
 #[derive(Default)]
 struct RuntimedataConsumer {
-    msg_counters: Vec<u64>,
-    spin_empty_counter: u64,
-    spin_err_counter: u64,
-    _lock: Mutex<u64>,
+    msg_counters: Vec<AtomicU64>,
+    spin_empty_counter: AtomicU64,
+    spin_err_counter: AtomicU64,
 }
 
 // Jeder Host schickt jedem anderen Host X Werte
-fn dist_buffers_producer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLock<Runtimedata>>) {
+fn dist_buffers_producer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<Runtimedata>) {
     println!("Producer {tid} using ipc at {:p}", ipc.base_cl);
 
     let start = time::SystemTime::now();
@@ -43,30 +45,26 @@ fn dist_buffers_producer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<RwLoc
                 let res = ipc.try_send_to(target_peer, &msg);
 
                 if res.is_ok() {
-                    rt.write().unwrap().msg_counter += 1;
+                    rt.msg_counter.fetch_add(1, Relaxed);
+
                     break;
                 }
-                rt.write().unwrap().spin_counter += 1;
+                rt.spin_counter.fetch_add(1, Relaxed);
             }
         }
     }
     println!(
         "[{:?}] Producer [{tid}] prodcued {} with {} spins",
         start.elapsed().unwrap(),
-        rt.read().unwrap().msg_counter,
-        rt.read().unwrap().spin_counter
+        rt.msg_counter.load(Relaxed),
+        rt.spin_counter.load(Relaxed),
     );
 }
 
-fn dist_buffer_consumer(
-    tid: usize,
-    args: &Cli,
-    ipc: &mut CXLIpc,
-    rt: Arc<RwLock<RuntimedataConsumer>>,
-) {
+fn dist_buffer_consumer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<RuntimedataConsumer>) {
     println!("Consumer {tid} using ipc at {:p}", ipc.base_cl);
     let mut local_msg_counter = 0;
-    let msg_target = args.msgs * (args.num_hosts - 1);
+    let msg_target: u64 = args.msgs as u64 * (args.num_hosts - 1) as u64;
 
     let start = time::SystemTime::now();
     loop {
@@ -79,28 +77,24 @@ fn dist_buffer_consumer(
 
                 let host_id = msg.0.machine_id as usize;
 
-                rt.write().unwrap().msg_counters[host_id] += 1;
+                rt.msg_counters[host_id].fetch_add(1, Ordering::Relaxed);
 
-                let msg_cnt = rt
-                    .read()
-                    .unwrap()
-                    .msg_counters
-                    .iter()
-                    .fold(0, |acc, e| acc + e) as usize;
-                if msg_cnt >= msg_target {
+                let sum: u64 = rt.msg_counters.iter().map(|a| a.load(Relaxed)).sum();
+                if sum >= msg_target {
                     println!(
                         "[{:?}] Consumer [{tid}] consumed {} with {} spins",
                         start.elapsed().unwrap(),
                         local_msg_counter,
-                        rt.read().unwrap().spin_empty_counter
+                        rt.spin_empty_counter.load(Relaxed),
                     );
                     return;
                 }
+            } else {
+                rt.spin_empty_counter.fetch_add(1, Relaxed);
             }
-            rt.write().unwrap().spin_empty_counter += 1;
         } else {
             println!("Consumer try_pop_any error: {:?}", res);
-            rt.write().unwrap().spin_err_counter += 1;
+            rt.spin_err_counter.fetch_add(1, Relaxed);
         }
     }
 }
@@ -118,8 +112,10 @@ fn main() {
     let rb_opts = CXLRBParams::default();
     let ipc_opts = CXLIpcOptions::default().with_ringbuffer_options(rb_opts);
     let com_opts = ComOptions::default().with_ipc_options(ipc_opts);
+    let mem_opts = MemOptions::default().with_allocator(NoAlloc);
     let options = SharedMemSegmentOptions::default()
         .with_com_opts(com_opts)
+        .with_mem_opts(mem_opts)
         .with_size(size)
         .with_hosts(args.num_hosts);
     let segment = create_shared_memory_segment(dev, options);
@@ -129,14 +125,13 @@ fn main() {
         args.msgs, segment.header.init_timestamp
     );
 
-    let rt_prod = Arc::new(RwLock::new(Runtimedata::default()));
+    let rt_prod = Arc::new(Runtimedata::default());
     let d = RuntimedataConsumer {
-        msg_counters: vec![0u64; args.num_hosts],
-        spin_empty_counter: 0,
-        spin_err_counter: 0,
-        _lock: Mutex::new(0),
+        msg_counters: (0..args.num_hosts).map(|_| AtomicU64::new(0)).collect(),
+        spin_empty_counter: AtomicU64::new(0),
+        spin_err_counter: AtomicU64::new(0),
     };
-    let rt_consumer = Arc::new(RwLock::new(d));
+    let rt_consumer = Arc::new(d);
 
     let base_cl = segment.com.ipc.base_cl as u64;
 
@@ -147,17 +142,15 @@ fn main() {
     let start = time::SystemTime::now();
     let _g = timer.schedule_repeating(chrono::Duration::seconds(1), move || {
         let (prod_msg, prod_spins) = (
-            rt_prod_clone.read().unwrap().msg_counter,
-            rt_prod_clone.read().unwrap().spin_counter,
+            rt_prod_clone.msg_counter.load(Relaxed),
+            rt_prod_clone.spin_counter.load(Relaxed),
         );
 
-        let cons_spins = rt_consumer_clone.read().unwrap().spin_empty_counter;
+        let cons_spins = rt_consumer_clone.spin_empty_counter.load(Relaxed);
         let cons_msg_sum = rt_consumer_clone
-            .read()
-            .unwrap()
             .msg_counters
             .iter()
-            .fold(0, |acc, x| acc + x);
+            .fold(0, |acc, x| acc + x.load(Relaxed));
 
         let t = time::SystemTime::now()
             .duration_since(start)
@@ -169,9 +162,9 @@ fn main() {
             cons_msg_sum.div_ceil(t.as_secs()),
             prod_msg,
             (prod_spins as f64 / prod_msg as f64),
-            rt_consumer_clone.read().unwrap().msg_counters,
+            rt_consumer_clone.msg_counters.iter().map(|x| x.load(Relaxed)).collect::<Vec<_>>(),
             (cons_spins as f64 / cons_msg_sum as f64),
-            rt_consumer_clone.read().unwrap().spin_err_counter,
+            rt_consumer_clone.spin_err_counter.load(Relaxed),
         );
     });
 
