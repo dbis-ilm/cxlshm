@@ -4,7 +4,7 @@ use shm_cxl::create_shared_memory_segment;
 use shm_cxl::cxl_obj::CXLConstantSizedObject;
 use shm_cxl::cxl_shm::SharedMemSegmentOptions;
 use shm_cxl::llfree::{
-    self, Alloc, CacheLine, FRAME_SIZE, FrameId, HUGE_FRAMES, Init, LLFree, Uncached,
+    self, CacheLine, FRAME_SIZE, FrameId, HUGE_FRAMES, Init, LLFree, Uncached,
     util::alloc_buf,
 };
 use std::ops::Div;

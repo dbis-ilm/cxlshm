@@ -112,7 +112,7 @@ impl MemManager {
             #[cfg(feature = "llfree")]
             LLfree => {
                 let (llfree, start) =
-                    super::llfree::initialize(ctx, next_cl, remaining_space, false);
+                    super::cxl_llfree::initialize(ctx, next_cl, remaining_space, false);
                 CXLAlloc::LLfree { llfree, start }
             }
         };
@@ -139,7 +139,7 @@ impl MemManager {
                         .saturating_sub((alloc_cl as usize - base_cl as usize) / 64);
 
                     let (llfree, start) =
-                        super::llfree::initialize(ctx, alloc_cl, remaining_space, true);
+                        super::cxl_llfree::initialize(ctx, alloc_cl, remaining_space, true);
                     CXLAlloc::LLfree { llfree, start }
                 }
             };
@@ -166,7 +166,7 @@ impl MemManager {
             #[cfg(feature = "llfree")]
             CXLAlloc::LLfree { llfree, start } => {
                 let (id, _) = llfree
-                    .get(None, super::llfree::request(cacheline_count))
+                    .get(None, super::cxl_llfree::request(cacheline_count))
                     .unwrap();
                 unsafe { start.add((id.0 * llfree::FRAME_SIZE) / size_of::<Cacheline>()) }
             }
@@ -208,7 +208,7 @@ impl MemManager {
                 assert!(offset >= 0);
                 let id = llfree::FrameId(offset as usize / llfree::FRAME_SIZE);
                 llfree
-                    .put(id, super::llfree::request(cacheline_count))
+                    .put(id, super::cxl_llfree::request(cacheline_count))
                     .unwrap();
             }
         }
