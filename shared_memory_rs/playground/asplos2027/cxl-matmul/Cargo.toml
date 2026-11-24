@@ -1,8 +1,0 @@
-[package]
-name = "cxl-matmul"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-shm_cxl = { path = "../../../shm-cxl" , features = ["metric-timer"] }
-mpi = "0.8.2"
