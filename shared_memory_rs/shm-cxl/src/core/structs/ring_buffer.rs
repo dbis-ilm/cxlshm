@@ -456,7 +456,9 @@ impl CXLRingBuffer {
             return Err(RingError::Empty);
         }
 
-        let elems = self.idx_tail().wrapping_sub(self.idx_head()) % self.options().capacity;
+        let elems = self
+            .local_tail_counter
+            .wrapping_sub(self.local_head_counter) as usize;
         let mut v = Vec::with_capacity(elems);
 
         for i in 0..elems {
@@ -804,7 +806,7 @@ mod test {
         let mut rb = make_base_rb(cap, slot_size_cl);
 
         // Push 5, pop 2, push 3 more, pop_all_slice
-        let buf = vec![0xAAu8; 32];
+        let _buf = vec![0xAAu8; 32];
         for i in 0..5 {
             let b = vec![i as u8; 32];
             rb.try_push_slice(RBSlice::from_slice(&b)).unwrap();
