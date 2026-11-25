@@ -104,9 +104,8 @@ fn dist_buffer_consumer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<Runtim
                 let msg = inner.unwrap();
                 local_msg_counter += 1;
 
-                let host_id = msg.0.machine_id as usize;
-
-                rt.msg_counters[host_id].fetch_add(1, Ordering::Relaxed);
+                let idx = msg.0.machine_id as usize - 1;
+                rt.msg_counters[idx].fetch_add(1, Ordering::Relaxed);
 
                 let sum: u64 = rt.msg_counters.iter().map(|a| a.load(Relaxed)).sum();
                 if sum >= msg_target {
@@ -175,8 +174,8 @@ fn dist_buffer_consumer_slice(
             Ok(Some((peer_id, _slice))) => {
                 local_msg_counter += 1;
 
-                let host_id = peer_id.machine_id as usize;
-                rt.msg_counters[host_id].fetch_add(1, Ordering::Relaxed);
+                let idx = peer_id.machine_id as usize -1;
+                rt.msg_counters[idx].fetch_add(1, Ordering::Relaxed);
 
                 let sum: u64 = rt.msg_counters.iter().map(|a| a.load(Relaxed)).sum();
                 if sum >= msg_target {
