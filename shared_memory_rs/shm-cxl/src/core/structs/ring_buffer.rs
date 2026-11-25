@@ -299,7 +299,7 @@ impl CXLRingBuffer {
 
         // Assemble slice
         let start_slot_cl = unsafe { self.slots().add(self.idx_head()) };
-        let elems = self.idx_tail().wrapping_sub(self.idx_head()) % self.options().capacity;
+        let elems = self.local_tail_counter.wrapping_sub(self.local_head_counter) as usize;
         range_invalidate_sync(start_slot_cl, elems);
 
         // Update state
