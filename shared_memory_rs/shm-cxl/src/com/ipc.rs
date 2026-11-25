@@ -285,6 +285,8 @@ impl CXLIpc {
     /// Current delivery is aborting on first error.
     /// We could add other delivery methods but havent yet.
     pub fn try_broadcast(&mut self, payload: &Cacheline) -> Result<()> {
+        trace!("CXLIpc::try_broadcast()");
+
         for i in 1..self.ctx.num_hosts() + 1 {
             // Dont send to self
             if i == self.ctx.id() {
@@ -301,8 +303,6 @@ impl CXLIpc {
         target_peer: PeerMachineID,
         timeout: Option<Duration>,
     ) -> Result<(PeerID, Cacheline)> {
-        trace!("CXLIpc::try_pop_from(target_peer={target_peer}, timeout={timeout:?})");
-
         if target_peer == host::MACHINE_ID_INVALID {
             return Err(anyhow!("try_pop_from: cannot pop from invalid machine id"));
         }
@@ -315,6 +315,8 @@ impl CXLIpc {
         if self.is_this_machine(target_peer) {
             return Err(anyhow!("try_pop_from: cannot pop on self"));
         }
+
+        trace!("CXLIpc::try_pop_from(target_peer={target_peer}, timeout={timeout:?})");
 
         let rb = self.peer_to_reader(target_peer);
         let start = Instant::now();
@@ -343,20 +345,22 @@ impl CXLIpc {
     ///  Non-blocking. Polls all inbox readers round-robin.
     pub fn try_pop_any(&mut self) -> Result<Option<(PeerID, Cacheline)>> {
         trace!("CXLIpc::try_pop_any()");
+
         let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
-            let peer = (self.rr_cursor + i) % n;
-            if self.is_this_machine((peer + 1) as u16) {
+            let peer_id = ((self.rr_cursor + i) % n + 1) as u16;
+            if self.is_this_machine(peer_id) {
                 continue;
             }
-            let reader = match self.readers[peer].as_mut() {
+            let idx = CXLIpc::peer_to_index(peer_id);
+            let reader = match self.readers[idx].as_mut() {
                 Some(r) => r,
                 None => continue,
             };
             match reader.try_pop() {
                 Ok(cl) => {
-                    self.rr_cursor = (peer + 1) % n;
-                    return Ok(Some((PeerID::from_machine_id(peer as u16), cl)));
+                    self.rr_cursor = (idx + 1) % n;
+                    return Ok(Some((PeerID::from_machine_id(peer_id), cl)));
                 }
                 Err(RingError::Empty) => continue,
                 Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),
@@ -368,22 +372,24 @@ impl CXLIpc {
     pub fn try_pop_all_from_any_with_state_machine(
         &mut self,
     ) -> Result<Option<(PeerID, Vec<Cacheline>)>> {
-        trace!("CXLIpc::try_pop_any()");
+        trace!("CXLIpc::try_pop_all_from_any_with_state_machine()");
+
         let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
-            let peer = (self.rr_cursor + i) % n;
-            if self.is_this_machine((peer + 1) as u16) {
+            let peer_id = ((self.rr_cursor + i) % n + 1) as u16;
+            if self.is_this_machine(peer_id) {
                 continue;
             }
-            let reader = match self.readers[peer].as_mut() {
+            let idx = CXLIpc::peer_to_index(peer_id);
+            let reader = match self.readers[idx].as_mut() {
                 Some(r) => r,
                 None => continue,
             };
             if let Some(res) = reader.try_pop_all_with_state_machine() {
                 match res {
                     Ok(cl) => {
-                        self.rr_cursor = (peer + 1) % n;
-                        return Ok(Some((PeerID::from_machine_id(peer as u16), cl)));
+                        self.rr_cursor = (idx + 1) % n;
+                        return Ok(Some((PeerID::from_machine_id(peer_id), cl)));
                     }
                     Err(RingError::Empty) => continue,
                     Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),
@@ -396,6 +402,7 @@ impl CXLIpc {
     /// Block until any message arrives, or `timeout` elapses.
     pub fn await_any_msg(&mut self, timeout: Option<Duration>) -> Result<(PeerID, Cacheline)> {
         trace!("CXLIpc::await_any_msg(timeout={timeout:?})");
+
         let start = Instant::now();
 
         #[cfg(feature = "metric-timer")]
@@ -436,6 +443,8 @@ impl CXLIpc {
             return Err(anyhow!("ipc send: cannot send to self"));
         }
 
+        trace!("CXLIpc::try_send_slice_to(target_peer={target_peer})");
+
         let rb = self.peer_to_writer(target_peer);
         let rbslice = RBSlice::from_slice(payload);
         match rb.try_push_slice(rbslice) {
@@ -453,18 +462,19 @@ impl CXLIpc {
         trace!("CXLIpc::try_pop_any_slice()");
         let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
-            let peer = (self.rr_cursor + i) % n;
-            if self.is_this_machine((peer + 1) as u16) {
+            let peer_id = ((self.rr_cursor + i) % n + 1) as u16;
+            if self.is_this_machine(peer_id) {
                 continue;
             }
-            let reader = match self.readers[peer].as_mut() {
+            let idx = CXLIpc::peer_to_index(peer_id);
+            let reader = match self.readers[idx].as_mut() {
                 Some(r) => r,
                 None => continue,
             };
             match reader.try_pop_slice() {
                 Ok(slice) => {
-                    self.rr_cursor = (peer + 1) % n;
-                    return Ok(Some((PeerID::from_machine_id(peer as u16), slice)));
+                    self.rr_cursor = (idx + 1) % n;
+                    return Ok(Some((PeerID::from_machine_id(peer_id), slice)));
                 }
                 Err(RingError::Empty) => continue,
                 Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),
@@ -495,6 +505,8 @@ impl CXLIpc {
             return Err(anyhow!("await_slice_from: cannot receive from self"));
         }
 
+        trace!("CXLIpc::await_slice_from(target_peer={target_peer},timeout={timeout:?})");
+
         let reader = self.peer_to_reader(target_peer);
         let start = Instant::now();
         #[cfg(feature = "metric-timer")]
@@ -517,10 +529,13 @@ impl CXLIpc {
     }
 
     pub fn await_any_slice(&mut self, timeout: Option<Duration>) -> Result<(PeerID, RBSlice)> {
-        trace!("CXLIpc::try_pop_any_slice(timeout={timeout:?})");
+        trace!("CXLIpc::await_any_slice(timeout={timeout:?})");
+
         let start = Instant::now();
+
         #[cfg(feature = "metric-timer")]
         let mut spins = SpinCounter::new();
+
         loop {
             if let Some(r) = self.try_pop_any_slice()? {
                 return Ok(r);
@@ -531,27 +546,30 @@ impl CXLIpc {
                     return Err(anyhow!("ipc await: timeout"));
                 }
             }
+
             #[cfg(feature = "metric-timer")]
             spins.wait();
         }
     }
 
     pub fn try_pop_any_all_slice(&mut self) -> Result<Option<(PeerID, Vec<RBSlice>)>> {
-        trace!("CXLIpc::try_pop_any_slice()");
+        trace!("CXLIpc::try_pop_any_all_slice()");
+
         let n = self.ctx.num_hosts() as usize;
         for i in 0..n {
-            let peer = (self.rr_cursor + i) % n;
-            if self.is_this_machine((peer + 1) as u16) {
+            let peer_id = ((self.rr_cursor + i) % n + 1) as u16;
+            if self.is_this_machine(peer_id) {
                 continue;
             }
-            let reader = match self.readers[peer].as_mut() {
+            let idx = CXLIpc::peer_to_index(peer_id);
+            let reader = match self.readers[idx].as_mut() {
                 Some(r) => r,
                 None => continue,
             };
             match reader.try_pop_all_slice() {
                 Ok(slice) => {
-                    self.rr_cursor = (peer + 1) % n;
-                    return Ok(Some((PeerID::from_machine_id(peer as u16), slice)));
+                    self.rr_cursor = (idx + 1) % n;
+                    return Ok(Some((PeerID::from_machine_id(peer_id), slice)));
                 }
                 Err(RingError::Empty) => continue,
                 Err(e) => return Err(anyhow!("ipc try_recv: {:?}", e)),
@@ -565,6 +583,7 @@ impl CXLIpc {
         timeout: Option<Duration>,
     ) -> Result<(PeerID, Vec<RBSlice>)> {
         trace!("CXLIpc::await_any_slice_all(timeout={timeout:?})");
+
         let start = Instant::now();
         #[cfg(feature = "metric-timer")]
         let mut spins = SpinCounter::new();
@@ -659,6 +678,36 @@ mod test {
                         assert_eq!(res_msg.d[1], target_machine.machine_id as u64);
                     }
                 }
+
+                // Make sure the IDs are correct
+                for i in 1..(hosts as PeerMachineID) + 1 {
+                    let target_machine = PeerID::from_machine_id(i);
+                    dummy_data.d[0] = target_machine.machine_id as u64;
+                    dummy_data.d[1] = my_ipc_ep.ctx.id() as u64;
+                    if !target_machine.eq(&PeerID::from_machine_id(my_ipc_ep.ctx.id() as u16)) {
+                        my_ipc_ep
+                            .try_send_to(target_machine.machine_id, &dummy_data)
+                            .unwrap();
+                    }
+                }
+
+                let mut received = std::collections::HashSet::new();
+                let expected_count = hosts - 1;
+                while received.len() < expected_count {
+                    if let Some((peer_id, _msg)) = my_ipc_ep.try_pop_any().unwrap() {
+                        assert_ne!(
+                            peer_id.machine_id, 0,
+                            "try_pop_any returned MACHINE_ID_INVALID (0)"
+                        );
+                        assert_ne!(
+                            peer_id.machine_id as usize,
+                            my_ipc_ep.ctx.id(),
+                            "try_pop_any returned our own machine_id"
+                        );
+                        received.insert(peer_id.machine_id);
+                    }
+                }
+                assert_eq!(received.len(), expected_count);
             }));
         }
         for i in threads {
@@ -717,6 +766,36 @@ mod test {
                         assert_eq!(res_msg.d[1], target_machine.machine_id as u64);
                     }
                 }
+
+                // Make sure the IDs are correct
+                for i in 1..(hosts as PeerMachineID) + 1 {
+                    let target_machine = PeerID::from_machine_id(i);
+                    dummy_data.d[0] = target_machine.machine_id as u64;
+                    dummy_data.d[1] = my_ipc_ep.ctx.id() as u64;
+                    if !target_machine.eq(&PeerID::from_machine_id(my_ipc_ep.ctx.id() as u16)) {
+                        my_ipc_ep
+                            .try_send_to(target_machine.machine_id, &dummy_data)
+                            .unwrap();
+                    }
+                }
+
+                let mut received = std::collections::HashSet::new();
+                let expected_count = hosts - 1;
+                while received.len() < expected_count {
+                    if let Some((peer_id, _msg)) = my_ipc_ep.try_pop_any().unwrap() {
+                        assert_ne!(
+                            peer_id.machine_id, 0,
+                            "try_pop_any returned MACHINE_ID_INVALID (0) — off-by-one"
+                        );
+                        assert_ne!(
+                            peer_id.machine_id as usize,
+                            my_ipc_ep.ctx.id(),
+                            "try_pop_any returned our own machine_id"
+                        );
+                        received.insert(peer_id.machine_id);
+                    }
+                }
+                assert_eq!(received.len(), expected_count);
             }));
         }
         for i in threads {
