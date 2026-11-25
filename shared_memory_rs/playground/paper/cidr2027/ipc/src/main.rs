@@ -30,6 +30,10 @@ pub struct Cli {
     ///How many producer threads should be used
     #[arg(short, long, default_value_t = 1)]
     pub producer_threads: usize,
+
+    ///Use the the slice IPC variant
+    #[arg(long, default_value_t = false)]
+    pub use_slice_api: bool,
 }
 
 #[derive(Default)]
@@ -45,7 +49,6 @@ struct RuntimedataConsumer {
     spin_err_counter: AtomicU64,
 }
 
-// Jeder Host schickt jedem anderen Host X Werte
 fn dist_buffers_producer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<Runtimedata>) {
     println!("Producer {tid} using ipc at {:p}", ipc.base_cl);
 
@@ -117,6 +120,82 @@ fn dist_buffer_consumer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<Runtim
     }
 }
 
+fn dist_buffers_producer_slice(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<Runtimedata>) {
+    println!("Slice Producer {tid} using ipc at {:p}", ipc.base_cl);
+
+    let start = time::SystemTime::now();
+    for i in 0..args.msgs {
+        // Host IDs start at 1
+        for h in 1..=args.num_hosts {
+            // Skip send to self
+            if h == ipc.ctx.id() {
+                continue;
+            }
+            let target_peer = h as PeerMachineID;
+            let msg = Cacheline::from_b0(i as u64);
+            loop {
+                let res = ipc.try_send_slice_to(target_peer, &msg);
+
+                if res.is_ok() {
+                    rt.msg_counter.fetch_add(1, Relaxed);
+
+                    break;
+                }
+                rt.spin_counter.fetch_add(1, Relaxed);
+            }
+        }
+    }
+    println!(
+        "[{:?}] Slice Producer [{tid}] prodcued {} with {} spins",
+        start.elapsed().unwrap(),
+        rt.msg_counter.load(Relaxed),
+        rt.spin_counter.load(Relaxed),
+    );
+}
+
+fn dist_buffer_consumer_slice(
+    tid: usize,
+    args: &Cli,
+    ipc: &mut CXLIpc,
+    rt: Arc<RuntimedataConsumer>,
+) {
+    println!("Slice Consumer {tid} using ipc at {:p}", ipc.base_cl);
+    let mut local_msg_counter = 0;
+    let msg_target: u64 = args.msgs as u64 * (args.num_hosts - 1) as u64;
+
+    let start = time::SystemTime::now();
+    loop {
+        let res = ipc.try_pop_any();
+        if res.is_ok() {
+            let inner = res.unwrap();
+            if inner.is_some() {
+                let msg = inner.unwrap();
+                local_msg_counter += 1;
+
+                let host_id = msg.0.machine_id as usize;
+
+                rt.msg_counters[host_id].fetch_add(1, Ordering::Relaxed);
+
+                let sum: u64 = rt.msg_counters.iter().map(|a| a.load(Relaxed)).sum();
+                if sum >= msg_target {
+                    println!(
+                        "[{:?}] Slice Consumer [{tid}] consumed {} with {} spins",
+                        start.elapsed().unwrap(),
+                        local_msg_counter,
+                        rt.spin_empty_counter.load(Relaxed),
+                    );
+                    return;
+                }
+            } else {
+                rt.spin_empty_counter.fetch_add(1, Relaxed);
+            }
+        } else {
+            println!("Consumer try_pop_any error: {:?}", res);
+            rt.spin_err_counter.fetch_add(1, Relaxed);
+        }
+    }
+}
+
 fn main() {
     let args = Cli::parse();
     println!("Args: {args:?}");
@@ -127,7 +206,7 @@ fn main() {
 
     let (dev, size) = open_test_cxl_dev();
 
-    let rb_opts = CXLRBParams::default();
+    let rb_opts = CXLRBParams::default().with_capacity(1024).with_slot_size_cl(1024);
     let ipc_opts = CXLIpcOptions::default().with_ringbuffer_options(rb_opts);
     let com_opts = ComOptions::default().with_ipc_options(ipc_opts);
     let mem_opts = MemOptions::default().with_allocator(NoAlloc);
@@ -195,7 +274,11 @@ fn main() {
         let ctx = segment.context.clone();
         threads.push(thread::spawn(move || {
             let mut ipc = CXLIpc::from_cl(base_cl as *mut Cacheline, &ctx);
-            dist_buffer_consumer(i, &args2, &mut ipc, rt_consumer_clone);
+            if args2.use_slice_api {
+                dist_buffer_consumer_slice(i, &args2, &mut ipc, rt_consumer_clone);
+            } else {
+                dist_buffer_consumer(i, &args2, &mut ipc, rt_consumer_clone);
+            }
         }));
     }
 
@@ -206,7 +289,11 @@ fn main() {
         let ctx = segment.context.clone();
         threads.push(thread::spawn(move || {
             let mut ipc = CXLIpc::from_cl(base_cl as *mut Cacheline, &ctx);
-            dist_buffers_producer(i, &args2, &mut ipc, rt_prod_clone);
+            if args2.use_slice_api {
+                dist_buffers_producer_slice(i, &args2, &mut ipc, rt_prod_clone);
+            } else {
+                dist_buffers_producer(i, &args2, &mut ipc, rt_prod_clone);
+            }
         }));
     }
 

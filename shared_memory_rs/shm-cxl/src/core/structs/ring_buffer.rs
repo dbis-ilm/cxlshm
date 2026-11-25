@@ -1,16 +1,7 @@
-//! SPSC ring buffer over CXL shared memory.
-//!
-//! Layout per ring:
-//!     [CL 0: Meta data]
-//!     [CL 1: head_cl]
-//!     [CL 2: tail_cl]
-//!     [CL 4 - CL (Capacity * Slot size): Slots]
-//!
-
 use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush, invalidate,
-    load_and_store_fence, prefetch_into_l0, range_flush, range_invalidate, range_invalidate_sync,
-    store_fence,
+    load_and_store_fence, prefetch_into_l0, range_invalidate, range_invalidate_sync, store_fence,
+    stream_copy_u64,
 };
 use crate::cxl::Ctx;
 use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
@@ -284,6 +275,7 @@ impl CXLRingBuffer {
     /// EXPERIMENTAL
     /// Returns all available messages as a single slice.
     /// Race conditions will happen when writes are still faster
+    /// TODO this function doesnt handle wrapping at all! Neither the invalidate nor the slice are correct.
     pub fn try_pop_all(&mut self) -> Result<&[Cacheline], RingError> {
         trace!(
             "[{:#}] CXLRingBuffer::try_pop_all() -> head: {}, tail: {}, msgs: {}",
@@ -299,10 +291,14 @@ impl CXLRingBuffer {
 
         // Assemble slice
         let start_slot_cl = unsafe { self.slots().add(self.idx_head()) };
+        let cap = self.options().capacity;
+        let head_idx = self.idx_head();
         let elems = self
             .local_tail_counter
             .wrapping_sub(self.local_head_counter) as usize;
         range_invalidate_sync(start_slot_cl, elems);
+
+        assert!(head_idx + elems <= cap, "wraps not correctly supported");
 
         // Update state
         self.local_head_counter = self.local_head_counter.wrapping_add(elems as u64);
@@ -365,7 +361,6 @@ impl CXLRingBuffer {
 
     /// Push a slice of size up to `params.slot_size_cl` into the rb if able
     pub fn try_push_slice(&mut self, entry: RBSlice) -> Result<(), RingError> {
-        // Slice API requires the first Cacheline as a metadata field
         assert!(64 + entry.len() <= self.options().slot_size_cl * 64);
         trace!(
             "[{:#}] CXLRingBuffer::try_push_slice() -> head: {}, tail: {}, msgs: {}",
@@ -380,22 +375,25 @@ impl CXLRingBuffer {
 
         let tail_idx = self.idx_tail() * self.options().slot_size_cl;
         let slot_cl = unsafe { self.slots().add(tail_idx) };
+        let dst_data_ptr = unsafe { slot_cl.add(1) };
+
+        // Data: non-temporal, no RFO, no clwb needed
+        unsafe {
+            stream_copy_u64(
+                dst_data_ptr as *mut u64,
+                entry.ptr as *const u64,
+                entry.len.div_ceil(8),
+            );
+        }
+
+        // Meta: non-temporal too
         let mut meta = Cacheline::empty();
         meta.d[0] = CXLRingBuffer::RB_PKT_MAGIC;
         meta.d[1] = entry.len as u64;
         meta.d[2] = self.msg_counter;
-        cxl_write_cl_flush(slot_cl, &meta);
-
-        let dst_data_ptr = unsafe { slot_cl.add(1) };
         unsafe {
-            std::ptr::copy_nonoverlapping(
-                entry.ptr as *const u8,
-                dst_data_ptr as *mut u8,
-                entry.len,
-            )
-        };
-        range_flush(dst_data_ptr, entry.len.div_ceil(64));
-
+            stream_copy_u64(slot_cl as *mut u64, meta.d.as_ptr(), 8);
+        }
         store_fence();
 
         // Update state
