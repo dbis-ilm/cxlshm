@@ -34,6 +34,14 @@ pub struct Cli {
     ///Use the the slice IPC variant
     #[arg(long, default_value_t = false)]
     pub use_slice_api: bool,
+
+    ///Payload size in bytes for the slice API
+    #[arg(long, default_value_t = 64)]
+    pub payload_bytes: usize,
+
+    ///How many slots in a ringbuffer
+    #[arg(long, default_value_t = 64)]
+    pub capacity: usize,
 }
 
 #[derive(Default)]
@@ -123,6 +131,7 @@ fn dist_buffer_consumer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<Runtim
 fn dist_buffers_producer_slice(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<Runtimedata>) {
     println!("Slice Producer {tid} using ipc at {:p}", ipc.base_cl);
 
+    let mut buf = vec![0u8; args.payload_bytes];
     let start = time::SystemTime::now();
     for i in 0..args.msgs {
         // Host IDs start at 1
@@ -132,13 +141,10 @@ fn dist_buffers_producer_slice(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc
                 continue;
             }
             let target_peer = h as PeerMachineID;
-            let msg = Cacheline::from_b0(i as u64);
+            buf[..8].copy_from_slice(&(i as u64).to_le_bytes());
             loop {
-                let res = ipc.try_send_slice_to(target_peer, &msg);
-
-                if res.is_ok() {
+                if ipc.try_send_slice_to(target_peer, &buf).is_ok() {
                     rt.msg_counter.fetch_add(1, Relaxed);
-
                     break;
                 }
                 rt.spin_counter.fetch_add(1, Relaxed);
@@ -146,7 +152,7 @@ fn dist_buffers_producer_slice(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc
         }
     }
     println!(
-        "[{:?}] Slice Producer [{tid}] prodcued {} with {} spins",
+        "[{:?}] Slice Producer [{tid}] produced {} with {} spins",
         start.elapsed().unwrap(),
         rt.msg_counter.load(Relaxed),
         rt.spin_counter.load(Relaxed),
@@ -165,15 +171,11 @@ fn dist_buffer_consumer_slice(
 
     let start = time::SystemTime::now();
     loop {
-        let res = ipc.try_pop_any();
-        if res.is_ok() {
-            let inner = res.unwrap();
-            if inner.is_some() {
-                let msg = inner.unwrap();
+        match ipc.try_pop_any_slice() {
+            Ok(Some((peer_id, _slice))) => {
                 local_msg_counter += 1;
 
-                let host_id = msg.0.machine_id as usize;
-
+                let host_id = peer_id.machine_id as usize;
                 rt.msg_counters[host_id].fetch_add(1, Ordering::Relaxed);
 
                 let sum: u64 = rt.msg_counters.iter().map(|a| a.load(Relaxed)).sum();
@@ -186,12 +188,14 @@ fn dist_buffer_consumer_slice(
                     );
                     return;
                 }
-            } else {
+            }
+            Ok(None) => {
                 rt.spin_empty_counter.fetch_add(1, Relaxed);
             }
-        } else {
-            println!("Consumer try_pop_any error: {:?}", res);
-            rt.spin_err_counter.fetch_add(1, Relaxed);
+            Err(e) => {
+                println!("Consumer try_pop_any_slice error: {e:?}");
+                rt.spin_err_counter.fetch_add(1, Relaxed);
+            }
         }
     }
 }
@@ -206,7 +210,11 @@ fn main() {
 
     let (dev, size) = open_test_cxl_dev();
 
-    let rb_opts = CXLRBParams::default().with_capacity(1024).with_slot_size_cl(1024);
+    let slot_size_cl = (args.payload_bytes + 64).div_ceil(64).max(2);
+    let rb_opts = CXLRBParams::default()
+        .with_capacity(args.capacity)
+        .with_slot_size_cl(slot_size_cl);
+    println!("slot_size_cl={slot_size_cl} ({})", slot_size_cl * 64);
     let ipc_opts = CXLIpcOptions::default().with_ringbuffer_options(rb_opts);
     let com_opts = ComOptions::default().with_ipc_options(ipc_opts);
     let mem_opts = MemOptions::default().with_allocator(NoAlloc);
@@ -252,11 +260,12 @@ fn main() {
         let t = time::SystemTime::now()
             .duration_since(start)
             .unwrap();
+         let secs = t.as_secs().max(1);
         println!(
             "[{:?}] P:{} msgs/s | C:{} msgs/s | prod={} spins/msg={} | consumed={:?} spins/msg={} errors_spins={}",
             t.as_micros(),
-            prod_msg.div_ceil(t.as_secs()),
-            cons_msg_sum.div_ceil(t.as_secs()),
+            prod_msg.div_ceil(secs),
+            cons_msg_sum.div_ceil(secs),
             prod_msg,
             (prod_spins as f64 / prod_msg as f64),
             rt_consumer_clone.msg_counters.iter().map(|x| x.load(Relaxed)).collect::<Vec<_>>(),
