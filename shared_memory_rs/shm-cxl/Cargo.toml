@@ -12,9 +12,7 @@ bitflags = "2.11.0"
 anyhow = "1.0.102"
 mid = "5.0.1"
 gethostname = "1.1.0"
-
-# Optional feature, also currently only as submodule in another repo.
-llfree = { path = "../../llfree-rs/core", features = ["std"], optional = true }
+llfree = { path = "../../llfree-rs/core", features = ["std"] }
 
 [build-dependencies]
 cbindgen = "0.29.4"

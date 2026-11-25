@@ -14,9 +14,6 @@ pub mod mutex;
 //
 pub mod allocator;
 
-#[cfg(feature = "llfree")]
-pub use llfree;
-
 /// Generic utilities that could use some cleanup
 pub mod utils;
 

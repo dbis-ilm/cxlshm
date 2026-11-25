@@ -1,10 +1,10 @@
-use crate::utils::current_cpu;
-use llfree::{
-    Class, FRAME_SIZE, HUGE_FRAMES, HUGE_ORDER, Init, LLFree, Request, Uncached, util::alloc_buf,
-};
-
 use crate::core::Cacheline;
 use crate::cxl::Ctx;
+use crate::utils::current_cpu;
+use llfree::{
+    Class, Classing, FRAME_SIZE, HUGE_FRAMES, HUGE_ORDER, Init, LLFree, MetaData, Request,
+    Uncached, util::alloc_buf,
+};
 
 pub fn initialize(
     ctx: &Ctx,
@@ -13,7 +13,7 @@ pub fn initialize(
     attach: bool,
 ) -> (LLFree<'static>, *mut Cacheline) {
     let cores = std::thread::available_parallelism().unwrap().get();
-    let (classing, _request) = llfree::Classing::simple(cores);
+    let (classing, _request) = Classing::simple(cores);
 
     let hosts = ctx.num_hosts();
     // Reserve metadata for an upper bound before accounting for alignment padding.
@@ -35,7 +35,7 @@ pub fn initialize(
     assert!(frames > 0, "LLFree has no space for frames");
     let memory_start = unsafe { remote_end.add(padding) };
 
-    let meta = llfree::MetaData {
+    let meta = MetaData {
         local: alloc_buf(ms.local),
         remote: unsafe {
             Uncached::from_ref(std::slice::from_raw_parts(remote_start.cast(), ms.remote))
@@ -43,7 +43,7 @@ pub fn initialize(
     };
 
     (
-        llfree::LLFree::new(
+        LLFree::new(
             hosts,
             ctx.idx(),
             frames,
