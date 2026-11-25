@@ -257,11 +257,14 @@ impl CXLRingBuffer {
         Ok(())
     }
 
-    ///
+    /// Retrieve an element from the buffer if not empty
     pub fn try_pop(&mut self) -> Result<Cacheline, RingError> {
         trace!(
-            "[{:#}] CXLRingBuffer::try_pop()",
+            "[{:#}] CXLRingBuffer::try_pop() -> head: {}, tail: {}, msgs: {}",
             self.ctx.cl_to_offset(self.base_cl),
+            self.local_head_counter,
+            self.local_tail_counter,
+            self.msg_counter,
         );
         if self.is_empty() {
             return Err(RingError::Empty);
@@ -283,8 +286,11 @@ impl CXLRingBuffer {
     /// Race conditions will happen when writes are still faster
     pub fn try_pop_all(&mut self) -> Result<&[Cacheline], RingError> {
         trace!(
-            "[{:#}] CXLRingBuffer::try_pop()",
+            "[{:#}] CXLRingBuffer::try_pop_all() -> head: {}, tail: {}, msgs: {}",
             self.ctx.cl_to_offset(self.base_cl),
+            self.local_head_counter,
+            self.local_tail_counter,
+            self.msg_counter,
         );
 
         if self.is_empty() {
@@ -358,8 +364,11 @@ impl CXLRingBuffer {
         // Slice API requires the first Cacheline as a metadata field
         assert!(64 + entry.len() <= self.options().slot_size_cl * 64);
         trace!(
-            "[{:#}] CXLRingBuffer::try_push()",
+            "[{:#}] CXLRingBuffer::try_push_slice() -> head: {}, tail: {}, msgs: {}",
             self.ctx.cl_to_offset(self.base_cl),
+            self.local_head_counter,
+            self.local_tail_counter,
+            self.msg_counter,
         );
         if self.is_full() {
             return Err(RingError::Full);
@@ -395,8 +404,11 @@ impl CXLRingBuffer {
     /// Pop a slice of size up to `params.slot_size_cl` from the rb if able
     pub fn try_pop_slice(&mut self) -> Result<RBSlice, RingError> {
         trace!(
-            "[{:#}] CXLRingBuffer::try_pop_slice()",
+            "[{:#}] CXLRingBuffer::try_pop_slice() -> head: {}, tail: {}, msgs: {}",
             self.ctx.cl_to_offset(self.base_cl),
+            self.local_head_counter,
+            self.local_tail_counter,
+            self.msg_counter,
         );
         if self.is_empty() {
             return Err(RingError::Empty);
@@ -430,8 +442,11 @@ impl CXLRingBuffer {
     /// Pop a slice of size up to `params.slot_size_cl` from the rb if able
     pub fn try_pop_all_slice(&mut self) -> Result<Vec<RBSlice>, RingError> {
         trace!(
-            "[{:#}] CXLRingBuffer::try_pop_all_slice()",
+            "[{:#}] CXLRingBuffer::try_pop_all_slice() -> head: {}, tail: {}, msgs: {}",
             self.ctx.cl_to_offset(self.base_cl),
+            self.local_head_counter,
+            self.local_tail_counter,
+            self.msg_counter,
         );
         if self.is_empty() {
             return Err(RingError::Empty);
@@ -441,7 +456,7 @@ impl CXLRingBuffer {
         let mut v = Vec::with_capacity(elems);
 
         for i in 0..elems {
-            let head_idx = (self.idx_head() * i) % self.options().capacity; //* self.options().slot_size_cl;
+            let head_idx = (self.idx_head() + i) % self.options().capacity * self.options().slot_size_cl;
             let slot_cl = unsafe { self.slots().add(head_idx) };
             let cl = cxl_read_cacheline_sync(slot_cl);
             if cl.d[0] != CXLRingBuffer::RB_PKT_MAGIC {
@@ -748,7 +763,6 @@ mod test {
         assert!(rb.is_empty());
     }
 
-    /// Partial drain then refill then pop_all: head and tail at different positions.
     #[test]
     fn base_pop_all_partial_drain_refill() {
         let _ = env_logger::try_init();
