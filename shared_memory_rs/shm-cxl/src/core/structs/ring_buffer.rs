@@ -299,7 +299,9 @@ impl CXLRingBuffer {
 
         // Assemble slice
         let start_slot_cl = unsafe { self.slots().add(self.idx_head()) };
-        let elems = self.local_tail_counter.wrapping_sub(self.local_head_counter) as usize;
+        let elems = self
+            .local_tail_counter
+            .wrapping_sub(self.local_head_counter) as usize;
         range_invalidate_sync(start_slot_cl, elems);
 
         // Update state
@@ -337,7 +339,9 @@ impl CXLRingBuffer {
                 }
 
                 let start_slot_cl = unsafe { self.slots().add(self.idx_head()) };
-                let elems = self.idx_tail() - self.idx_head();
+                let elems = self
+                    .local_tail_counter
+                    .wrapping_sub(self.local_head_counter) as usize;
                 range_invalidate(start_slot_cl, elems);
 
                 let mut res = vec![];
@@ -788,6 +792,68 @@ mod test {
         );
         for i in 0..6 {
             assert_eq!(slice[i].d[0], (i + 2) as u64);
+        }
+        assert!(rb.is_empty());
+    }
+
+    #[test]
+    fn base_pop_all_slice_partial_drain_refill() {
+        let _ = env_logger::try_init();
+        let cap = 8;
+        let slot_size_cl = 64;
+        let mut rb = make_base_rb(cap, slot_size_cl);
+
+        // Push 5, pop 2, push 3 more, pop_all_slice
+        let buf = vec![0xAAu8; 32];
+        for i in 0..5 {
+            let b = vec![i as u8; 32];
+            rb.try_push_slice(RBSlice::from_slice(&b)).unwrap();
+        }
+        rb.try_pop_slice().unwrap();
+        rb.try_pop_slice().unwrap();
+        for i in 0..3 {
+            let b = vec![(i + 5) as u8; 32];
+            rb.try_push_slice(RBSlice::from_slice(&b)).unwrap();
+        }
+        // head=2, tail=8 (wrapped to 0 mod 8). Available = 6.
+        let slices = rb.try_pop_all_slice().unwrap();
+        assert_eq!(
+            slices.len(),
+            6,
+            "pop_all_slice should return 6 after partial drain"
+        );
+        for (i, s) in slices.iter().enumerate() {
+            assert_eq!(s.as_slice()[0], (i + 2) as u8, "invalid index value");
+        }
+        assert!(rb.is_empty());
+    }
+
+    #[test]
+    fn base_pop_all_state_machine_partial_drain_refill() {
+        let _ = env_logger::try_init();
+        let cap = 8;
+        let mut rb = make_base_rb(cap, 1);
+
+        // Push 5, pop 2, push 3 more, pop_all via state machine
+        for i in 0..5 {
+            rb.try_push(&Cacheline::from_b0(i as u64)).unwrap();
+        }
+        rb.try_pop().unwrap();
+        rb.try_pop().unwrap();
+        for i in 0..3 {
+            rb.try_push(&Cacheline::from_b0((i + 5) as u64)).unwrap();
+        }
+        // head=2, tail=8 (wrapped to 0 mod 8). Available = 6.
+        let _ = rb.try_pop_all_with_state_machine(); // state 0 -> 1
+        let _ = rb.try_pop_all_with_state_machine(); // state 1 -> 2
+        let res = rb.try_pop_all_with_state_machine().unwrap().unwrap(); // state 2 -> result
+        assert_eq!(
+            res.len(),
+            6,
+            "state machine should return 6 after partial drain"
+        );
+        for i in 0..6 {
+            assert_eq!(res[i].d[0], (i + 2) as u64);
         }
         assert!(rb.is_empty());
     }
