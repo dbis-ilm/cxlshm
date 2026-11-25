@@ -282,6 +282,8 @@ impl CXLIpc {
     }
 
     /// Send `Payload` to each registered host that is not this machine.
+    /// Current delivery is aborting on first error.
+    /// We could add other delivery methods but havent yet.
     pub fn try_broadcast(&mut self, payload: &Cacheline) -> Result<()> {
         for i in 1..self.ctx.num_hosts() + 1 {
             // Dont send to self
