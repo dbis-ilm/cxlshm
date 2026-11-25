@@ -898,6 +898,7 @@ version = "0.1.0"
 dependencies = [
  "clap 4.6.7",
  "env_logger 0.11.11",
+ "llfree 0.2.0",
  "log",
  "shm_cxl",
 ]
