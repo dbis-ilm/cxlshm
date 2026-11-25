@@ -9,7 +9,8 @@
 
 use crate::core::{
     Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_flush, invalidate,
-    load_and_store_fence, prefetch_into_l0, range_flush, range_invalidate, store_fence,
+    load_and_store_fence, prefetch_into_l0, range_flush, range_invalidate, range_invalidate_sync,
+    store_fence,
 };
 use crate::cxl::Ctx;
 use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
@@ -110,6 +111,8 @@ impl CXLConstantSizedObject for CXLRingBuffer {
 }
 
 impl CXLRingBuffer {
+    const RB_PKT_MAGIC: u64 = 0x1010;
+
     #[inline]
     fn options(&self) -> CXLRBParams {
         self.ctx.config.com.ipc_opts.rb_opts
@@ -290,8 +293,8 @@ impl CXLRingBuffer {
 
         // Assemble slice
         let start_slot_cl = unsafe { self.slots().add(self.idx_head()) };
-        let elems = self.idx_tail() - self.idx_head();
-        range_invalidate(start_slot_cl, elems);
+        let elems = self.idx_tail().wrapping_sub(self.idx_head());
+        range_invalidate_sync(start_slot_cl, elems);
 
         // Update state
         self.local_head_counter = self.local_head_counter.wrapping_add(elems as u64);
@@ -299,8 +302,6 @@ impl CXLRingBuffer {
 
         // This could lead to race conditions for sure but avoids copies...
         let s = unsafe { slice::from_raw_parts(start_slot_cl, elems) };
-
-        load_and_store_fence();
 
         Ok(s)
     }
@@ -367,7 +368,7 @@ impl CXLRingBuffer {
         let tail_idx = self.idx_tail() * self.options().slot_size_cl;
         let slot_cl = unsafe { self.slots().add(tail_idx) };
         let mut meta = Cacheline::empty();
-        meta.d[0] = 0x1010;
+        meta.d[0] = CXLRingBuffer::RB_PKT_MAGIC;
         meta.d[1] = entry.len as u64;
         meta.d[2] = self.msg_counter;
         cxl_write_cl_flush(slot_cl, &meta);
@@ -404,7 +405,7 @@ impl CXLRingBuffer {
         let head_idx = self.idx_head() * self.options().slot_size_cl;
         let slot_cl = unsafe { self.slots().add(head_idx) };
         let cl = cxl_read_cacheline_sync(slot_cl);
-        if cl.d[0] != 0x1010 {
+        if cl.d[0] != CXLRingBuffer::RB_PKT_MAGIC {
             panic!("Something went wrong. Packet header is broken");
         }
         // First CL contains packet information
@@ -412,7 +413,7 @@ impl CXLRingBuffer {
 
         let data_cl = unsafe { slot_cl.add(1) };
 
-        range_invalidate(data_cl, len.div_ceil(64));
+        range_invalidate_sync(data_cl, len.div_ceil(64));
 
         let entry = RBSlice {
             ptr: data_cl as *const u8,
@@ -429,21 +430,21 @@ impl CXLRingBuffer {
     /// Pop a slice of size up to `params.slot_size_cl` from the rb if able
     pub fn try_pop_all_slice(&mut self) -> Result<Vec<RBSlice>, RingError> {
         trace!(
-            "[{:#}] CXLRingBuffer::try_pop_slice()",
+            "[{:#}] CXLRingBuffer::try_pop_all_slice()",
             self.ctx.cl_to_offset(self.base_cl),
         );
         if self.is_empty() {
             return Err(RingError::Empty);
         }
 
-        let elems = (self.idx_tail() - self.idx_head()) % self.options().slot_size_cl;
+        let elems = self.idx_tail().wrapping_sub(self.idx_head());
         let mut v = Vec::with_capacity(elems);
 
-        for _i in 0..elems {
-            let head_idx = self.idx_head() * self.options().slot_size_cl;
+        for i in 0..elems {
+            let head_idx = (self.idx_head() * i) % self.options().capacity; //* self.options().slot_size_cl;
             let slot_cl = unsafe { self.slots().add(head_idx) };
             let cl = cxl_read_cacheline_sync(slot_cl);
-            if cl.d[0] != 0x1010 {
+            if cl.d[0] != CXLRingBuffer::RB_PKT_MAGIC {
                 panic!("Something went wrong. Packet header is broken");
             }
             // First CL contains packet information
@@ -451,7 +452,7 @@ impl CXLRingBuffer {
 
             let data_cl = unsafe { slot_cl.add(1) };
 
-            range_invalidate(data_cl, len.div_ceil(64));
+            range_invalidate_sync(data_cl, len.div_ceil(64));
 
             v.push(RBSlice {
                 ptr: data_cl as *const u8,
@@ -460,7 +461,7 @@ impl CXLRingBuffer {
         }
 
         // Update state
-        self.local_head_counter = self.local_head_counter.wrapping_add(1);
+        self.local_head_counter = self.local_head_counter.wrapping_add(elems as u64);
         cxl_write_flush!((self.head_cl(), self.local_head_counter));
 
         Ok(v)
@@ -492,6 +493,24 @@ mod test {
     use std::sync::Arc;
     use std::thread;
     use std::time::SystemTime;
+
+    // Small helper
+    fn make_base_rb(capacity: usize, slot_size_cl: usize) -> CXLRingBuffer {
+        let os_alloc = OSAlloc::create();
+        let opts = SharedMemSegmentOptions::default()
+            .with_hosts(1)
+            .with_com_opts(
+                ComOptions::default().with_ipc_options(
+                    CXLIpcOptions::default().with_ringbuffer_options(
+                        CXLRBParams::default()
+                            .with_capacity(capacity)
+                            .with_slot_size_cl(slot_size_cl),
+                    ),
+                ),
+            );
+        let ctx = new_ctx_leader(opts);
+        CXLRingBuffer::new(Arc::new(os_alloc), &ctx)
+    }
 
     #[test]
     fn base() {
@@ -546,20 +565,9 @@ mod test {
     #[test]
     fn base_slice() {
         let _ = env_logger::try_init();
+        let mut rb = make_base_rb(16, 1024);
 
         let os_alloc = OSAlloc::create();
-
-        let opts = SharedMemSegmentOptions::default()
-            .with_hosts(1)
-            .with_com_opts(
-                ComOptions::default().with_ipc_options(
-                    CXLIpcOptions::default()
-                        .with_ringbuffer_options(CXLRBParams::default().with_slot_size_cl(1024)),
-                ),
-            );
-        let ctx = new_ctx_leader(opts);
-        let mut rb = CXLRingBuffer::new(Arc::new(os_alloc), &ctx);
-
         let entry_size_bytes = 65;
         let mut data = os_alloc
             .allocate(std::alloc::Layout::from_size_align(entry_size_bytes, 64).unwrap())
@@ -606,18 +614,8 @@ mod test {
     fn base_pop_all() {
         let _ = env_logger::try_init();
 
-        let os_alloc = OSAlloc::create();
-
-        let opts = SharedMemSegmentOptions::default()
-            .with_hosts(1)
-            .with_com_opts(
-                ComOptions::default().with_ipc_options(
-                    CXLIpcOptions::default()
-                        .with_ringbuffer_options(CXLRBParams::default().with_slot_size_cl(1024)),
-                ),
-            );
-        let ctx = new_ctx_leader(opts);
-        let mut rb = CXLRingBuffer::new(Arc::new(os_alloc), &ctx);
+        let cap = 4;
+        let mut rb = make_base_rb(cap, 1);
 
         rb.try_push(&Cacheline::from_b0(1)).unwrap();
         rb.try_push(&Cacheline::from_b0(2)).unwrap();
@@ -633,18 +631,8 @@ mod test {
     fn base_pop_all_state() {
         let _ = env_logger::try_init();
 
-        let os_alloc = OSAlloc::create();
-
-        let opts = SharedMemSegmentOptions::default()
-            .with_hosts(1)
-            .with_com_opts(
-                ComOptions::default().with_ipc_options(
-                    CXLIpcOptions::default()
-                        .with_ringbuffer_options(CXLRBParams::default().with_slot_size_cl(1024)),
-                ),
-            );
-        let ctx = new_ctx_leader(opts);
-        let mut rb = CXLRingBuffer::new(Arc::new(os_alloc), &ctx);
+        let cap = 4;
+        let mut rb = make_base_rb(cap, 1);
 
         rb.try_push(&Cacheline::from_b0(1)).unwrap();
         rb.try_push(&Cacheline::from_b0(2)).unwrap();
@@ -664,6 +652,134 @@ mod test {
         let s0_again = rb.try_pop_all_with_state_machine();
         assert!(s0_again == None);
     }
+
+    #[test]
+    fn base_pop_all_wraparound() {
+        let _ = env_logger::try_init();
+        let cap = 4;
+        let mut rb = make_base_rb(cap, 1);
+
+        for i in 0..cap {
+            rb.try_push(&Cacheline::from_b0(i as u64)).unwrap();
+        }
+        for _ in 0..cap {
+            rb.try_pop().unwrap();
+        }
+        assert!(rb.is_empty());
+
+        // Now force a wrap
+        for i in 0..3 {
+            rb.try_push(&Cacheline::from_b0((i + 10) as u64)).unwrap();
+        }
+        let slice = rb.try_pop_all().unwrap();
+        assert_eq!(
+            slice.len(),
+            3,
+            "pop_all should return 3 elements after wrap"
+        );
+        assert_eq!(slice[0].d[0], 10);
+        assert_eq!(slice[1].d[0], 11);
+        assert_eq!(slice[2].d[0], 12);
+        assert!(rb.is_empty());
+    }
+
+    #[test]
+    fn base_pop_all_slice_wraparound() {
+        let _ = env_logger::try_init();
+        let cap = 4;
+        let slot_size_cl = 64;
+        let mut rb = make_base_rb(cap, slot_size_cl);
+
+        let buf = vec![0xAAu8; 32];
+        for _ in 0..cap {
+            rb.try_push_slice(RBSlice::from_slice(&buf)).unwrap();
+        }
+        for _ in 0..cap {
+            rb.try_pop_slice().unwrap();
+        }
+        assert!(
+            rb.is_empty(),
+            "Should be empty when all entries have been popped off"
+        );
+
+        // force wrap
+        for i in 0..3 {
+            let b = vec![i as u8; 32];
+            rb.try_push_slice(RBSlice::from_slice(&b)).unwrap();
+        }
+        let slices = rb.try_pop_all_slice().unwrap();
+        assert_eq!(slices.len(), 3, "pop_all_slice should return 3 after wrap");
+        for (i, s) in slices.iter().enumerate() {
+            assert_eq!(s.len, 32, "invalid len");
+            assert_eq!(s.as_slice()[0], i as u8, "invalid index value");
+        }
+        assert!(
+            rb.is_empty(),
+            "Should be empty when all entries have been popped off again"
+        );
+    }
+
+    #[test]
+    fn base_pop_all_state_machine_wraparound() {
+        let _ = env_logger::try_init();
+        let cap = 4;
+        let mut rb = make_base_rb(cap, 1);
+
+        for i in 0..cap {
+            rb.try_push(&Cacheline::from_b0(i as u64)).unwrap();
+        }
+        for _ in 0..cap {
+            rb.try_pop().unwrap();
+        }
+        assert!(rb.is_empty());
+
+        // force wrap
+        for i in 0..3 {
+            rb.try_push(&Cacheline::from_b0((i + 20) as u64)).unwrap();
+        }
+        // State machine needs 3 calls: invalidate, fence, read
+        let _ = rb.try_pop_all_with_state_machine(); // state 0 -> 1
+        let _ = rb.try_pop_all_with_state_machine(); // state 1 -> 2
+        let res = rb.try_pop_all_with_state_machine().unwrap().unwrap(); // state 2 -> result
+        assert_eq!(res.len(), 3, "state machine should return 3 after wrap");
+        assert_eq!(res[0].d[0], 20);
+        assert_eq!(res[1].d[0], 21);
+        assert_eq!(res[2].d[0], 22);
+        assert!(rb.is_empty());
+    }
+
+    /// Partial drain then refill then pop_all: head and tail at different positions.
+    #[test]
+    fn base_pop_all_partial_drain_refill() {
+        let _ = env_logger::try_init();
+        let cap = 8;
+        let mut rb = make_base_rb(cap, 1);
+
+        // Push 5, pop 2, push 3 more, pop_all
+        for i in 0..5 {
+            rb.try_push(&Cacheline::from_b0(i as u64)).unwrap();
+        }
+        rb.try_pop().unwrap();
+        rb.try_pop().unwrap();
+        for i in 0..3 {
+            rb.try_push(&Cacheline::from_b0((i + 5) as u64)).unwrap();
+        }
+        // Now head=2, tail=8 (wrapped to 0 mod 8). Available = 6.
+        let slice = rb.try_pop_all().unwrap();
+        assert_eq!(
+            slice.len(),
+            6,
+            "pop_all should return 6 after partial drain"
+        );
+        for i in 0..6 {
+            assert_eq!(slice[i].d[0], (i + 2) as u64);
+        }
+        assert!(rb.is_empty());
+    }
+
+    //####################
+    // --- CXL tests
+    //####################
 
     #[test]
     fn cxl_base() {
