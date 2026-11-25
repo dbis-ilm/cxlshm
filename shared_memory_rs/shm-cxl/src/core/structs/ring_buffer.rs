@@ -299,7 +299,7 @@ impl CXLRingBuffer {
 
         // Assemble slice
         let start_slot_cl = unsafe { self.slots().add(self.idx_head()) };
-        let elems = self.idx_tail().wrapping_sub(self.idx_head());
+        let elems = self.idx_tail().wrapping_sub(self.idx_head()) & self.options().capacity;
         range_invalidate_sync(start_slot_cl, elems);
 
         // Update state
@@ -452,11 +452,12 @@ impl CXLRingBuffer {
             return Err(RingError::Empty);
         }
 
-        let elems = self.idx_tail().wrapping_sub(self.idx_head());
+        let elems = self.idx_tail().wrapping_sub(self.idx_head()) % self.options().capacity;
         let mut v = Vec::with_capacity(elems);
 
         for i in 0..elems {
-            let head_idx = (self.idx_head() + i) % self.options().capacity * self.options().slot_size_cl;
+            let head_idx =
+                ((self.idx_head() + i) % self.options().capacity) * self.options().slot_size_cl;
             let slot_cl = unsafe { self.slots().add(head_idx) };
             let cl = cxl_read_cacheline_sync(slot_cl);
             if cl.d[0] != CXLRingBuffer::RB_PKT_MAGIC {
