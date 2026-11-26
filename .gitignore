@@ -61,6 +61,7 @@ install_manifest.txt
 # comment this line to allow other manually created makefiles to be tracked
 Makefile
 
+_deps
 
 ###################################
 #
