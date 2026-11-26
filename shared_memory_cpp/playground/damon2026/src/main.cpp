@@ -10,15 +10,15 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <x86intrin.h>
-
-#include <chrono>
+#include <unordered_map>
+#include <vector>
+#include <algorithm>
 #include <iostream>
-#include <thread>
 
-#include <perfcpp/analyzer/memory_access.h>
-#include <perfcpp/event_counter.h>
-#include <perfcpp/hardware_info.h>
-#include <perfcpp/sampler.h>
+#include <perfcpp/analyzer/memory_access.hpp>
+#include <perfcpp/event_counter.hpp>
+#include <perfcpp/hardware_info.hpp>
+#include <perfcpp/sampler.hpp>
 
 #include "mutex.h"
 #include <assert.h>
@@ -374,6 +374,10 @@ void cxl_poll_read(shared_t *s, const uint64_t iterTarget) {
   }
 }
 
+// ------------------
+// Entrypoints
+// ------------------
+
 void cxl_poll_read_perfcpp(shared_t *s) {
   /// Initialize the counter
   auto event_counter = perf::EventCounter{};
@@ -452,6 +456,88 @@ void cxl_poll_read_perfcpp(shared_t *s) {
   std::cout << "spins_per_iter: " << spins / iter_target << std::endl;
 }
 
+void cxl_poll_read_c2c_lite(shared_t *s) {
+  if (!perf::HardwareInfo::is_amd_ibs_supported()) {
+    fprintf(stderr, "AMD IBS not supported on this CPU\n");
+    exit(-1);
+  }
+
+  auto sampler = perf::Sampler{};
+
+  // IBS op sampling, micro-op counting, every 4000 ops.
+  sampler.trigger(perf::IbsOp{ /*is_uop=*/true },
+                  perf::Precision::MustHaveZeroSkid,
+                  perf::Period{ 4000U });
+
+  // Record what c2c cares about: address + where it came from + latency.
+  sampler.values()
+      .timestamp(true)
+      .logical_memory_address(true)
+      .physical_memory_address(true)   // CXL phys addr on devdax
+      .data_source(true)               // is_remote(), is_l3_hit(), is_memory_hit()
+      .data_access_latency(true)      // cache_miss() on AMD
+      .instruction_latency(true);
+
+  printf("cxl_c2c_lite: load=%u store=%u iter=%lu warmup=%lu\n",
+         load_variant, store_variant, iter_target, warmup_target);
+
+  if (warmup_target){
+      cxl_poll_read(s, warmup_target);
+  }
+
+  printf("cxl_c2c_lite: warm\n");
+
+  sampler.start();
+  cxl_poll_read(s, iter_target);
+  sampler.stop();
+
+  auto samples = sampler.result();
+
+  // AMD IBS samples all ops; keep only data accesses with an address.
+  samples.filter([](const auto& sm) {
+    return !sm.count_loss().has_value()
+        && sm.data_access().source().has_value()
+        && sm.data_access().logical_memory_address().value_or(0UL) != 0UL;
+  });
+
+  // Bucket by cacheline (addr >> 6).
+  struct CLStat {
+    uint64_t hits = 0, remote = 0, lat_sum = 0;
+  };
+  std::unordered_map<uint64_t, CLStat> by_cl;
+
+  for (const auto& sm : samples) {
+    const auto addr = sm.data_access().logical_memory_address().value_or(0UL);
+    if (!addr) continue;
+    auto& st = by_cl[addr >> 6];
+    st.hits++;
+    if (sm.data_access().source()->is_remote()) st.remote++;
+    st.lat_sum += sm.data_access().latency().cache_miss().value_or(0U);
+  }
+
+  std::cout << "samples=" << samples.size()
+            << "  cachelines=" << by_cl.size() << "\n";
+
+  std::vector<std::pair<uint64_t, CLStat>> top(by_cl.begin(), by_cl.end());
+  std::sort(top.begin(), top.end(),
+               [](auto& a, auto& b){ return a.second.hits > b.second.hits; });
+
+  std::cout << "addr             hits    remote  avg_lat\n";
+  for (size_t i = 0; i < top.size() && i < 10; ++i) {
+    auto [cl, st] = top[i];
+    std::cout << "0x" << std::hex << std::setw(16) << (cl << 6) << std::dec
+              << "  " << std::setw(7) << st.hits
+              << "  " << std::setw(7) << st.remote
+              << "  " << (st.hits ? st.lat_sum / st.hits : 0) << "\n";
+  }
+
+  // Full dump for offline analysis if you want to feed a script.
+  samples.to_csv("c2c_lite.csv");
+  std::cout << "wrote c2c_lite.csv\n";
+
+  sampler.close();
+}
+
 static inline uint64_t now_nsec(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -502,6 +588,11 @@ uint64_t sync_me(void *cxl_base_addr) {
 
   return whoAmI;
 }
+
+// ------------------
+// Lock stuff
+// ------------------
+
 
 void (*lock_init)(void *shmBase, uint8_t id) = NULL;
 void cxl_lock_test(shared_t *s) {
@@ -576,7 +667,7 @@ int main(int argc, char *argv[]) {
   // Parse options
   int opt;
   void (*fn)(shared_t *) = NULL;
-  while ((opt = getopt(argc, argv, "abs:l:t:w:m:")) != -1) {
+  while ((opt = getopt(argc, argv, "abcs:l:t:w:m:")) != -1) {
     switch (opt) {
     // Parameter
     case 's':
@@ -597,6 +688,9 @@ int main(int argc, char *argv[]) {
       break;
     case 'b':
       fn = cxl_poll_read_perfcpp;
+      break;
+    case 'c':
+      fn = cxl_poll_read_c2c_lite;
       break;
     case 'm':
       int v = strtoul(optarg, &p, 0);
