@@ -1,0 +1,44 @@
+
+# Example cluster config for shmrun.py. Copy to cluster.toml and edit.
+#
+# Each host gets its own args and env. The [defaults] table is applied to
+# every host; a host's own [hosts.<name>] REPLACES args and merges env.
+# All args and env values must be strings (quote hex numbers). Unknown keys
+# are rejected.
+
+# optional; omit to use ~/.ssh/config
+#user       = ""
+# optional; hosts are <short>.<domain>
+#domain     = ""
+
+# local path, copied to every host
+binary = ""
+# relative to $HOME on every host
+remote_dir = "."
+
+# an exit before this: startup failure
+grace = 5
+
+# Optional: run only these hosts, in this order (= rank order). Default: every
+# [hosts.*] table below, in file order. Must stay above the first [table].
+# run_on   = ["dbcxla", "dbcxlb"]
+
+[defaults]
+args = []
+env = { RUST_LOG = "info" }
+# Optional monitor (bash -c) that runs alongside the binary, e.g. a profiler. It
+# starts 1 s before the binary, in remote_dir with env exported, output streamed
+# like the binary's, and is stopped (SIGTERM, SIGKILL after 5 s) when the binary
+# exits. If it already failed within that 1 s the binary is not started. A host's
+# own pre replaces this one; pre = "" disables it.
+#pre = "/opt/AMDuProf_5.2-606/bin/AMDuProfPcm -m cxl -a -o /tmp/mem.csv"
+
+# Short host name is the ssh target as <user>@<short>.<domain>.
+[hosts.cxl-a]
+args = [""]
+
+[hosts.cxl-b]
+args = [""]
+
+[hosts.cxl-c]
+args = [""]
