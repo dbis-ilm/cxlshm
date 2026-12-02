@@ -130,7 +130,7 @@ fn dist_buffer_consumer(tid: usize, args: &Cli, ipc: &mut CXLIpc, rt: Arc<Runtim
         if res.is_ok() {
             let inner = res.unwrap();
             if inner.is_some() {
-                let msg = inner.unwrap();
+                let _msg = inner.unwrap();
                 rt.msg_counters[tid].fetch_add(1, Ordering::Relaxed);
             } else {
                 rt.spin_empty_counter[tid].fetch_add(1, Relaxed);
