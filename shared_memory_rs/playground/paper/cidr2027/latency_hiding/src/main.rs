@@ -16,15 +16,14 @@ pub struct Cli {
     #[arg(long, default_value_t = 1000)]
     pub work_ns_max: u64,
 
-    #[arg(long, default_value_t = 50)]
+    #[arg(long, default_value_t = 1000)]
     pub work_ns_step: u64,
 
     #[arg(long, default_value_t = 100000)]
     pub work_rounds: u64,
 }
 
-/// Busy-wait for approximately `ns` nanoseconds. Portable (no intrinsics),
-/// works on both your dev machine and the real CXL boxes.
+/// Busy-wait for approximately `ns` nanoseconds.
 #[inline]
 fn spin_for_ns(ns: u64) {
     if ns == 0 {
@@ -44,7 +43,6 @@ fn bench(base_cl: *mut Cacheline, work_ns_1: u64, work_ns_2: u64, target_rounds:
     let mut full_state_iterations = 0;
     let mut missed_value_counter = 0;
     loop {
-        //thread::sleep(Duration::from_secs(1));
         match state {
             0 => {
                 invalidate(base_cl);
@@ -83,7 +81,7 @@ fn the_other_side(base_cl: *mut Cacheline) {
         cl.d[0] = i;
         cxl_write_cl_sync(base_cl, &cl);
 
-        if i % 1000 == 0 {
+        if i % 100000 == 0 {
             let next = cxl_read_cacheline_sync(unsafe { base_cl.add(1) });
             if next.d[0] == 1 {
                 return;
@@ -128,9 +126,8 @@ fn main() {
 
         end.d[0] = 1;
         cxl_write_cl_sync(unsafe { dev.add(1) }, &end);
+        println!("done");
     } else {
-        loop {
-            the_other_side(dev);
-        }
+        the_other_side(dev);
     }
 }
