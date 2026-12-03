@@ -42,6 +42,8 @@ typedef struct __attribute__((aligned(64))) Cacheline {
  */
 #define ALLOC_ID_UNSET 0
 
+#define CXL_PREFETCHS_MAGIC_NOP 4
+
 #define DEFAULT_RING_CAPACITY 128
 
 #define DEFAULT_SLOT_SIZE 1

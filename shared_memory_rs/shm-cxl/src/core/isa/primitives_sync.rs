@@ -1,8 +1,8 @@
 //! Primitives to read and write CXL shared memory.
 //! Using them guarantess cache bypassing behavouir.
+use crate::core::CXL_PREFETCHS_MAGIC_NOP;
 use crate::core::isa::primitives::{flush, invalidate, store_fence};
-///
-use crate::core::{Cacheline, load_and_store_fence};
+use crate::core::{Cacheline, load_and_store_fence, load_fence, prefetch_into_l0};
 use crate::utils::timestamps::CxlMetricTimer;
 
 #[inline]
@@ -135,4 +135,36 @@ pub fn range_invalidate_sync(ptr: *const Cacheline, n_cls: usize) {
         invalidate(unsafe { ptr.add(i) });
     }
     load_and_store_fence();
+}
+
+/// Sync variant of `cxl_prefetch` that
+/// adds a `load_fence`call after the invalidate.
+pub fn cxl_prefetch_sync(addr: *mut Cacheline) {
+    invalidate(addr);
+    load_fence();
+    // On our testsystems (AMD 9455P) this seemed to allow for actual prefetching
+    // ¯\_(ツ)_/¯
+    for _ in 0..CXL_PREFETCHS_MAGIC_NOP {
+        #[cfg(target_arch = "x86_64")]
+        {
+            unsafe {
+                std::arch::asm!("nop");
+            }
+        }
+    }
+    prefetch_into_l0(addr);
+}
+pub fn cxl_prefetch_sync_with_nops(addr: *mut Cacheline, nops: usize) {
+    invalidate(addr);
+    load_fence();
+    // ¯\_(ツ)_/¯
+    for _ in 0..nops {
+        #[cfg(target_arch = "x86_64")]
+        {
+            unsafe {
+                std::arch::asm!("nop");
+            }
+        }
+    }
+    prefetch_into_l0(addr);
 }
