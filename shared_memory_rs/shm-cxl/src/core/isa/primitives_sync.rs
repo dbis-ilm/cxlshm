@@ -137,8 +137,10 @@ pub fn range_invalidate_sync(ptr: *const Cacheline, n_cls: usize) {
     load_and_store_fence();
 }
 
-/// Sync variant of `cxl_prefetch` that
-/// adds a `load_fence`call after the invalidate.
+/// Issues a prefetch of the given address.
+/// Our latency hiding tests have shown that at least 700ns should
+/// be spent doing something else until a read to this address is issued
+/// in order to benefit from the prefetch.
 pub fn cxl_prefetch_sync(addr: *mut Cacheline) {
     invalidate(addr);
     load_fence();

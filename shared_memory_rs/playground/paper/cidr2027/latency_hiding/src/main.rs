@@ -1,13 +1,8 @@
 use clap::Parser;
 use shm_cxl::{
     core::{
-        Cacheline, cxl_prefetch_sync_with_nops, cxl_prefetch_with_nops, cxl_read_cacheline_sync,
-        cxl_write_cl_sync,
-    },
-    create_shared_memory_segment,
-    cxl_obj::CXLConstantSizedObject,
-    cxl_shm::SharedMemSegmentOptions,
-    utils::open_test_cxl_dev,
+        Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync, invalidate, load_fence, prefetch_into_l0,
+    }, create_shared_memory_segment, cxl_obj::CXLConstantSizedObject, cxl_shm::SharedMemSegmentOptions, utils::open_test_cxl_dev,
 };
 use std::time::{Duration, Instant};
 
@@ -29,9 +24,6 @@ pub struct Cli {
 
     #[arg(long, default_value_t = 100000)]
     pub work_rounds: u64,
-
-    #[arg(long, default_value_t = false)]
-    pub use_sync_variant: bool,
 }
 
 /// Busy-wait for approximately `ns` nanoseconds.
@@ -76,74 +68,17 @@ fn bench(
             }
             // Measure
             1 => {
-                cxl_prefetch_with_nops(base_cl, work_ns_1 as usize);
-                // Do some work to ensure the prefetch retrieved the data already
-                spin_for_ns(work_ns_2);
-            }
-            _ => {
-                last_start = Instant::now();
-
-                //let v = cxl_read_cacheline_sync(base_cl);
-                let v = unsafe { *base_cl };
-                //let v = unsafe{read_volatile(base_cl)};
-
-                bench_duration = bench_duration.saturating_add(last_start.elapsed());
-
-                if v.d[0] != last_value {
-                    last_value = v.d[0];
-                    local_rounds += 1;
-                    //last_last_value_t = Instant::now();
-                } else {
-                    /*println!(
-                        "found {} and last was {} lasted for {} {}",
-                        v.d[0],
-                        last_value,
-                        last_last_value_t.elapsed().as_nanos(),
-                        last_handshake_value
-                    );*/
-                    missed_value_counter += 1;
-                }
-                full_state_iterations += 1;
-                if local_rounds > target_rounds {
-                    break;
-                }
-            }
-        }
-        state = (state + 1) % 3;
-    }
-    (full_state_iterations, missed_value_counter, bench_duration)
-}
-
-fn bench_sync(
-    base_cl: *mut Cacheline,
-    work_ns_1: u64,
-    work_ns_2: u64,
-    target_rounds: u64,
-) -> (u64, u64, Duration) {
-    let handshake_cl = unsafe { base_cl.add(256) };
-    let mut state = 0u8;
-    let mut local_rounds = 0;
-    let mut last_value = cxl_read_cacheline_sync(base_cl).d[0];
-    //let mut last_handshake_value = cxl_read_cacheline_sync(handshake_cl).d[0];
-    let mut full_state_iterations = 0;
-    let mut missed_value_counter = 0;
-    let mut bench_duration = Duration::from_hours(0);
-    let mut last_start;
-    loop {
-        match state {
-            // Handshake
-            0 => {
-                cxl_write_cl_sync(handshake_cl, &Cacheline::empty());
-                loop {
-                    let handshake = cxl_read_cacheline_sync(handshake_cl);
-                    if handshake.d[0] != 0 {
-                        break;
+                invalidate(base_cl);
+                load_fence();
+                for _ in 0..work_ns_1 {
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        unsafe {
+                            std::arch::asm!("nop");
+                        }
                     }
                 }
-            }
-            // Measure
-            1 => {
-                cxl_prefetch_sync_with_nops(base_cl, work_ns_1 as usize);
+                prefetch_into_l0(base_cl);
                 // Do some work to ensure the prefetch retrieved the data already
                 spin_for_ns(work_ns_2);
             }
@@ -217,11 +152,7 @@ fn main() {
     );
     let next_cl = seg.next_cl();
 
-    let bench_fn = if args.use_sync_variant {
-        bench_sync
-    } else {
-        bench
-    };
+    let bench_fn = bench;
 
     if seg.is_leader() {
         let mut end = Cacheline::empty();

@@ -1,4 +1,4 @@
-use crate::core::{CXL_PREFETCHS_MAGIC_NOP, Cacheline};
+use crate::core::Cacheline;
 
 // Call a flush on the given address to ensure data is written to the backing memory
 #[allow(unused_variables)]
@@ -172,36 +172,4 @@ pub fn cxl_write_cl_flush(addr: *mut Cacheline, cl: &Cacheline) {
         (0, cl.d[0]), (1, cl.d[1]), (2, cl.d[2]), (3, cl.d[3]),
         (4, cl.d[4]), (5, cl.d[5]), (6, cl.d[6]), (7, cl.d[7])
     ]));
-}
-
-/// Issues a prefetch of the given address.
-/// Our latency hiding tests have shown that at least 700ns should
-/// be spent doing something else until a read to this address is issued
-/// in order to benefit from the prefetch.
-pub fn cxl_prefetch(addr: *mut Cacheline) {
-    invalidate(addr);
-    // On our testsystems (AMD 9455P) this seemed to allow for actual prefetching
-    // ¯\_(ツ)_/¯
-    for _ in 0..CXL_PREFETCHS_MAGIC_NOP {
-        #[cfg(target_arch = "x86_64")]
-        {
-            unsafe {
-                std::arch::asm!("nop");
-            }
-        }
-    }
-    prefetch_into_l0(addr);
-}
-pub fn cxl_prefetch_with_nops(addr: *mut Cacheline, nops: usize) {
-    invalidate(addr);
-    // ¯\_(ツ)_/¯
-    for _ in 0..nops {
-        #[cfg(target_arch = "x86_64")]
-        {
-            unsafe {
-                std::arch::asm!("nop");
-            }
-        }
-    }
-    prefetch_into_l0(addr);
 }
