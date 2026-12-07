@@ -7,33 +7,10 @@
 
 #include <shm-cxl.hpp>
 
-#include "cli.hpp"
-
-struct DBDSCfg : Config {
+struct DBDSCfg {
   int64_t delta = 5'000;
   int64_t rows = 10'000;
   int64_t batch = 10'000;
-
-  static void usage(const char *prog) {
-    // poc::Config::usage_common(prog);
-    fprintf(stderr, "          [--delta N]  values per delta partition\n");
-  }
-
-  static DBDSCfg parse_args(int argc, char **argv) {
-    DBDSCfg c;
-    c.parse(argc, argv);
-    for (int i = 1; i < argc; ++i) {
-      std::string_view a = argv[i];
-      if (a == "--delta") {
-        // c.delta = atoll(a);
-        continue;
-      }
-      fprintf(stderr, "unknown flag: %.*s\n", (int)a.size(), a.data());
-      usage(argv[0]);
-      exit(1);
-    }
-    return c;
-  }
 };
 
 namespace cxl_arrow_ds {

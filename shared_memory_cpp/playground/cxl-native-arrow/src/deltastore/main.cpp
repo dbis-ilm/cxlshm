@@ -20,7 +20,9 @@ inline int64_t gen_value(uint64_t p, uint64_t i) {
 }
 
 int run_arrow_ds(CXLSharedSegment &segment, int argc, char **argv) {
-  auto cfg = DBDSCfg::parse_args(argc, argv);
+  printf("hello from %lu\n", segment.id());
+
+  DBDSCfg cfg;
   if (cfg.delta <= 0 ||
       cfg.delta > static_cast<int64_t>(cxl_arrow_ds::DELTA_CAP)) {
     fprintf(stderr, "--delta must be in [1, %lu]\n",
@@ -42,8 +44,6 @@ int run_arrow_ds(CXLSharedSegment &segment, int argc, char **argv) {
     fprintf(stderr, "--rows/--delta: max 2 partitions, got %d\n", n_partitions);
     return 1;
   }
-
-  printf("hello\n");
 
   const int id = static_cast<int>(segment.idx());
   const bool merger = (id == 1);
@@ -161,7 +161,8 @@ int run_arrow_ds(CXLSharedSegment &segment, int argc, char **argv) {
         for (uint64_t k = 0; k < n; ++k)
           deltas[p][i + k] = gen_value(p, i + k);
         n_appends += n;
-        delta_ctrl[p == 0 ? cxl_arrow_ds::DC_FILLED0_IDX : cxl_arrow_ds::DC_FILLED1_IDX] = i + n;
+        delta_ctrl[p == 0 ? cxl_arrow_ds::DC_FILLED0_IDX
+                          : cxl_arrow_ds::DC_FILLED1_IDX] = i + n;
         range_flush_sync(delta_ctrl, 64);
         t_append += poc::ms_since(t);
 
@@ -186,7 +187,7 @@ int run_arrow_ds(CXLSharedSegment &segment, int argc, char **argv) {
                 cxl_arrow_ds::dict_lower_bound(mains[slot].dict, dlen, qv);
             if (pos < dlen && mains[slot].dict[pos] == qv)
               cnt = cxl_arrow_ds::count_id(mains[slot].ids, rows,
-                                  static_cast<uint32_t>(pos));
+                                           static_cast<uint32_t>(pos));
           }
           // delta partition p is written by this host: coherent already
           uint64_t dcnt = 0;
@@ -220,7 +221,8 @@ int run_arrow_ds(CXLSharedSegment &segment, int argc, char **argv) {
     // wait for the final merge, then verify the final main fully
     while (true) {
       range_invalidate_sync(main_ctrl, 64);
-      if (main_ctrl[cxl_arrow_ds::MC_DRAINED_IDX] >= static_cast<uint64_t>(n_partitions))
+      if (main_ctrl[cxl_arrow_ds::MC_DRAINED_IDX] >=
+          static_cast<uint64_t>(n_partitions))
         break;
     }
     const uint64_t slot = main_ctrl[cxl_arrow_ds::MC_SLOT_IDX];
@@ -248,8 +250,8 @@ int run_arrow_ds(CXLSharedSegment &segment, int argc, char **argv) {
     }
     std::map<int64_t, int64_t> got;
     for (uint64_t i = 0; ok && i < dlen; ++i) {
-      got[mains[slot].dict[i]] = static_cast<int64_t>(
-          cxl_arrow_ds::count_id(mains[slot].ids, rows, static_cast<uint32_t>(i)));
+      got[mains[slot].dict[i]] = static_cast<int64_t>(cxl_arrow_ds::count_id(
+          mains[slot].ids, rows, static_cast<uint32_t>(i)));
     }
     if (got != truth) {
       fprintf(stderr, "final id multiplicities mismatch\n");

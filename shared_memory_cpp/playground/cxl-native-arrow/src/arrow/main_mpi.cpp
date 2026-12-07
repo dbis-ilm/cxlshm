@@ -25,10 +25,10 @@ int main(int argc, char **argv) {
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &size);
 
-  if (size != cfg.num_hosts) {
-    fprintf(stderr, "--hosts %d but %d MPI ranks\n", cfg.num_hosts, size);
-    MPI_Abort(MPI_COMM_WORLD, 1);
-  }
+  //if (size != cfg.num_hosts) {
+  //  fprintf(stderr, "--hosts %d but %d MPI ranks\n", cfg.num_hosts, size);
+  //  MPI_Abort(MPI_COMM_WORLD, 1);
+  //}
 
   auto pool = arrow::default_memory_pool();
   auto schema = poc::q1_schema();

@@ -68,7 +68,6 @@ CXLSharedSegment::CXLSharedSegment(SharedMemSegmentOptions options) {
 }
 
 CXLSharedSegment::CXLSharedSegment(Cacheline *base, SharedMemSegmentOptions options) {
-  options.size = options.mem.size_cl * 64;
   handle_ = cxl_shared_segment_create(base, options);
 }
 

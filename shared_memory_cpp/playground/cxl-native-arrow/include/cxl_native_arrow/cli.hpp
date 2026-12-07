@@ -6,14 +6,13 @@
 #include <cstring>
 #include <string_view>
 
-#include "../cli.hpp"
 #include "../log.hpp"
 
 namespace cxl_arrow {
 
 enum class Mode { Volcano, Morsel };
 
-struct CXLArrowCfg : Config {
+struct CXLArrowCfg {
   int64_t rows = 10'000'000;
   int64_t batch = 8192; // volcano batch size == morsel size
   int32_t date_limit = 1600;
