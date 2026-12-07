@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <thread>
 #include <vector>
 
@@ -64,23 +65,19 @@ int main(int argc, char **argv) {
   }
 
   // ---- local mode: one process, N threads ----------------------------
-  // Open the region once. All threads share it.
+  // Shared memory region
   CXLDev dev = open_host_memory_as_daxdev(opts);
-  opts.size = dev.size;
 
-  // Leader (host 1) constructs on the main thread first: init writes all
-  // segment structures. Followers must not race this.
   opts.preferred_machine_id = 1;
-  CXLSharedSegment leader_seg(opts); // needs a (ptr, opts) ctor
-  // or: CXLSharedSegment leader_seg(opts); if the wrapper re-uses the
-  // already-opened dev. Your call on the wrapper shape.
+  CXLSharedSegment leader_seg(dev.ptr, opts);
 
+  // spawn threads
   std::vector<std::thread> threads;
   for (int h = 2; h <= cfg.num_hosts; ++h) {
     threads.emplace_back([&, h] {
       SharedMemSegmentOptions follower_opts = opts;
       follower_opts.preferred_machine_id = static_cast<uint16_t>(h);
-      CXLSharedSegment seg(follower_opts);
+      CXLSharedSegment seg(dev.ptr, follower_opts);
       fn(seg, argc - 1, argv + 1);
     });
   }

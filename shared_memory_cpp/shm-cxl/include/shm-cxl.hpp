@@ -20,6 +20,7 @@ SharedMemSegmentOptions CXLSharedSegmentDefaultOptions();
 class CXLSharedSegment {
 public:
   CXLSharedSegment(SharedMemSegmentOptions);
+  CXLSharedSegment(Cacheline*, SharedMemSegmentOptions);
   ~CXLSharedSegment();
 
   uintptr_t id();

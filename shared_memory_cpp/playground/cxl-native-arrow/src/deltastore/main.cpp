@@ -21,7 +21,6 @@ inline int64_t gen_value(uint64_t p, uint64_t i) {
 
 int run_arrow_ds(CXLSharedSegment &segment, int argc, char **argv) {
   auto cfg = DBDSCfg::parse_args(argc, argv);
-  cfg.rows = 10000;
   if (cfg.delta <= 0 ||
       cfg.delta > static_cast<int64_t>(cxl_arrow_ds::DELTA_CAP)) {
     fprintf(stderr, "--delta must be in [1, %lu]\n",
@@ -43,6 +42,8 @@ int run_arrow_ds(CXLSharedSegment &segment, int argc, char **argv) {
     fprintf(stderr, "--rows/--delta: max 2 partitions, got %d\n", n_partitions);
     return 1;
   }
+
+  printf("hello\n");
 
   const int id = static_cast<int>(segment.idx());
   const bool merger = (id == 1);
