@@ -14,22 +14,24 @@
 // dictionary entries and remap old ones. Same (p, i) -> same value on
 // every host, which makes host 0's ground-truth check possible.
 inline int64_t gen_value(uint64_t p, uint64_t i) {
-  const int64_t base = static_cast<int64_t>(p) * (poc::DELTA_CAP / 2);
+  const int64_t base = static_cast<int64_t>(p) * (cxl_arrow_ds::DELTA_CAP / 2);
   return base + static_cast<int64_t>((i * 7919ull + p * 104729ull) %
-                                     (poc::DELTA_CAP / 2));
+                                     (cxl_arrow_ds::DELTA_CAP / 2));
 }
 
-int main(int argc, char **argv) {
+int run_arrow_ds(CXLSharedSegment &segment, int argc, char **argv) {
   auto cfg = DBDSCfg::parse_args(argc, argv);
   cfg.rows = 10000;
-  if (cfg.delta <= 0 || cfg.delta > static_cast<int64_t>(poc::DELTA_CAP)) {
+  if (cfg.delta <= 0 ||
+      cfg.delta > static_cast<int64_t>(cxl_arrow_ds::DELTA_CAP)) {
     fprintf(stderr, "--delta must be in [1, %lu]\n",
-            (unsigned long)poc::DELTA_CAP);
+            (unsigned long)cxl_arrow_ds::DELTA_CAP);
     return 1;
   }
-  if (cfg.rows <= 0 || cfg.rows > static_cast<int64_t>(poc::MAIN_CAP) * 2) {
+  if (cfg.rows <= 0 ||
+      cfg.rows > static_cast<int64_t>(cxl_arrow_ds::MAIN_CAP) * 2) {
     fprintf(stderr, "--rows must be in [1, %lu]\n",
-            (unsigned long)poc::MAIN_CAP * 2);
+            (unsigned long)cxl_arrow_ds::MAIN_CAP * 2);
     return 1;
   }
   const int n_partitions =
@@ -42,12 +44,6 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  auto opts = CXLSharedSegmentDefaultOptions();
-  opts.num_hosts = cfg.num_hosts;
-  opts.mem.alloc = CXLAllocVariant::Bump;
-  opts.mem.size_cl = (1ULL << 32) / 64;
-  CXLSharedSegment segment(opts);
-
   const int id = static_cast<int>(segment.idx());
   const bool merger = (id == 1);
   const bool appender = (id == 0);
@@ -58,9 +54,9 @@ int main(int argc, char **argv) {
   auto *main_ctrl = reinterpret_cast<uint64_t *>(base);
   auto *delta_ctrl = reinterpret_cast<uint64_t *>(base + 1);
   auto *main_mem = reinterpret_cast<uint8_t *>(base + 16);
-  const size_t dict_bytes = poc::MAIN_CAP * sizeof(int64_t);
-  const size_t id_bytes = poc::MAIN_CAP * sizeof(uint32_t);
-  poc::MainSlot mains[2] = {
+  const size_t dict_bytes = cxl_arrow_ds::MAIN_CAP * sizeof(int64_t);
+  const size_t id_bytes = cxl_arrow_ds::MAIN_CAP * sizeof(uint32_t);
+  cxl_arrow_ds::MainSlot mains[2] = {
       {reinterpret_cast<int64_t *>(main_mem),
        reinterpret_cast<uint32_t *>(main_mem + dict_bytes)},
       {reinterpret_cast<int64_t *>(main_mem + dict_bytes + id_bytes),
@@ -68,9 +64,9 @@ int main(int argc, char **argv) {
   };
   auto *delta_mem =
       reinterpret_cast<int64_t *>(main_mem + 2 * (dict_bytes + id_bytes));
-  int64_t *deltas[2] = {delta_mem, delta_mem + poc::DELTA_CAP};
+  int64_t *deltas[2] = {delta_mem, delta_mem + cxl_arrow_ds::DELTA_CAP};
 
-  poc::MainCtrl mc{main_ctrl};
+  cxl_arrow_ds::MainCtrl mc{main_ctrl};
 
   double t_query = 0, t_append = 0, t_merge = 0;
   int64_t n_queries = 0, n_appends = 0, n_merges = 0, n_retries = 0;
@@ -85,8 +81,8 @@ int main(int argc, char **argv) {
     while (drained < static_cast<uint64_t>(n_partitions)) {
       const int p = drained % 2;
       range_invalidate_sync(delta_ctrl, 64);
-      const uint64_t filled =
-          delta_ctrl[p == 0 ? poc::DC_FILLED0_IDX : poc::DC_FILLED1_IDX];
+      const uint64_t filled = delta_ctrl[p == 0 ? cxl_arrow_ds::DC_FILLED0_IDX
+                                                : cxl_arrow_ds::DC_FILLED1_IDX];
       if (filled == 0)
         continue; // partition not started
       const uint64_t expect_full =
@@ -95,9 +91,9 @@ int main(int argc, char **argv) {
         continue; // still appending
 
       // snapshot the current main (single writer: the merger itself)
-      const uint64_t s0 = main_ctrl[poc::MC_SLOT_IDX];
-      const uint64_t dl0 = main_ctrl[poc::MC_DICT_LEN_IDX];
-      const uint64_t r0 = main_ctrl[poc::MC_ROWS_IDX];
+      const uint64_t s0 = main_ctrl[cxl_arrow_ds::MC_SLOT_IDX];
+      const uint64_t dl0 = main_ctrl[cxl_arrow_ds::MC_DICT_LEN_IDX];
+      const uint64_t r0 = main_ctrl[cxl_arrow_ds::MC_ROWS_IDX];
 
       // consume the partition: invalidate once, sort into scratch
       range_invalidate_sync(deltas[p], filled * sizeof(int64_t));
@@ -107,7 +103,7 @@ int main(int argc, char **argv) {
 
       const uint64_t new_slot = 1 - s0;
       auto t = poc::clk::now();
-      auto [new_dict_len, new_rows] = poc::merge_partition(
+      auto [new_dict_len, new_rows] = cxl_arrow_ds::merge_partition(
           part.data(), filled, mains[s0], dl0, r0, mains[new_slot], segment);
       t_merge += poc::ms_since(t);
 
@@ -119,7 +115,7 @@ int main(int argc, char **argv) {
 
     // Wait for host 0's final verification verdict (single-writer ack:
     // host 0 writes DELTA_CTRL.done = 2 after checking).
-    while (delta_ctrl[poc::DC_DONE_IDX] != 2) {
+    while (delta_ctrl[cxl_arrow_ds::DC_DONE_IDX] != 2) {
       range_invalidate_sync(delta_ctrl, 64);
     }
     printf("host %d: merges=%ld versions=%lu\n", id, (long)n_merges,
@@ -131,10 +127,10 @@ int main(int argc, char **argv) {
 
   if (appender) {
     // ---- host 0: append + query --------------------------------------
-    delta_ctrl[poc::DC_MAGIC_IDX] = poc::DELTA_CTRL_MAGIC;
-    delta_ctrl[poc::DC_FILLED0_IDX] = 0;
-    delta_ctrl[poc::DC_FILLED1_IDX] = 0;
-    delta_ctrl[poc::DC_DONE_IDX] = 0;
+    delta_ctrl[cxl_arrow_ds::DC_MAGIC_IDX] = cxl_arrow_ds::DELTA_CTRL_MAGIC;
+    delta_ctrl[cxl_arrow_ds::DC_FILLED0_IDX] = 0;
+    delta_ctrl[cxl_arrow_ds::DC_FILLED1_IDX] = 0;
+    delta_ctrl[cxl_arrow_ds::DC_DONE_IDX] = 0;
     range_flush_sync(delta_ctrl, 64);
 
     // ground truth over the full stream
@@ -164,7 +160,7 @@ int main(int argc, char **argv) {
         for (uint64_t k = 0; k < n; ++k)
           deltas[p][i + k] = gen_value(p, i + k);
         n_appends += n;
-        delta_ctrl[p == 0 ? poc::DC_FILLED0_IDX : poc::DC_FILLED1_IDX] = i + n;
+        delta_ctrl[p == 0 ? cxl_arrow_ds::DC_FILLED0_IDX : cxl_arrow_ds::DC_FILLED1_IDX] = i + n;
         range_flush_sync(delta_ctrl, 64);
         t_append += poc::ms_since(t);
 
@@ -174,10 +170,10 @@ int main(int argc, char **argv) {
         uint64_t cnt = 0;
         for (int attempt = 0; attempt < 8; ++attempt) {
           range_invalidate_sync(main_ctrl, 64);
-          const uint64_t v0 = main_ctrl[poc::MC_VERSION_IDX];
-          const uint64_t slot = main_ctrl[poc::MC_SLOT_IDX];
-          const uint64_t dlen = main_ctrl[poc::MC_DICT_LEN_IDX];
-          const uint64_t rows = main_ctrl[poc::MC_ROWS_IDX];
+          const uint64_t v0 = main_ctrl[cxl_arrow_ds::MC_VERSION_IDX];
+          const uint64_t slot = main_ctrl[cxl_arrow_ds::MC_SLOT_IDX];
+          const uint64_t dlen = main_ctrl[cxl_arrow_ds::MC_DICT_LEN_IDX];
+          const uint64_t rows = main_ctrl[cxl_arrow_ds::MC_ROWS_IDX];
           if (dlen > 0) {
             if (invalidated_version != v0) {
               // new main: invalidate once, then scan from cache
@@ -186,9 +182,9 @@ int main(int argc, char **argv) {
               invalidated_version = v0;
             }
             const uint64_t pos =
-                poc::dict_lower_bound(mains[slot].dict, dlen, qv);
+                cxl_arrow_ds::dict_lower_bound(mains[slot].dict, dlen, qv);
             if (pos < dlen && mains[slot].dict[pos] == qv)
-              cnt = poc::count_id(mains[slot].ids, rows,
+              cnt = cxl_arrow_ds::count_id(mains[slot].ids, rows,
                                   static_cast<uint32_t>(pos));
           }
           // delta partition p is written by this host: coherent already
@@ -197,7 +193,7 @@ int main(int argc, char **argv) {
             dcnt += (deltas[p][k] == qv);
 
           range_invalidate_sync(main_ctrl, 64);
-          if (main_ctrl[poc::MC_VERSION_IDX] == v0) {
+          if (main_ctrl[cxl_arrow_ds::MC_VERSION_IDX] == v0) {
             // ground truth: values in main = all partitions < p merged,
             // plus this partition's appends
             int64_t expected = 0;
@@ -217,18 +213,18 @@ int main(int argc, char **argv) {
       }
     }
 
-    delta_ctrl[poc::DC_DONE_IDX] = 1;
+    delta_ctrl[cxl_arrow_ds::DC_DONE_IDX] = 1;
     range_flush_sync(delta_ctrl, 64);
 
     // wait for the final merge, then verify the final main fully
     while (true) {
       range_invalidate_sync(main_ctrl, 64);
-      if (main_ctrl[poc::MC_DRAINED_IDX] >= static_cast<uint64_t>(n_partitions))
+      if (main_ctrl[cxl_arrow_ds::MC_DRAINED_IDX] >= static_cast<uint64_t>(n_partitions))
         break;
     }
-    const uint64_t slot = main_ctrl[poc::MC_SLOT_IDX];
-    const uint64_t dlen = main_ctrl[poc::MC_DICT_LEN_IDX];
-    const uint64_t rows = main_ctrl[poc::MC_ROWS_IDX];
+    const uint64_t slot = main_ctrl[cxl_arrow_ds::MC_SLOT_IDX];
+    const uint64_t dlen = main_ctrl[cxl_arrow_ds::MC_DICT_LEN_IDX];
+    const uint64_t rows = main_ctrl[cxl_arrow_ds::MC_ROWS_IDX];
     range_invalidate_sync(mains[slot].dict, dlen * 8);
     range_invalidate_sync(mains[slot].ids, rows * 4);
 
@@ -252,7 +248,7 @@ int main(int argc, char **argv) {
     std::map<int64_t, int64_t> got;
     for (uint64_t i = 0; ok && i < dlen; ++i) {
       got[mains[slot].dict[i]] = static_cast<int64_t>(
-          poc::count_id(mains[slot].ids, rows, static_cast<uint32_t>(i)));
+          cxl_arrow_ds::count_id(mains[slot].ids, rows, static_cast<uint32_t>(i)));
     }
     if (got != truth) {
       fprintf(stderr, "final id multiplicities mismatch\n");
@@ -261,11 +257,11 @@ int main(int argc, char **argv) {
     printf("host %d: final main %s (dict %lu, rows %lu)\n", id,
            ok ? "OK" : "MISMATCH", (unsigned long)dlen, (unsigned long)rows);
     if (!ok) {
-      delta_ctrl[poc::DC_DONE_IDX] = 3; // verdict: failed
+      delta_ctrl[cxl_arrow_ds::DC_DONE_IDX] = 3; // verdict: failed
       range_flush_sync(delta_ctrl, 64);
       return 1;
     }
-    delta_ctrl[poc::DC_DONE_IDX] = 2; // verdict: ok
+    delta_ctrl[cxl_arrow_ds::DC_DONE_IDX] = 2; // verdict: ok
     range_flush_sync(delta_ctrl, 64);
 
     poc::csv({"merge", id, "append", t_append, n_appends * 8});
@@ -281,13 +277,13 @@ int main(int argc, char **argv) {
   uint64_t invalidated_version = 0;
   while (true) {
     range_invalidate_sync(main_ctrl, 64);
-    if (main_ctrl[poc::MC_DRAINED_IDX] >= 1)
+    if (main_ctrl[cxl_arrow_ds::MC_DRAINED_IDX] >= 1)
       break; // at least one published main
   }
-  const uint64_t slot = main_ctrl[poc::MC_SLOT_IDX];
-  const uint64_t dlen = main_ctrl[poc::MC_DICT_LEN_IDX];
-  const uint64_t rows = main_ctrl[poc::MC_ROWS_IDX];
-  const uint64_t ver = main_ctrl[poc::MC_VERSION_IDX];
+  const uint64_t slot = main_ctrl[cxl_arrow_ds::MC_SLOT_IDX];
+  const uint64_t dlen = main_ctrl[cxl_arrow_ds::MC_DICT_LEN_IDX];
+  const uint64_t rows = main_ctrl[cxl_arrow_ds::MC_ROWS_IDX];
+  const uint64_t ver = main_ctrl[cxl_arrow_ds::MC_VERSION_IDX];
   if (invalidated_version != ver) {
     range_invalidate_sync(mains[slot].dict, dlen * 8);
     range_invalidate_sync(mains[slot].ids, rows * 4);

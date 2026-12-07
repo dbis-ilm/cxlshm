@@ -13,9 +13,10 @@
 
 #include <shm-cxl.hpp>
 
-#include "cli.hpp"
-#include "cxl_arrow_pool.hpp"
-#include "cxl_native_arrow.hpp"
+#include "cxl_native_arrow/cli.hpp"
+#include "cxl_native_arrow/pool.hpp"
+#include "cxl_native_arrow/batch.hpp"
+
 #include "lineitem.hpp"
 
 namespace {
@@ -23,14 +24,8 @@ constexpr uint64_t DONE_MAGIC =
     0xDECADEu; // distinguishes handshake from batch msgs
 }
 
-int main(int argc, char **argv) {
-  auto cfg = poc::Config::parse(argc, argv);
-
-  auto opts = CXLSharedSegmentDefaultOptions();
-  opts.num_hosts = cfg.num_hosts;
-  opts.mem.alloc = CXLAllocVariant::Bump;
-  opts.mem.size_cl = (1ULL << 32) / 64;
-  CXLSharedSegment segment(opts);
+int run_arrow_bench_cxl(CXLSharedSegment& segment, int argc, char **argv) {
+  auto cfg = cxl_arrow::CXLArrowCfg::parse(argc, argv);
 
   const bool is_consumer = !segment.is_leader();
 
@@ -56,7 +51,7 @@ int main(int argc, char **argv) {
         t_ctrl += poc::ms_since(t);
         t = poc::clk::now();
 
-        auto b = cxl_batch::from_shared(cl.d[0], &segment).ValueOrDie();
+        auto b = cxl_arrow_batch::from_shared(cl.d[0], &segment).ValueOrDie();
         t_recon += poc::ms_since(t);
         t = poc::clk::now();
 
@@ -81,7 +76,7 @@ int main(int argc, char **argv) {
       t_filter += poc::ms_since(t);
       t = poc::clk::now();
 
-      auto off = cxl_batch::share(f, &segment, &pool); // flush + offset table
+      auto off = cxl_arrow_batch::share(f, &segment, &pool); // flush + offset table
       t_share += poc::ms_since(t);
       t = poc::clk::now();
 

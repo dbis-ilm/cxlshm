@@ -13,11 +13,12 @@
 #include <arrow/ipc/writer.h>
 #include <arrow/result.h>
 
-#include "cli.hpp"
+#include "cxl_native_arrow/cli.hpp"
+
 #include "lineitem.hpp"
 
 int main(int argc, char **argv) {
-  auto cfg = poc::Config::parse(argc, argv);
+  auto cfg = cxl_arrow::CXLArrowCfg::parse(argc, argv);
 
   MPI_Init(&argc, &argv);
   int rank = 0, size = 0;

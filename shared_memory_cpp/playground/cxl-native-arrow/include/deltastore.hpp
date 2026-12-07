@@ -36,7 +36,7 @@ struct DBDSCfg : Config {
   }
 };
 
-namespace poc {
+namespace cxl_arrow_ds {
 
 // ---- sizes (cachelines, 64 B) -------------------------------------------
 

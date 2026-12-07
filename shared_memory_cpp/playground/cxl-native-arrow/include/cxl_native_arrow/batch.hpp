@@ -1,12 +1,9 @@
-#ifndef _CXL_ARROW_ZC_IPC_H_
-#define _CXL_ARROW_ZC_IPC_H_
+#pragma once
 
 #include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <vector>
-
-#include <shm-cxl.hpp>
 
 #include <arrow/api.h>
 #include <arrow/io/memory.h>
@@ -14,7 +11,9 @@
 #include <arrow/result.h>
 #include <arrow/util/logging.h>
 
-#include "log.hpp"
+#include <shm-cxl.hpp>
+
+#include "../log.hpp"
 
 namespace cxl_arrow_batch {
 
@@ -243,5 +242,3 @@ from_shared(SegmentOffset offset, CXLSharedSegment *seg) {
 }
 
 } // namespace cxl_batch
-
-#endif /* _CXL_ARROW_ZC_IPC_H_ */

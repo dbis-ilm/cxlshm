@@ -6,8 +6,8 @@
 #include <cstring>
 #include <string_view>
 
-#include "cli.hpp"
-#include "log.hpp"
+#include "../cli.hpp"
+#include "../log.hpp"
 
 namespace cxl_arrow {
 

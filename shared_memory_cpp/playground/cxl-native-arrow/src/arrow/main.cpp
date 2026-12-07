@@ -9,9 +9,10 @@
 #include <arrow/memory_pool.h>
 #include <arrow/pretty_print.h>
 
-#include "cxl_arrow_cli.hpp"
-#include "cxl_arrow_pool.hpp"
-#include "cxl_native_arrow.hpp"
+#include "cxl_native_arrow/cli.hpp"
+#include "cxl_native_arrow/pool.hpp"
+#include "cxl_native_arrow/batch.hpp"
+
 #include "shm_cxl.h"
 #include "tests.hpp"
 
@@ -23,19 +24,9 @@ void timed_section(std::chrono::time_point<std::chrono::steady_clock> t0,
   std::cout << name << " took " << std::fixed << ms << " ms" << std::endl;
 }
 
-int main(int argc, char **argv) {
+int run_arrow(CXLSharedSegment& segment, int argc, char **argv) {
   auto cfg = cxl_arrow::CXLArrowCfg::parse(argc, argv);
 
-  auto expected_hosts = cfg.num_hosts;
-  size_t total = 1ULL << 32;
-
-  auto opts = CXLSharedSegmentDefaultOptions();
-  opts.num_hosts = expected_hosts;
-  opts.mem.alloc = CXLAllocVariant::Bump;
-  opts.mem.size_cl =
-      total /
-      64; // How many cachelines we can allocate using the memory manager
-  auto segment = CXLSharedSegment(opts);
   // cacheline to coordinate
   auto coordination_cl = segment.next_free_cl();
   // a few cachelines for reduction

@@ -87,45 +87,29 @@ function(poc_common_includes target)
 endfunction()
 
 #  ------------
-# Base PoC
+# CXL
 #  ------------
 
-add_executable(${PROJECT_NAME} src/main.cpp)
+add_executable(${PROJECT_NAME}
+  src/main.cpp
+  src/arrow/main.cpp
+  src/arrow/main_cxl.cpp
+  src/deltastore/main.cpp
+)
 poc_common_includes(${PROJECT_NAME})
-target_link_libraries(${PROJECT_NAME} PRIVATE shm-cxl::shm-cxl arrow_static)
-
-# --------------------
-# DB Query Engine PoC
-# --------------------
-
-# CXL Variant
-add_executable(${PROJECT_NAME}-db-cxl src/main_cxl.cpp)
-poc_common_includes(${PROJECT_NAME}-db-cxl)
-target_link_libraries(${PROJECT_NAME}-db-cxl PRIVATE
+target_link_libraries(${PROJECT_NAME} PRIVATE
   shm-cxl::shm-cxl
   arrow_static
 )
 
 # MPI variant
 if(MPI_FOUND)
-  add_executable(${PROJECT_NAME}-db-mpi src/main_mpi.cpp)
-  poc_common_includes(${PROJECT_NAME}-db-mpi)
-  target_link_libraries(${PROJECT_NAME}-db-mpi PRIVATE
+  add_executable(${PROJECT_NAME}-mpi src/arrow/main_mpi.cpp)
+  poc_common_includes(${PROJECT_NAME}-mpi)
+  target_link_libraries(${PROJECT_NAME}-mpi PRIVATE
     arrow_static
     MPI::MPI_CXX
   )
 else()
   message(WARNING "MPI not found")
 endif()
-
-
-# --------------------
-# DB DeltaStore PoC
-# --------------------
-
-add_executable(${PROJECT_NAME}-db-ds src/deltastore/main.cpp)
-poc_common_includes(${PROJECT_NAME}-db-ds)
-target_link_libraries(${PROJECT_NAME}-db-ds PRIVATE
-  shm-cxl::shm-cxl
-  arrow_static
-)

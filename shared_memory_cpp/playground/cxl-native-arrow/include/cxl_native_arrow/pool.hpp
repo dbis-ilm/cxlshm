@@ -1,16 +1,16 @@
-#ifndef _CXL_ARROW_POOL_H_
-#define _CXL_ARROW_POOL_H_
+#pragma once
 
-#include "log.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
-#include <shm-cxl.hpp>
-
 #include <arrow/api.h>
 #include <arrow/memory_pool.h>
+
+#include <shm-cxl.hpp>
+
+#include "../log.hpp"
 
 class CXLMemoryPool : public arrow::MemoryPool {
 public:
@@ -78,5 +78,3 @@ private:
 
   CXLSharedSegment *segment_ = NULL;
 };
-
-#endif /* _CXL_ARROW_POOL_H_ */
