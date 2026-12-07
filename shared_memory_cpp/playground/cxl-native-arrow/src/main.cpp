@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
   auto opts = CXLSharedSegmentDefaultOptions();
   opts.num_hosts = cfg.num_hosts;
   opts.mem.alloc = CXLAllocVariant::Bump;
-  opts.mem.size_cl = (1ULL << 32) / 64;
+  opts.size = (1ULL << 32);
 
   const char *local = std::getenv("CXL_SHM_USE_LOCAL_DRAM");
 

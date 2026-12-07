@@ -158,10 +158,10 @@ pub fn open_test_ram_dev(opts: &SharedMemSegmentOptions) -> (*mut Cacheline, usi
     let _ = env_logger::try_init();
 
     assert!(
-        opts.mem.size_cl != 0,
-        "open_test_ram_dev(): size_cl cant be 0"
+        opts.size != 0,
+        "open_test_ram_dev(): size cant be 0"
     );
-    let size = opts.mem.size_cl * 64;
+    let size = opts.size;
     debug!("open_test_ram_dev() -> size:{size}");
     let layout = unsafe { std::alloc::Layout::from_size_align_unchecked(size, 64) };
     let mem = unsafe { std::alloc::alloc(layout) };
@@ -443,6 +443,17 @@ pub fn current_cpu() -> usize {
     {
         0
     }
+}
+
+pub fn human_bytes(bytes: usize) -> String {
+    const UNITS: &[&str] = &["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit < UNITS.len() - 1 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    format!("{:.1} {}", size, UNITS[unit])
 }
 
 // Copied from: https://github.com/servo/rust-fnv/blob/main/lib.rs

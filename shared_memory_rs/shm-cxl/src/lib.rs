@@ -30,7 +30,7 @@ use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, PeerID};
 use crate::cxl::{Ctx, RuntimeContext};
 use crate::cxl_obj::CXLConstantSizedObject;
 use crate::cxl_shm::{CXLSharedMemSegment, SharedMemSegmentOptions};
-use crate::utils::init_n_host_ids;
+use crate::utils::{human_bytes, init_n_host_ids};
 use log::debug;
 
 /// Creates a CXL shared memory segment starting at `base_cl` with size `size`.
@@ -79,10 +79,14 @@ pub fn create_shared_memory_segment(
     ));
 
     let required_cl = 1 + CXLSharedMemSegment::required_cachelines(&ctx);
+    let provided_cl = options.size / 64;
     assert!(
-        required_cl <= options.size / 64,
-        "segment too small: config requires {required_cl} CLs, size provides {} CLs",
-        options.size / 64
+        required_cl <= provided_cl,
+        "segment too small: requires {} ({} CLs), provides {} ({} CLs)",
+        human_bytes(required_cl * 64),
+        required_cl,
+        human_bytes(options.size),
+        provided_cl,
     );
 
     let segment = if ctx.is_leader() {
