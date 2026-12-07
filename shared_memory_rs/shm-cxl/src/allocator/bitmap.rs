@@ -364,9 +364,10 @@ mod tests {
     #[test]
     fn base() {
         let mem_size_cl = (BLOCK_SIZE * 512 * 4) / 64; // 2048 blocks
-        let (base, _size) = open_test_ram_dev();
+        let opts = SharedMemSegmentOptions::default().with_size(mem_size_cl);
+        let (base, _size) = open_test_ram_dev(&opts);
 
-        let ctx = new_ctx_leader(SharedMemSegmentOptions::default());
+        let ctx = new_ctx_leader(opts);
 
         // ═══════════════════════════════════════════════════════════════════
         // 1. init / from_cl yield identical views

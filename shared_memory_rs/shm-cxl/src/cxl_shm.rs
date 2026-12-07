@@ -139,6 +139,9 @@ pub struct SharedMemSegmentOptions {
     // Size of the segment in bytes
     pub size: usize,
 
+    //
+    pub preferred_machine_id: PeerMachineID,
+
     // -- Actual objects
 
     // Global Lock options
@@ -169,6 +172,7 @@ impl SharedMemSegmentOptions {
             use_offset_zero: false,
             num_hosts,
             size: 0,
+            preferred_machine_id: MACHINE_ID_INVALID,
         }
     }
     pub fn with_hosts(mut self, hosts: usize) -> Self {
@@ -193,6 +197,10 @@ impl SharedMemSegmentOptions {
     }
     pub fn with_size(mut self, size: usize) -> Self {
         self.size = size;
+        self
+    }
+    pub fn with_preferred_machine_id(mut self, id: PeerMachineID) -> Self {
+        self.preferred_machine_id = id;
         self
     }
 }
@@ -378,12 +386,12 @@ mod test {
 
     #[test]
     fn base() {
-        let (base_cl, mem_size) = open_test_ram_dev();
-
         // Segment options
         let options = SharedMemSegmentOptions::default()
-            .with_size(mem_size)
+            .with_size(1 << 24)
             .with_hosts(2);
+
+        let (base_cl, _mem_size) = open_test_ram_dev(&options);
 
         // Create the segment as the leader
         let rt = RuntimeContext::new(options, 0, PeerID::from_machine_id(LEADER_ID as u16));

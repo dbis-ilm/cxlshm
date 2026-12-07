@@ -94,6 +94,8 @@ typedef struct CXLDev {
   uintptr_t size;
 } CXLDev;
 
+typedef uint16_t PeerMachineID;
+
 typedef struct MutexOptions {
   enum CXLMutexVariant mutex;
 } MutexOptions;
@@ -138,6 +140,7 @@ typedef struct SharedMemSegmentOptions {
   uintptr_t num_hosts;
   bool use_offset_zero;
   uintptr_t size;
+  PeerMachineID preferred_machine_id;
   struct MutexOptions mutex;
   struct ComOptions com;
   struct MemOptions mem;
@@ -152,8 +155,6 @@ typedef uint64_t SegmentOffset;
  */
 typedef void CXLMutexHandle;
 
-typedef uint16_t PeerMachineID;
-
 /**
  * A 0 machine id is considered invalid
  */
@@ -163,7 +164,9 @@ typedef uint16_t PeerMachineID;
 extern "C" {
 #endif // __cplusplus
 
-struct CXLDev open_cxl_daxdev_default(void);
+struct CXLDev open_cxl_daxdev(void);
+
+struct CXLDev open_host_memory_as_daxdev(struct SharedMemSegmentOptions opts);
 
 struct SharedMemSegmentOptions cxl_shared_segment_default_options(void);
 

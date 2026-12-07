@@ -7,6 +7,12 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+  set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS
+    Debug Release RelWithDebInfo MinSizeRel)
+endif()
+
 set(ARROW_IPC ON CACHE BOOL "" FORCE)
 set(ARROW_BUILD_STATIC ON CACHE BOOL "" FORCE)
 
@@ -111,3 +117,15 @@ if(MPI_FOUND)
 else()
   message(WARNING "MPI not found")
 endif()
+
+
+# --------------------
+# DB DeltaStore PoC
+# --------------------
+
+add_executable(${PROJECT_NAME}-db-ds src/deltastore/main.cpp)
+poc_common_includes(${PROJECT_NAME}-db-ds)
+target_link_libraries(${PROJECT_NAME}-db-ds PRIVATE
+  shm-cxl::shm-cxl
+  arrow_static
+)

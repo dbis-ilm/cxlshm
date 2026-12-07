@@ -49,16 +49,20 @@ void print_cachelines(const uint64_t *data, size_t n) {
   }
 }
 
-SharedMemSegmentOptions CXLSharedSegmentDefaultOptions(){
-    return cxl_shared_segment_default_options();
+SharedMemSegmentOptions CXLSharedSegmentDefaultOptions() {
+  return cxl_shared_segment_default_options();
 }
 
 // Segment specifics
 
 // options must be valid: num_hosts != 0 and mem.alloc != NoAlloc, else the
 // segment constructor panics. A zeroed SharedMemSegmentOptions{} is invalid.
+// If `CXL_SHM_USE_LOCAL_DRAM` is set we open a local allocation instead of CXL
+// Shared Memory.
 CXLSharedSegment::CXLSharedSegment(SharedMemSegmentOptions options) {
-  auto dev = open_cxl_daxdev_default();
+  const char *v = std::getenv("CXL_SHM_USE_LOCAL_DRAM");
+  const CXLDev dev = v != nullptr ? open_host_memory_as_daxdev(options)
+                                  : open_cxl_daxdev();
   options.size = dev.size;
   handle_ = cxl_shared_segment_create(dev.ptr, options);
 }

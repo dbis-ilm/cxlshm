@@ -16,7 +16,7 @@
 
 #include "log.hpp"
 
-namespace cxl_batch {
+namespace cxl_arrow_batch {
 
 constexpr uint64_t NULL_BUF = UINT64_MAX;
 constexpr uint64_t EMPTY_BUF = UINT64_MAX - 1;

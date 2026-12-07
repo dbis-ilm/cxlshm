@@ -1,6 +1,6 @@
 use crate::core::host::{MAX_HOSTS, get_hostname};
 use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
-use crate::{ShmError, cxl_write_sync};
+use crate::{SharedMemSegmentOptions, ShmError, cxl_write_sync};
 use libc::{major, minor};
 use mid::debug;
 use std::collections::hash_map::DefaultHasher;
@@ -153,16 +153,22 @@ pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
     region
 }
 
-/// Allocates 16Mb of system memory
-/// Inits logging
-pub fn open_test_ram_dev() -> (*mut Cacheline, usize) {
+/// Allocates system memory.
+pub fn open_test_ram_dev(opts: &SharedMemSegmentOptions) -> (*mut Cacheline, usize) {
     let _ = env_logger::try_init();
 
-    let size = 1 << 24;
+    assert!(
+        opts.mem.size_cl != 0,
+        "open_test_ram_dev(): size_cl cant be 0"
+    );
+    let size = opts.mem.size_cl * 64;
     debug!("open_test_ram_dev() -> size:{size}");
-    let layout = unsafe{std::alloc::Layout::from_size_align_unchecked(size, 64)};
-    let mem = unsafe{std::alloc::alloc(layout)};
-    assert!(!mem.is_null(), "open_test_ram_dev: alloc of {size} bytes failed");
+    let layout = unsafe { std::alloc::Layout::from_size_align_unchecked(size, 64) };
+    let mem = unsafe { std::alloc::alloc(layout) };
+    assert!(
+        !mem.is_null(),
+        "open_test_ram_dev: alloc of {size} bytes failed"
+    );
     (mem as *mut Cacheline, size)
 }
 

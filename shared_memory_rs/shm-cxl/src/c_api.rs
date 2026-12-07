@@ -5,7 +5,7 @@ pub use crate::core::{Cacheline, SegmentOffset};
 use crate::create_shared_memory_segment;
 use crate::cxl_obj::CXLConstantSizedObject;
 use crate::cxl_shm::{CXLSharedMemSegment, SharedMemSegmentOptions};
-use crate::utils::open_test_cxl_dev;
+use crate::utils::{open_test_cxl_dev, open_test_ram_dev};
 
 // Workaround as cbindgen cant generate code for tuples
 #[repr(C)]
@@ -14,9 +14,20 @@ pub struct CXLDev {
     size: usize,
 }
 
+// Opens /dev/dax0.0 and mmaps it.
 #[unsafe(no_mangle)]
-pub extern "C" fn open_cxl_daxdev_default() -> CXLDev {
+pub extern "C" fn open_cxl_daxdev() -> CXLDev {
     let res = open_test_cxl_dev();
+    CXLDev {
+        ptr: res.0,
+        size: res.1,
+    }
+}
+
+// Creates a local allocation and treats it as CXL shared memory.
+#[unsafe(no_mangle)]
+pub extern "C" fn open_host_memory_as_daxdev(opts: SharedMemSegmentOptions) -> CXLDev {
+    let res = open_test_ram_dev(&opts);
     CXLDev {
         ptr: res.0,
         size: res.1,

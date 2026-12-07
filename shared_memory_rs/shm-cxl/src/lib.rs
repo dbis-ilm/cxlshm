@@ -26,7 +26,7 @@ pub use error::{Result, ShmError};
 // ---------------
 
 use crate::core::Cacheline;
-use crate::core::host::{LEADER_ID, PeerID};
+use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, PeerID};
 use crate::cxl::{Ctx, RuntimeContext};
 use crate::cxl_obj::CXLConstantSizedObject;
 use crate::cxl_shm::{CXLSharedMemSegment, SharedMemSegmentOptions};
@@ -63,8 +63,12 @@ pub fn create_shared_memory_segment(
     let machine_id = if options.num_hosts == 1 {
         LEADER_ID as u16
     } else {
-        // Blocking call to sync all participating hosts
-        init_n_host_ids(base_cl, options.num_hosts as u16, Some(30_000))
+        if options.preferred_machine_id != MACHINE_ID_INVALID {
+            options.preferred_machine_id
+        } else {
+            // Blocking call to sync all participating hosts
+            init_n_host_ids(base_cl, options.num_hosts as u16, Some(30_000))
+        }
     };
 
     // Heap context object
