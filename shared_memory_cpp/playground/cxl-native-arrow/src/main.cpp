@@ -63,14 +63,13 @@ int main(int argc, char **argv) {
     return fn(seg, argc - 1, argv + 1);
   }
 
-  // ---- local mode: one process, num_hosts+1 threads ----------------------------
-  // Shared memory region
+  // ---- local mode: one process, num_hosts+1 threads
+  // ---------------------------- Shared memory region
   CXLDev dev = open_host_memory_as_daxdev(opts);
 
   // spawn threads
   std::vector<std::thread> threads;
   for (int h = 1; h <= cfg.num_hosts; ++h) {
-      printf("spawning thread\n");
     threads.emplace_back([&, h] {
       SharedMemSegmentOptions follower_opts = opts;
       follower_opts.preferred_machine_id = static_cast<uint16_t>(h);
@@ -79,9 +78,8 @@ int main(int argc, char **argv) {
     });
   }
 
-  for (auto &t : threads){
-      t.join();
-      printf("thread joined\n");
+  for (auto &t : threads) {
+    t.join();
   }
   return 0;
 }

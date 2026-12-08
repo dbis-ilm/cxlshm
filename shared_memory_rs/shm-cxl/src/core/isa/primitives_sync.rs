@@ -12,7 +12,7 @@ pub fn cxl_read_cacheline_sync(addr: *const Cacheline) -> Cacheline {
         // We must explicitly purge from the cache and await that purge
         // before we read the value from remote memory.
         invalidate_sync(addr);
-        Cacheline { d: (*addr).d }
+        std::ptr::read_volatile(addr)
     }
 }
 
@@ -60,7 +60,7 @@ macro_rules! cxl_write_sync {
     // cacheline group: ptr => [(index, value), ...]
     (@item ($ptr:expr => [ $( ($i:expr, $val:expr) ),* ])) => {
         $(
-            (*$ptr).d[$i] = $val as u64;
+            std::ptr::write_volatile(&mut (*$ptr).d[$i], $val as u64);
         )*
         // CLWB is fine here as we know that the write will set the
         // state to our local value.

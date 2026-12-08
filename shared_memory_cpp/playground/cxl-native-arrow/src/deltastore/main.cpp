@@ -20,8 +20,6 @@ inline int64_t gen_value(uint64_t p, uint64_t i) {
 }
 
 int run_arrow_ds(CXLSharedSegment &segment, int argc, char **argv) {
-  printf("hello from %lu\n", segment.id());
-
   DBDSCfg cfg;
   if (cfg.delta <= 0 ||
       cfg.delta > static_cast<int64_t>(cxl_arrow_ds::DELTA_CAP)) {

@@ -48,6 +48,10 @@ pub fn load_fence() {
     {
         unsafe { std::arch::x86_64::_mm_lfence() }
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { std::arch::asm!("dmb ishld") }
+    }
 }
 #[inline]
 pub fn store_fence() {
@@ -55,12 +59,20 @@ pub fn store_fence() {
     {
         unsafe { std::arch::x86_64::_mm_sfence() }
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { std::arch::asm!("dmb ishst") }
+    }
 }
 #[inline]
 pub fn load_and_store_fence() {
     #[cfg(target_arch = "x86_64")]
     {
         unsafe { std::arch::x86_64::_mm_mfence() }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe { std::arch::asm!("dmb ish") }
     }
 }
 
@@ -150,7 +162,7 @@ macro_rules! cxl_write_flush {
     // cacheline group: ptr => [(index, value), ...]
     (@item ($ptr:expr => [ $( ($i:expr, $val:expr) ),* ])) => {
         $(
-            (*$ptr).d[$i] = $val as u64;
+            std::ptr::write_volatile(&mut (*$ptr).d[$i], $val as u64);
         )*
         $crate::core::isa::flush($ptr);
     };
