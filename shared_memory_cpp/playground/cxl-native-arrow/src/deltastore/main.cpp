@@ -158,6 +158,7 @@ int run_arrow_ds(CXLSharedSegment &segment, int argc, char **argv) {
         auto t = poc::clk::now();
         for (uint64_t k = 0; k < n; ++k)
           deltas[p][i + k] = gen_value(p, i + k);
+        range_flush_sync(deltas[p], (i + n) * sizeof(int64_t));
         n_appends += n;
         delta_ctrl[p == 0 ? cxl_arrow_ds::DC_FILLED0_IDX
                           : cxl_arrow_ds::DC_FILLED1_IDX] = i + n;
