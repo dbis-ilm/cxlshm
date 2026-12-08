@@ -13,6 +13,12 @@ pub fn flush(ptr: *const Cacheline) {
             );
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe {
+            std::arch::asm!("dc cvac, {ptr}", ptr = in(reg) ptr);
+        }
+    }
 }
 
 // Call an invalidate to ensure data currently present in caches will be loaded from the backing memory on next access
@@ -26,6 +32,12 @@ pub fn invalidate(ptr: *const Cacheline) {
                 "clflushopt [{ptr}]",
                 ptr = in(reg) ptr,
             );
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        unsafe {
+            std::arch::asm!("dc civac, {ptr}", ptr = in(reg) ptr);
         }
     }
 }
