@@ -175,28 +175,25 @@ impl CXLObject for CXLBarrier {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::allocator::os::OSAlloc;
+    use crate::SharedMemSegmentOptions;
     use crate::core::host::MAX_HOSTS;
-    use crate::utils::test::{
-        new_ctx_with_default_options_for, new_ctx_with_default_options_for_leader,
-    };
+    use crate::utils::test::{open_test_dev_for_leader, thread_ctx_for};
     use log::info;
-    use std::sync::Arc;
 
     #[test]
     fn base() {
-        let _ = env_logger::try_init();
+        let opts = SharedMemSegmentOptions::default()
+            .with_hosts(MAX_HOSTS)
+            .with_size(1024);
+        let (mem, ctx) = open_test_dev_for_leader(&opts);
 
-        let os_alloc = OSAlloc::create();
-
-        let ctx = new_ctx_with_default_options_for_leader(MAX_HOSTS);
-        let barrier = CXLBarrier::new(Arc::new(os_alloc), &ctx);
+        let barrier = CXLBarrier::init(mem, &ctx);
         let base_cl = barrier.base_cl as u64;
 
         let mut join_handles = vec![];
-        for i in 1..MAX_HOSTS {
+        for i in 2..=MAX_HOSTS {
+            let thread_ctx = thread_ctx_for(i as u16, &ctx);
             join_handles.push(std::thread::spawn(move || {
-                let thread_ctx = new_ctx_with_default_options_for(i as u16, MAX_HOSTS);
                 let b = CXLBarrier::from_cl(base_cl as *mut Cacheline, &thread_ctx);
                 info!("[{}] Now starting to wait in barrier...", b.ctx.id());
                 b.wait_for(MAX_HOSTS as u16);
@@ -204,9 +201,9 @@ mod test {
             }));
         }
 
-        info!("[{}] Now starting to wait in barrier...", ctx.id());
+        info!("[{}] Coordinator Now starting to wait in barrier...", ctx.id());
         barrier.wait_for_all();
-        info!("[{}] Through the barrier", ctx.id());
+        info!("[{}] Coordinator Through the barrier", ctx.id());
 
         for i in join_handles {
             i.join().unwrap();

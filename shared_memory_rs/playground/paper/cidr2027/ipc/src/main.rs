@@ -179,7 +179,8 @@ fn dist_buffers_producer_slice(
                     if start.elapsed().unwrap().as_secs() >= args.timer_seconds {
                         let msgs = rt.msg_counter[tid].load(Relaxed);
                         // messages * (cachelines per slot * cachline size)
-                        let bytes = msgs * ipc.ctx.config.com.ipc_opts.rb_opts.slot_size_cl as u64 * 64;
+                        let bytes =
+                            msgs * ipc.ctx.config.com.ipc_opts.rb_opts.slot_size_cl as u64 * 64;
                         println!(
                             "[Slice Producer {tid}] [{:?}] prodcued {} msgs ({} -> {}/s) with {} spins",
                             start.elapsed().unwrap(),
@@ -340,7 +341,7 @@ fn main() {
     let mut threads = vec![];
 
     // Consumer threads
-    println!("Spawning {} consumer threads", args.consumer_threads );
+    println!("Spawning {} consumer threads", args.consumer_threads);
     for i in 0..args.consumer_threads {
         let args2 = args.clone();
         let rt_consumer_clone = rt_consumer.clone();
@@ -356,7 +357,7 @@ fn main() {
     }
 
     // Producer threads
-    println!("Spawning {} producer threads", args.producer_threads );
+    println!("Spawning {} producer threads", args.producer_threads);
     for i in 0..args.producer_threads {
         let args2 = args.clone();
         let rt_prod_clone = rt_prod.clone();

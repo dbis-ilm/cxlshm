@@ -1,5 +1,5 @@
-pub mod opts;
-pub use opts::*;
+pub mod alloc;
+pub use alloc::*;
 
 // Actual allocator implementations
 // State: Should work (but buggy)

@@ -1,9 +1,12 @@
+use crate::CXLSharedMemSegment;
+use crate::allocator::alloc::CXLAllocVariant::{BitMap, Bump, LLfree, NoAlloc};
 use crate::allocator::bump::CXLBumpAlloc;
-use crate::allocator::opts::CXLAllocVariant::{BitMap, Bump, LLfree, NoAlloc};
 use crate::allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc};
 use crate::core::Cacheline;
 use crate::cxl::Ctx;
-use crate::cxl_obj::{CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync, cxl_sized_obj_new};
+use crate::cxl_obj::{
+    CXLConstantSizedObject, CXLObject, METADATA_SIZE_CL, cxl_obj_from_cl_sync, cxl_sized_obj_new,
+};
 use llfree::{FRAME_SIZE, FrameId, LLFree};
 use log::debug;
 use std::panic;
@@ -24,7 +27,6 @@ pub enum CXLAllocVariant {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct MemOptions {
-    pub size_cl: usize, // Indicates how many cachelines are under control of the MemoryManager
     pub alloc: CXLAllocVariant,
 }
 impl MemOptions {
@@ -35,7 +37,6 @@ impl MemOptions {
     /// Default is no allocator
     pub fn default() -> Self {
         MemOptions {
-            size_cl: 0,
             alloc: CXLAllocVariant::NoAlloc,
         }
     }
@@ -43,12 +44,6 @@ impl MemOptions {
         self.alloc = alloc;
         self
     }
-    pub fn with_size_cl(mut self, size_cl: usize) -> Self {
-        self.size_cl = size_cl;
-        self
-    }
-
-    // TODO maybe add a function to calcuate how much memory is allocatable with the chosen options?
 }
 
 // ------------------------------------------------------
@@ -77,9 +72,13 @@ pub struct MemManager {
 
 impl CXLConstantSizedObject for MemManager {
     fn required_cachelines(ctx: &Ctx) -> usize {
-        // this object occupies all memory it has been given regardless of configuration.
-        // Does not reflect the allocatable memory!
-        ctx.config.mem.size_cl
+        if ctx.config.mem.is_enabled() {
+            // Region incl. our meta line; 1 = header, so no self-reference, no cycle.
+            (ctx.config.size / 64)
+                .saturating_sub(CXLSharedMemSegment::static_metadata_cachelines(ctx))
+        } else {
+            METADATA_SIZE_CL
+        }
     }
 }
 
@@ -92,23 +91,22 @@ impl MemManager {
 
         let next_cl = cxl_sized_obj_new::<MemManager>(base_cl, &ctx);
 
-        let remaining_space = ctx
-            .config
-            .mem
-            .size_cl
-            .saturating_sub((next_cl as usize - base_cl as usize) / 64);
+        // We assume to be the last object created so we own the whole rest
+        let meta_cls = (next_cl as usize - base_cl as usize) / size_of::<Cacheline>();
+        let total_cls = ctx.config.size / 64;
+        let remaining_space_cl = total_cls.saturating_sub(meta_cls);
 
         let cl_alloc = next_cl;
         let alloc_impl: CXLAlloc = match ctx.config.mem.alloc {
             NoAlloc => CXLAlloc::NoAlloc,
-            Bump => CXLAlloc::Bump(CXLBumpAlloc::init(cl_alloc, remaining_space as u64, ctx)),
+            Bump => CXLAlloc::Bump(CXLBumpAlloc::init(cl_alloc, remaining_space_cl as u64, ctx)),
             BitMap => CXLAlloc::BitMap(
-                CXLBitMapAlloc::try_new(cl_alloc, CXL_ALLOC_MIN_SIZE, remaining_space, ctx)
+                CXLBitMapAlloc::try_new(cl_alloc, CXL_ALLOC_MIN_SIZE, remaining_space_cl, ctx)
                     .unwrap(),
             ),
             LLfree => {
                 let (llfree, start) =
-                    super::cxl_llfree::initialize(ctx, next_cl, remaining_space, false);
+                    super::cxl_llfree::initialize(next_cl, remaining_space_cl, ctx);
                 CXLAlloc::LLfree { llfree, start }
             }
         };
@@ -127,14 +125,7 @@ impl MemManager {
                 Bump => CXLAlloc::Bump(CXLBumpAlloc::from_cl(alloc_cl, ctx)),
                 BitMap => CXLAlloc::BitMap(CXLBitMapAlloc::from_cl(alloc_cl, ctx)),
                 LLfree => {
-                    let remaining_space = ctx
-                        .config
-                        .mem
-                        .size_cl
-                        .saturating_sub((alloc_cl as usize - base_cl as usize) / 64);
-
-                    let (llfree, start) =
-                        super::cxl_llfree::initialize(ctx, alloc_cl, remaining_space, true);
+                    let (llfree, start) = super::cxl_llfree::from_cl(alloc_cl, ctx);
                     CXLAlloc::LLfree { llfree, start }
                 }
             };
@@ -193,7 +184,6 @@ impl MemManager {
                 // Bump has no free. It frees all once its dropped.
             }
             CXLAlloc::BitMap(alloc) => {
-
                 //alloc.deallocate(ptr, layout);
             }
 
@@ -217,5 +207,55 @@ impl CXLObject for MemManager {
 
     fn base_cl(&self) -> *mut Cacheline {
         self.base_cl
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cxl_shm::SharedMemSegmentOptions;
+    use crate::utils::test::open_test_dev_for_leader;
+
+    fn run(alloc_variant: CXLAllocVariant) {
+        let size = 1 << 22;
+        let opts = SharedMemSegmentOptions::default()
+            .with_size(size)
+            .with_mem_opts(MemOptions::default().with_allocator(alloc_variant));
+        let (base, ctx) = open_test_dev_for_leader(&opts);
+
+        let _mm = MemManager::init(base, &ctx);
+
+        match (ctx.total_alloc_mem.get(), alloc_variant != NoAlloc) {
+            (Some(&total), true) => {
+                assert!(total > 0, "total_alloc_mem should be positive, got {total}");
+                assert!(
+                    total < size as u64,
+                    "total_alloc_mem ({total}) should be less than segment size ({size})"
+                );
+            }
+            (None, true) => panic!("total_alloc_mem was not set after init"),
+            (Some(&v), false) => panic!("total_alloc_mem should be unset for NoAlloc, got {v}"),
+            (None, false) => {}
+        }
+    }
+
+    #[test]
+    fn total_alloc_mem_set_bump() {
+        run(CXLAllocVariant::Bump);
+    }
+
+    #[test]
+    fn total_alloc_mem_set_bitmap() {
+        run(CXLAllocVariant::BitMap);
+    }
+
+    #[test]
+    fn total_alloc_mem_set_llfree() {
+        run(CXLAllocVariant::LLfree);
+    }
+
+    #[test]
+    fn total_alloc_mem_unset_no_alloc() {
+        run(CXLAllocVariant::NoAlloc);
     }
 }

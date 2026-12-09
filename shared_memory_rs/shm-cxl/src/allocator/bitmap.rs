@@ -1,13 +1,13 @@
-use std::alloc::{AllocError, Allocator};
 use crate::core::{Cacheline, cl_set_zero_sync, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CUSTOM_FIELD_IDX_START, CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync,
-    cxl_sized_obj_new,
+    CUSTOM_FIELD_IDX_START, CXLConstantSizedObject, CXLObject, METADATA_SIZE_CL,
+    cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
 use crate::mutex::CXLMutexImpl;
 use log::trace;
+use std::alloc::{AllocError, Allocator};
 use std::{
     ops::{BitAnd, BitOr},
     ptr::NonNull,
@@ -47,8 +47,9 @@ pub struct CXLBitMapAlloc {
 }
 
 impl CXLConstantSizedObject for CXLBitMapAlloc {
-    fn required_cachelines(ctx: &Ctx) -> usize {
-        ctx.config.mem.size_cl
+    fn required_cachelines(_ctx: &Ctx) -> usize {
+        METADATA_SIZE_CL
+        // TODO the control structure size depends on the size of the allocatable region...
     }
 }
 
@@ -86,6 +87,12 @@ impl CXLBitMapAlloc {
             cl_set_zero_sync(unsafe { bit_map_start_cl.add(i) });
         }
         next_cl = unsafe { next_cl.add(bit_map_cls) };
+
+        let meta_cls = (next_cl as usize - base_cl as usize) / size_of::<Cacheline>();
+        let free_mem_bytes = memory_size_cl.saturating_sub(meta_cls) * 64;
+        ctx.total_alloc_mem
+            .set(free_mem_bytes as u64)
+            .expect("ctx.total_alloc_mem should not be set already");
 
         // Free Mem
         Ok(CXLBitMapAlloc {
@@ -274,7 +281,7 @@ impl CXLBitMapAlloc {
         };
         let cl_bitmap_idx = offset / (512 * self.block_size);
         let bitmap_cl_u64_idx = cl_bitmap_idx % 512 / 64;
-        let bitmap_cl_u64_startbit_idx = offset / self.block_size;
+        let bitmap_cl_u64_startbit_idx = (offset / self.block_size) % 64;
         let consecutive_bits = ptr.len() / self.block_size;
 
         let mask = CXLBitMapAlloc::create_alloc_mask(bitmap_cl_u64_startbit_idx, consecutive_bits);
@@ -330,10 +337,7 @@ impl CXLObject for CXLBitMapAlloc {
 }
 
 unsafe impl Allocator for CXLBitMapAlloc {
-    fn allocate(
-        &self,
-        layout: std::alloc::Layout,
-    ) -> Result<std::ptr::NonNull<[u8]>, AllocError> {
+    fn allocate(&self, layout: std::alloc::Layout) -> Result<std::ptr::NonNull<[u8]>, AllocError> {
         match self.try_alloc(layout.size()) {
             Err(e) => Err(e),
             Ok(v) => Ok(NonNull::new(v).unwrap()),
@@ -355,24 +359,21 @@ unsafe impl Allocator for CXLBitMapAlloc {
 mod tests {
     use super::*;
     use crate::cxl_shm::SharedMemSegmentOptions;
-    use crate::utils::open_test_ram_dev;
-    use crate::utils::test::new_ctx_leader;
+    use crate::utils::test::open_test_dev_for_leader;
     use log::*;
 
     const BLOCK_SIZE: usize = 64; // 1 CL per block → simplest mapping
 
     #[test]
     fn base() {
-        let mem_size_cl = (BLOCK_SIZE * 512 * 4) / 64; // 2048 blocks
-        let opts = SharedMemSegmentOptions::default().with_size(mem_size_cl);
-        let (base, _size) = open_test_ram_dev(&opts);
-
-        let ctx = new_ctx_leader(opts);
+        let mem_size = BLOCK_SIZE * 2048; // 2048 blocks
+        let opts = SharedMemSegmentOptions::default().with_size(mem_size);
+        let (base, ctx) = open_test_dev_for_leader(&opts);
 
         // ═══════════════════════════════════════════════════════════════════
         // 1. init / from_cl yield identical views
         // ═══════════════════════════════════════════════════════════════════
-        let a = CXLBitMapAlloc::try_new(base, BLOCK_SIZE, mem_size_cl, &ctx).unwrap();
+        let a = CXLBitMapAlloc::try_new(base, BLOCK_SIZE, mem_size / 64, &ctx).unwrap();
         let b = CXLBitMapAlloc::from_cl(base, &ctx);
 
         assert_eq!(a.block_size, b.block_size);
@@ -383,7 +384,7 @@ mod tests {
         assert_eq!(a.calc_used_space(), 0);
         assert_eq!(b.calc_used_space(), 0);
 
-        let total_blocks = (mem_size_cl * 64) / BLOCK_SIZE; // 2048
+        let total_blocks = a.bit_map_cls * BLOCK_SIZE;
         info!(
             "blocks={total_blocks} bitmap_cls={} free_mem={:p}",
             a.bit_map_cls, a.free_memory_start
@@ -392,14 +393,14 @@ mod tests {
         // ═══════════════════════════════════════════════════════════════════
         // 2. Basic alloc via A → B sees used space
         // ═══════════════════════════════════════════════════════════════════
-        let p1 = a.try_alloc(1).unwrap();
+        let p1 = a.try_alloc(BLOCK_SIZE * 1).unwrap();
         let p1_ptr = unsafe { &*p1 };
         assert_eq!(p1_ptr.len(), BLOCK_SIZE);
         assert_eq!(a.calc_used_space(), BLOCK_SIZE);
         assert_eq!(b.calc_used_space(), BLOCK_SIZE, "B must see A's allocation");
 
         // Second alloc via A
-        let p2 = a.try_alloc(1).unwrap();
+        let p2 = a.try_alloc(BLOCK_SIZE * 1).unwrap();
         assert_ne!(
             p1_ptr.as_ptr(),
             unsafe { &*p2 }.as_ptr(),
@@ -411,7 +412,7 @@ mod tests {
         // ═══════════════════════════════════════════════════════════════════
         // 3. Alloc via B → A sees it
         // ═══════════════════════════════════════════════════════════════════
-        let p3 = b.try_alloc(2).unwrap();
+        let p3 = b.try_alloc(BLOCK_SIZE * 2).unwrap();
         let p3_ptr = unsafe { &*p3 };
         assert_eq!(p3_ptr.len(), BLOCK_SIZE * 2);
         assert_ne!(p1_ptr.as_ptr(), p3_ptr.as_ptr());
@@ -430,7 +431,7 @@ mod tests {
         assert_eq!(b.calc_used_space(), BLOCK_SIZE * 3, "B must see A's free");
 
         // B allocates → should succeed (space is available)
-        let p4 = b.try_alloc(1).unwrap();
+        let p4 = b.try_alloc(BLOCK_SIZE * 1).unwrap();
         assert!(b.calc_used_space() > 0);
 
         // ═══════════════════════════════════════════════════════════════════
@@ -444,14 +445,14 @@ mod tests {
         assert_eq!(b.calc_used_space(), 0);
 
         // Fill exactly: 64 blocks = 1 full u64
-        let p_exact = a.try_alloc(64).unwrap();
+        let p_exact = a.try_alloc(BLOCK_SIZE * 64).unwrap();
         let p_exact_ptr = unsafe { &*p_exact };
         assert_eq!(p_exact_ptr.len(), BLOCK_SIZE * 64);
         assert_eq!(a.calc_used_space(), BLOCK_SIZE * 64);
         assert_eq!(b.calc_used_space(), BLOCK_SIZE * 64);
 
         // 65th block: should still work (next u64)
-        let p_next = b.try_alloc(1).unwrap();
+        let p_next = b.try_alloc(BLOCK_SIZE * 1).unwrap();
         assert_ne!(p_exact_ptr.as_ptr(), unsafe { &*p_next }.as_ptr());
         assert_eq!(a.calc_used_space(), BLOCK_SIZE * 65);
 
@@ -463,10 +464,10 @@ mod tests {
         b.free_blocks(p_next);
         assert_eq!(a.calc_used_space(), 0);
 
-        let p_63 = a.try_alloc(63).unwrap();
+        let p_63 = a.try_alloc(BLOCK_SIZE * 63).unwrap();
         assert_eq!(unsafe { &*p_63 }.len(), BLOCK_SIZE * 63);
         // 1 more block: the 64th bit of u64[0] or the 1st bit of u64[1]
-        let p_1 = b.try_alloc(1).unwrap();
+        let p_1 = b.try_alloc(BLOCK_SIZE * 1).unwrap();
         assert_ne!(unsafe { &*p_63 }.as_ptr(), unsafe { &*p_1 }.as_ptr());
         assert_eq!(a.calc_used_space(), BLOCK_SIZE * 64);
 
@@ -483,22 +484,22 @@ mod tests {
         let mut filled = 0;
         while filled < remaining {
             let chunk = std::cmp::min(64, remaining - filled);
-            a.try_alloc(chunk).unwrap();
+            a.try_alloc(BLOCK_SIZE * chunk).unwrap();
             filled += chunk;
         }
-        assert_eq!(a.calc_used_space(), BLOCK_SIZE * 2047);
-        assert_eq!(b.calc_used_space(), BLOCK_SIZE * 2047);
+        assert_eq!(a.calc_used_space(), BLOCK_SIZE * (total_blocks - 1));
+        assert_eq!(b.calc_used_space(), BLOCK_SIZE * (total_blocks - 1));
 
         // 2 more must fail (only 1 left)
-        let oom = b.try_alloc(2);
-        assert!(oom.is_err(), "expected OOM: asked 2, only 1 remains");
+        let oom = b.try_alloc(BLOCK_SIZE * 2);
+        assert!(oom.is_err(), "expected OOM: asked 2, only 1 remains {:?}", oom);
 
         // 1 must succeed
-        let p_last = a.try_alloc(1).unwrap();
+        let p_last = a.try_alloc(BLOCK_SIZE * 1).unwrap();
         assert_eq!(a.calc_used_space(), BLOCK_SIZE * 2048);
 
         // Now fully full: any alloc must fail
-        let oom2 = b.try_alloc(1);
+        let oom2 = b.try_alloc(BLOCK_SIZE * 1);
         assert!(oom2.is_err(), "expected OOM: region is full");
 
         // ═══════════════════════════════════════════════════════════════════
@@ -508,7 +509,7 @@ mod tests {
         assert_eq!(a.calc_used_space(), BLOCK_SIZE * 2047);
         assert_eq!(b.calc_used_space(), BLOCK_SIZE * 2047);
 
-        let _p_reuse = b.try_alloc(1).unwrap();
+        let _p_reuse = b.try_alloc(BLOCK_SIZE * 1).unwrap();
         assert_eq!(a.calc_used_space(), BLOCK_SIZE * 2048);
 
         // ═══════════════════════════════════════════════════════════════════
@@ -519,7 +520,7 @@ mod tests {
         // Alloc 10 blocks, collect addresses
         let mut addrs: std::collections::HashSet<*const u8> = std::collections::HashSet::new();
         for _ in 0..10 {
-            let p = a.try_alloc(1).unwrap();
+            let p = a.try_alloc(BLOCK_SIZE * 1).unwrap();
             let ptr = unsafe { &*p }.as_ptr();
             assert!(addrs.insert(ptr), "duplicate address!");
             to_free.push(p);
@@ -534,7 +535,7 @@ mod tests {
         // ═══════════════════════════════════════════════════════════════════
         // 10. Multi-block alloc → correct length
         // ═══════════════════════════════════════════════════════════════════
-        let p_big = a.try_alloc(10).unwrap();
+        let p_big = a.try_alloc(BLOCK_SIZE * 10).unwrap();
         let p_big_slice = unsafe { &*p_big };
         assert_eq!(p_big_slice.len(), BLOCK_SIZE * 10);
         assert_eq!(a.calc_used_space(), b.calc_used_space());
@@ -546,12 +547,12 @@ mod tests {
         // ═══════════════════════════════════════════════════════════════════
         // 11. Cross-reference: A frees, B allocs, A sees the space taken
         // ═══════════════════════════════════════════════════════════════════
-        let px = a.try_alloc(3).unwrap();
+        let px = a.try_alloc(BLOCK_SIZE * 3).unwrap();
         let used_before = a.calc_used_space();
         a.free_blocks(px);
         assert_eq!(a.calc_used_space(), used_before - BLOCK_SIZE * 3);
 
-        let py = b.try_alloc(3).unwrap();
+        let py = b.try_alloc(BLOCK_SIZE * 3).unwrap();
         assert_eq!(
             a.calc_used_space(),
             used_before,
@@ -573,7 +574,7 @@ mod tests {
         assert_eq!(c.bit_map_start, a.bit_map_start);
 
         // C allocates → A sees it
-        let pz = c.try_alloc(1).unwrap();
+        let pz = c.try_alloc(BLOCK_SIZE * 1).unwrap();
         assert_ne!(unsafe { &*pz }.as_ptr(), py as *const u8);
         assert_eq!(a.calc_used_space(), used_now + BLOCK_SIZE);
 
@@ -585,12 +586,12 @@ mod tests {
         let mut filled = 0;
         while filled < total {
             let chunk = std::cmp::min(64, total - filled);
-            let _p = a.try_alloc(chunk).unwrap();
+            let _p = a.try_alloc(BLOCK_SIZE * chunk).unwrap();
             // keep p in a vec so we can free later
             filled += chunk;
         }
         // OOM
-        assert!(b.try_alloc(1).is_err());
+        assert!(b.try_alloc(BLOCK_SIZE * 1).is_err());
         // But B can still read and free (lock was released)
         let used_full = a.calc_used_space();
         assert!(used_full > 0);
@@ -609,7 +610,10 @@ mod tests {
         assert_eq!(CXLBitMapAlloc::create_alloc_mask(0, 64), u64::MAX);
         assert_eq!(CXLBitMapAlloc::create_alloc_mask(0, 1), 0b1);
         assert_eq!(CXLBitMapAlloc::create_alloc_mask(1, 2), 0b0110);
-        assert_eq!(CXLBitMapAlloc::create_alloc_mask(62, 2), 0b1100_0000);
+        assert_eq!(
+            CXLBitMapAlloc::create_alloc_mask(62, 2),
+            0xC000_0000_0000_0000
+        );
         assert_eq!(
             CXLBitMapAlloc::create_alloc_mask(0, 32),
             0x0000_0000_FFFF_FFFF

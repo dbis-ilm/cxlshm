@@ -1,5 +1,6 @@
 use crate::core::host::{MAX_HOSTS, get_hostname};
 use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
+use crate::cxl_shm::{ENV_VAR_MMAP_OFFSET, ENV_VAR_MMAP_SIZE};
 use crate::{SharedMemSegmentOptions, ShmError, cxl_write_sync};
 use libc::{major, minor};
 use mid::debug;
@@ -137,13 +138,13 @@ pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
     let fd = open_cxl_daxdev(DEFAULT_DEVDAX_PATH).unwrap();
 
     let mapsize = parse_size(
-        &env::var("CXL_MAPSIZE").unwrap_or(
+        &env::var(ENV_VAR_MMAP_SIZE).unwrap_or(
             get_daxdev_size(DEFAULT_DEVDAX_PATH)
                 .unwrap_or(32 << 30)
                 .to_string(),
         ),
     );
-    let mapoffset = parse_size(&env::var("CXL_MAPOFFSET").unwrap_or("0x0".to_string()));
+    let mapoffset = parse_size(&env::var(ENV_VAR_MMAP_OFFSET).unwrap_or("0x0".to_string()));
 
     let region = match mmap_cxl_dev(fd, mapsize, mapoffset) {
         Ok(v) => v,
@@ -157,10 +158,7 @@ pub fn open_test_cxl_dev() -> (*mut Cacheline, usize) {
 pub fn open_test_ram_dev(opts: &SharedMemSegmentOptions) -> (*mut Cacheline, usize) {
     let _ = env_logger::try_init();
 
-    assert!(
-        opts.size != 0,
-        "open_test_ram_dev(): size cant be 0"
-    );
+    assert!(opts.size != 0, "open_test_ram_dev(): size cant be 0");
     let size = opts.size;
     debug!("open_test_ram_dev() -> size:{size}");
     let layout = unsafe { std::alloc::Layout::from_size_align_unchecked(size, 64) };

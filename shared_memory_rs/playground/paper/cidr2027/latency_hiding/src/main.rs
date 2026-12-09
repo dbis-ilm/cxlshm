@@ -1,8 +1,13 @@
 use clap::Parser;
 use shm_cxl::{
     core::{
-        Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync, invalidate, load_fence, prefetch_into_l0,
-    }, create_shared_memory_segment, cxl_obj::CXLConstantSizedObject, cxl_shm::SharedMemSegmentOptions, utils::open_test_cxl_dev,
+        Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync, invalidate, load_fence,
+        prefetch_into_l0,
+    },
+    create_shared_memory_segment,
+    cxl_obj::CXLConstantSizedObject,
+    cxl_shm::SharedMemSegmentOptions,
+    utils::open_test_cxl_dev,
 };
 use std::time::{Duration, Instant};
 

@@ -313,23 +313,27 @@ impl<T, A: Allocator> CXLObject for CXLVector<T, A> {
 #[cfg(test)]
 mod test {
     use super::CXLVector;
-    use crate::{
-        allocator::os::OSAlloc, cxl_shm::SharedMemSegmentOptions, utils::test::new_ctx_leader,
-    };
+    use crate::allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc, MemOptions};
+    use crate::{cxl_shm::SharedMemSegmentOptions, utils::test::open_test_dev_for_leader};
     use log::trace;
     use std::sync::Arc;
 
     #[test]
     fn base() {
-        let _ = env_logger::try_init();
+        let size = 1 << 24;
+        let opts = SharedMemSegmentOptions::default()
+            .with_size(size)
+            .with_mem_opts(
+                MemOptions::default().with_allocator(crate::allocator::CXLAllocVariant::BitMap),
+            );
+        let (mem_base, ctx) = open_test_dev_for_leader(&opts);
 
-        let os_alloc = OSAlloc::create();
+        let alloc = Arc::new(
+            CXLBitMapAlloc::try_new(mem_base, CXL_ALLOC_MIN_SIZE, size / 64, &ctx).unwrap(),
+        );
 
-        let opts = SharedMemSegmentOptions::default();
-        let ctx = new_ctx_leader(opts);
-
-        let mut v: CXLVector<u64, OSAlloc> =
-            CXLVector::new_with_capacity(10, Arc::new(os_alloc), &ctx);
+        let mut v: CXLVector<u64, CXLBitMapAlloc> =
+            CXLVector::new_with_capacity(10, alloc.clone(), &ctx);
 
         assert!(v.pop_sync() == None);
 
@@ -355,8 +359,8 @@ mod test {
         let org_len = v.len();
 
         // Recreate the vec again and check it shows the same entries
-        let mut v2: CXLVector<u64, OSAlloc> =
-            CXLVector::from_cl_sync(v.get_base_cl(), Arc::new(os_alloc), &ctx);
+        let mut v2: CXLVector<u64, CXLBitMapAlloc> =
+            CXLVector::from_cl_sync(v.get_base_cl(), alloc.clone(), &ctx);
         assert!(v2.cap() == org_cap);
         assert!(v2.len() == org_len);
 
@@ -380,18 +384,18 @@ mod test {
         //drop(v2);
 
         // from_sync -> grow on org -> check that new from_sync on old ptr yields new state
-        let mut new_vec: CXLVector<u64, OSAlloc> =
-            CXLVector::new_with_capacity(0, Arc::new(os_alloc), &ctx);
+        let mut new_vec: CXLVector<u64, CXLBitMapAlloc> =
+            CXLVector::new_with_capacity(0, alloc.clone(), &ctx);
         let org_cap = new_vec.cap();
         for i in 0..org_cap {
             new_vec.push_sync(i as u64);
         }
         let current_base = new_vec.get_base_cl();
-        let mut new_vec_ref2 = CXLVector::from_cl_sync(current_base, Arc::new(os_alloc), &ctx);
+        let mut new_vec_ref2 = CXLVector::from_cl_sync(current_base, alloc.clone(), &ctx);
         new_vec_ref2.push_sync(1 as u64);
         // Reconstruct from old base_cl -> should use the update base_cl instead!
-        let new_vec_ref3: CXLVector<u64, OSAlloc> =
-            CXLVector::from_cl_sync(current_base, Arc::new(os_alloc), &ctx);
+        let new_vec_ref3: CXLVector<u64, CXLBitMapAlloc> =
+            CXLVector::from_cl_sync(current_base, alloc.clone(), &ctx);
         assert!(
             new_vec.get_base_cl() == new_vec_ref2.get_base_cl()
                 && new_vec_ref2.get_base_cl() == new_vec_ref3.get_base_cl()

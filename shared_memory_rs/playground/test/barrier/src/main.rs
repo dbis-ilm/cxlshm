@@ -4,7 +4,11 @@ use mpi::{
     traits::{Communicator, CommunicatorCollectives},
 };
 use shm_cxl::{
-    com::barrier::CXLBarrier, core::host::{LEADER_ID, PeerID}, cxl::{Ctx, RuntimeContext}, cxl_shm::SharedMemSegmentOptions, utils::{init_n_host_ids, open_test_cxl_dev},
+    com::barrier::CXLBarrier,
+    core::host::{LEADER_ID, PeerID},
+    cxl::{Ctx, RuntimeContext},
+    cxl_shm::SharedMemSegmentOptions,
+    utils::{init_n_host_ids, open_test_cxl_dev},
 };
 use std::thread;
 use std::time::Duration;

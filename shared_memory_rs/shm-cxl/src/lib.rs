@@ -46,9 +46,8 @@ pub fn create_shared_memory_segment(
     options: SharedMemSegmentOptions,
 ) -> CXLSharedMemSegment {
     debug!("create_shared_memory_segment(base_cl={base_cl:p}, options={options:?})");
-    if options.num_hosts == 0 {
-        panic!("num_hosts cant be 0!");
-    }
+
+    options.sanity_check();
 
     //. Check if structs already present
     //      Check if they match what we expect

@@ -1,10 +1,9 @@
 use crate::allocator::MemOptions;
-use crate::allocator::opts::MemManager;
+use crate::allocator::alloc::MemManager;
 use crate::com::ComOptions;
 use crate::com::opts::ComManager;
-use crate::core::cxl_read_cacheline_sync;
 use crate::core::host::{LEADER_ID, MACHINE_ID_INVALID, MAX_HOSTS, PeerMachineID};
-use crate::core::{Cacheline, SegmentOffset};
+use crate::core::{Cacheline, SegmentOffset, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{CXLConstantSizedObject, CXLObject};
 use crate::cxl_write_sync;
@@ -13,6 +12,15 @@ use crate::mutex::{CXLMutexGuarded, CXLMutexImpl, MutexOptions};
 use crate::utils::timestamps::SpinCounter;
 use std::mem::transmute;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+// ------------------------------------------------------
+// Environment variables
+// ------------------------------------------------------
+
+pub const ENV_VAR_MMAP_SIZE: &str = "CXL_MAPSIZE";
+pub const ENV_VAR_MMAP_OFFSET: &str = "CXL_MAPOFFSET";
+pub const ENV_VAR_USE_LOCAL_DRAM: &str = "CXL_SHM_USE_LOCAL_DRAM";
+pub const ENV_VAR_NUM_HOSTS: &str = "CXL_SHM_NUM_HOSTS";
 
 // ------------------------------------------------------
 // CXL Shared State Header
@@ -136,10 +144,10 @@ pub struct SharedMemSegmentOptions {
     // Instead of using the base_cl as the offset we use 0 when enabled
     pub use_offset_zero: bool,
 
-    // Size of the segment in bytes
+    // Size of the complete segment in bytes. Will also contain all control structures and metadata.
     pub size: usize,
 
-    //
+    // If set the segment creation will skip init_n_host_id function
     pub preferred_machine_id: PeerMachineID,
 
     // -- Actual objects
@@ -161,7 +169,7 @@ impl SharedMemSegmentOptions {
     /// Mem:
     ///     None
     pub fn default() -> Self {
-        let num_hosts = std::env::var("CXL_NUM_HOSTS")
+        let num_hosts = std::env::var(ENV_VAR_NUM_HOSTS)
             .unwrap_or(MAX_HOSTS.to_string())
             .parse::<usize>()
             .unwrap();
@@ -202,6 +210,22 @@ impl SharedMemSegmentOptions {
     pub fn with_preferred_machine_id(mut self, id: PeerMachineID) -> Self {
         self.preferred_machine_id = id;
         self
+    }
+
+    // Check if current config makes sense
+    pub fn sanity_check(&self) {
+        let mut errors = Vec::new();
+        if self.num_hosts == 0 {
+            errors.push("num_hosts == 0 but shouldnt be");
+        }
+        if self.size == 0 {
+            errors.push("size == 0 but shouldnt be");
+        }
+        assert!(
+            errors.is_empty(),
+            "invalid SharedMemSegmentOptions: {}",
+            errors.join("; ")
+        );
     }
 }
 
@@ -285,6 +309,16 @@ impl CXLSharedMemSegment {
         std::thread::sleep(std::time::Duration::from_millis(50));
 
         let header = CXLSharedStateHeader::blocking_from_cl_sync(base_cl);
+        assert_eq!(
+            ctx.config.size as u64, header.init_param_size,
+            "config.size ({}) != CXLSharedStateHeader::blocking_from_cl_sync({base_cl:p}).size ({}).",
+            ctx.config.size, header.init_param_size
+        );
+        assert_eq!(
+            ctx.config.num_hosts as u64, header.num_hosts,
+            "config.num_hosts ({}) != CXLSharedStateHeader::blocking_from_cl_sync({base_cl:p}).num_hosts ({}).",
+            ctx.config.num_hosts, header.num_hosts
+        );
         let mut next_cl = unsafe { base_cl.add(CXLSharedStateHeader::SIZE_CL) };
 
         // Init global lock
@@ -346,6 +380,12 @@ impl CXLSharedMemSegment {
     // Experimental
     //  ------------
 
+    pub fn static_metadata_cachelines(ctx: &Ctx) -> usize {
+        CXLSharedStateHeader::SIZE_CL
+                + CXLMutexImpl::required_cachelines(ctx)
+                + ComManager::required_cachelines(ctx)
+    }
+
     /// Create the given object
     pub fn create_object(&self) {
         let _g = self.lock.lock_guard();
@@ -390,8 +430,7 @@ mod test {
         let options = SharedMemSegmentOptions::default()
             .with_size(1 << 24)
             .with_hosts(2);
-
-        let (base_cl, _mem_size) = open_test_ram_dev(&options);
+        let (base_cl, _) = open_test_ram_dev(&options);
 
         // Create the segment as the leader
         let rt = RuntimeContext::new(options, 0, PeerID::from_machine_id(LEADER_ID as u16));

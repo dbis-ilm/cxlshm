@@ -25,7 +25,7 @@ struct CXLArrowCfg {
 
   static void usage(const char *prog) {
     fprintf(stderr,
-            "usage: %s [--hosts N] [--rows N] [--batch N] [--date-limit D]\n"
+            "usage: %s [--rows N] [--batch N] [--date-limit D]\n"
             "          [--workers N] [--mode volcano|morsel]\n",
             prog);
   }

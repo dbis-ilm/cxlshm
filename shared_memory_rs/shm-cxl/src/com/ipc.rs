@@ -616,34 +616,31 @@ impl CXLObject for CXLIpc {
 
 #[cfg(test)]
 mod test {
-    use crate::allocator::os::OSAlloc;
     use crate::com::ipc::CXLIpc;
     use crate::core::Cacheline;
     use crate::core::host::{PeerID, PeerMachineID};
-    use crate::utils::open_test_cxl_dev;
-    use crate::utils::test::{
-        new_ctx_with_default_options_for, new_ctx_with_default_options_for_leader,
-    };
-    use std::sync::Arc;
+    use crate::cxl_shm::SharedMemSegmentOptions;
+    use crate::utils::test::{open_test_dev_for_leader, thread_ctx_for};
     use std::thread;
 
     #[test]
     fn base() {
-        let _ = env_logger::try_init();
-
-        let os_alloc = OSAlloc::create();
-
         let hosts = 5;
-        let ctx = new_ctx_with_default_options_for_leader(hosts);
 
-        let ipc = CXLIpc::new(Arc::new(os_alloc), &ctx);
+        let opts = SharedMemSegmentOptions::default()
+            .with_hosts(hosts)
+            .with_size(1 << 18);
+        let (mem, ctx) = open_test_dev_for_leader(&opts);
+
+        let mut ipc = CXLIpc::init(mem, &ctx);
+
+        assert!(ipc.try_pop_any().unwrap().is_none());
 
         let base_ptr = ipc.base_cl as u64;
         let mut threads = vec![];
         for machine_id in 1..(hosts as PeerMachineID) + 1 {
+            let thread_ctx = thread_ctx_for(machine_id as u16, &ctx);
             threads.push(thread::spawn(move || {
-                let thread_ctx = new_ctx_with_default_options_for(machine_id as u16, hosts);
-
                 let mut my_ipc_ep = CXLIpc::from_cl(base_ptr as *mut Cacheline, &thread_ctx);
                 assert_eq!(hosts, my_ipc_ep.ctx.num_hosts());
 
@@ -662,6 +659,14 @@ mod test {
                         res.unwrap();
                     }
                 }
+
+                // Invalid host id must be rejected.
+                assert!(
+                    my_ipc_ep
+                        .try_send_to((hosts + 1) as u16, &dummy_data)
+                        .is_err(),
+                    "send to invalid machine_id should fail"
+                );
 
                 // Check that we recieved the correct message from all hosts
                 for i in 1..(hosts as PeerMachineID) + 1 {
@@ -716,94 +721,6 @@ mod test {
     }
 
     #[test]
-    fn base_cxl() {
-        let (mut base, _) = open_test_cxl_dev();
-
-        base = unsafe { base.add(4096) };
-
-        let hosts = 5;
-        let ctx = new_ctx_with_default_options_for_leader(hosts);
-
-        CXLIpc::init(base, &ctx);
-
-        let base_ptr = base as usize;
-        let mut threads = vec![];
-        for machine_id in 1..ctx.num_hosts() + 1 {
-            threads.push(thread::spawn(move || {
-                let thread_ctx = new_ctx_with_default_options_for(machine_id as u16, hosts);
-
-                let mut my_ipc_ep = CXLIpc::from_cl(base_ptr as *mut Cacheline, &thread_ctx);
-                assert_eq!(hosts as usize, my_ipc_ep.ctx.num_hosts());
-
-                let mut dummy_data = Cacheline::empty();
-
-                // Send a message to all hosts using their machine_id
-                for i in 1..hosts + 1 {
-                    let target_machine = PeerID::from_machine_id(i as u16);
-                    // Store target in payload -> helps us check if we got the correct message back
-                    dummy_data.d[0] = target_machine.machine_id as u64;
-                    dummy_data.d[1] = my_ipc_ep.ctx.id() as u64;
-                    let res = my_ipc_ep.try_send_to(target_machine.machine_id, &dummy_data);
-                    if target_machine.eq(&PeerID::from_machine_id(my_ipc_ep.ctx.id() as u16)) {
-                        assert!(res.is_err());
-                    } else {
-                        res.unwrap();
-                    }
-                }
-
-                // Check that we recieved the correct message from all hosts
-                for i in 1..hosts + 1 {
-                    let target_machine = PeerID::from_machine_id(i as u16);
-                    let res = my_ipc_ep.try_pop_from(target_machine.machine_id, None);
-                    // Expected to fail for i == my_id as we cant wait on messges from our own host
-                    if target_machine.eq(&PeerID::from_machine_id(my_ipc_ep.ctx.id() as u16)) {
-                        assert!(res.is_err());
-                    } else {
-                        let (res_peer, res_msg) = res.unwrap();
-                        assert_eq!(res_peer.machine_id, target_machine.machine_id);
-                        // Make sure that payload contains correct host id
-                        assert_eq!(res_msg.d[0], my_ipc_ep.ctx.id() as u64);
-                        assert_eq!(res_msg.d[1], target_machine.machine_id as u64);
-                    }
-                }
-
-                // Make sure the IDs are correct
-                for i in 1..(hosts as PeerMachineID) + 1 {
-                    let target_machine = PeerID::from_machine_id(i);
-                    dummy_data.d[0] = target_machine.machine_id as u64;
-                    dummy_data.d[1] = my_ipc_ep.ctx.id() as u64;
-                    if !target_machine.eq(&PeerID::from_machine_id(my_ipc_ep.ctx.id() as u16)) {
-                        my_ipc_ep
-                            .try_send_to(target_machine.machine_id, &dummy_data)
-                            .unwrap();
-                    }
-                }
-
-                let mut received = std::collections::HashSet::new();
-                let expected_count = hosts - 1;
-                while received.len() < expected_count {
-                    if let Some((peer_id, _msg)) = my_ipc_ep.try_pop_any().unwrap() {
-                        assert_ne!(
-                            peer_id.machine_id, 0,
-                            "try_pop_any returned MACHINE_ID_INVALID (0) — off-by-one"
-                        );
-                        assert_ne!(
-                            peer_id.machine_id as usize,
-                            my_ipc_ep.ctx.id(),
-                            "try_pop_any returned our own machine_id"
-                        );
-                        received.insert(peer_id.machine_id);
-                    }
-                }
-                assert_eq!(received.len(), expected_count);
-            }));
-        }
-        for i in threads {
-            i.join().unwrap();
-        }
-    }
-
-    #[test]
     fn ring_index_layout_is_consistent() {
         // For N=3, init() and ring_base_cl() must hit the same 6 distinct positions
         // contiguously starting at 0.
@@ -821,111 +738,32 @@ mod test {
         }
         assert!(seen.iter().all(|b| *b));
     }
-    /*
-    const N: usize = 3;
-
-    fn setup() -> (IpcEndpoint, IpcEndpoint, IpcEndpoint) {
-        let (base, _) = open_test_cxl_dev();
-        let pds = PersistantDataStructs::load(base as *mut Cacheline, true);
-        let ep0 = IpcEndpoint::init(&pds, 0, N, true).unwrap();
-        let ep1 = IpcEndpoint::init(&pds, 1, N, false).unwrap();
-        let ep2 = IpcEndpoint::init(&pds, 2, N, false).unwrap();
-        (ep0, ep1, ep2)
-    }
 
     #[test]
-    fn ipc3_directed_send() {
-        let (mut ep0, mut ep1, mut ep2) = setup();
+    fn queue_full_per_pair() {
+        let hosts = 3;
+        let opts = SharedMemSegmentOptions::default()
+            .with_hosts(hosts)
+            .with_size(1 << 18);
+        let (mem, ctx) = open_test_dev_for_leader(&opts);
 
-        ep0.send(1, None, 0xA).unwrap();
-        ep0.send(2, None, 0xB).unwrap();
-        ep1.send(2, None, 0xC).unwrap();
+        let mut ipc = CXLIpc::init(mem, &ctx);
 
-        let r1 = ep1.await_msg(Some(Duration::from_secs(2))).unwrap();
-        assert_eq!(r1.sender_host, 0);
-        assert_eq!(r1.user_tag, 0xA);
+        let capacity = ctx.config.com.ipc_opts.rb_opts.capacity;
+        let dummy = Cacheline::empty();
 
-        let r2a = ep2.await_msg(Some(Duration::from_secs(2))).unwrap();
-        let r2b = ep2.await_msg(Some(Duration::from_secs(2))).unwrap();
-        let got: std::collections::BTreeSet<(usize, u64)> = [
-            (r2a.sender_host, r2a.user_tag),
-            (r2b.sender_host, r2b.user_tag),
-        ]
-        .into();
-        let want: std::collections::BTreeSet<(usize, u64)> = [(0, 0xB), (1, 0xC)].into();
-        assert_eq!(got, want);
-    }
-
-    #[test]
-    fn ipc_self_send_rejected() {
-        let (mut ep0, _ep1, _ep2) = setup();
-        assert!(ep0.send(0, None, 1).is_err());
-        assert!(ep0.send(99, None, 1).is_err());
-    }
-
-    #[test]
-    fn ipc_three_way_relay() {
-        // A -> B -> C -> A
-        let (mut ep0, mut ep1, mut ep2) = setup();
-        ep0.send(1, Some(0x1000), 0xAA).unwrap();
-        let r_b = ep1.await_msg(Some(Duration::from_secs(1))).unwrap();
-        assert_eq!(r_b.sender_host, 0);
-        assert_eq!(r_b.obj_offset, Some(0x1000));
-        assert_eq!(r_b.user_tag, 0xAA);
-        ep1.send(2, Some(0x2000), 0xBB).unwrap();
-        let r_c = ep2.await_msg(Some(Duration::from_secs(1))).unwrap();
-        assert_eq!(r_c.sender_host, 1);
-        assert_eq!(r_c.obj_offset, Some(0x2000));
-        ep2.send(0, Some(0x3000), 0xCC).unwrap();
-        let r_a = ep0.await_msg(Some(Duration::from_secs(1))).unwrap();
-        assert_eq!(r_a.sender_host, 2);
-        assert_eq!(r_a.obj_offset, Some(0x3000));
-        assert_eq!(r_a.user_tag, 0xCC);
-    }
-
-    #[test]
-    fn ipc_await_from_specific() {
-        let (mut ep0, mut ep1, mut ep2) = setup();
-        ep1.send(0, None, 0xB).unwrap();
-        ep2.send(0, None, 0xC).unwrap();
-        // Drain peer 2 first even though peer 1's message arrived first in absolute time.
-        let r2 = ep0.await_from(2, Some(Duration::from_secs(1))).unwrap();
-        assert_eq!(r2.sender_host, 2);
-        assert_eq!(r2.user_tag, 0xC);
-        let r1 = ep0.await_from(1, Some(Duration::from_secs(1))).unwrap();
-        assert_eq!(r1.sender_host, 1);
-        assert_eq!(r1.user_tag, 0xB);
-    }
-
-    #[test]
-    fn ipc_queue_full_per_pair() {
-        let (mut ep0, mut ep1, _ep2) = setup();
-        for i in 0..RING_CAPACITY as u64 {
-            ep0.send(1, None, i).unwrap();
+        // Fill the leader -> host 2 ring to capacity.
+        for _ in 0..capacity {
+            ipc.try_send_to(2, &dummy).unwrap();
         }
-        // 0 -> 1 ring is full now.
-        assert!(ep0.send(1, None, 9999).is_err());
-        // But 0 -> 2 must still be empty and usable.
-        ep0.send(2, None, 1234).unwrap();
-        for i in 0..RING_CAPACITY as u64 {
-            let r = ep1.await_msg(Some(Duration::from_secs(1))).unwrap();
-            assert_eq!(r.user_tag, i);
-        }
+
+        // Next push to host 2 must fail as the ring is full.
+        assert!(
+            ipc.try_send_to(2, &dummy).is_err(),
+            "send to full ring should fail"
+        );
+
+        // But leader -> host 3 must still be usable.
+        ipc.try_send_to(3, &dummy).unwrap();
     }
-
-    #[test]
-    fn ipc_no_msg_returns_none() {
-        let (mut ep0, mut ep1, mut ep2) = setup();
-
-        assert!(matches!(ep0.try_recv(), Ok(None)));
-        assert!(matches!(ep1.try_recv(), Ok(None)));
-        assert!(matches!(ep2.try_recv(), Ok(None)));
-
-        ep1.send(0, None, 1).unwrap();
-        let r = ep0.try_recv().unwrap();
-        assert!(r.is_some());
-
-        assert!(matches!(ep0.try_recv(), Ok(None))); // empty after drain
-    }
-    */
 }

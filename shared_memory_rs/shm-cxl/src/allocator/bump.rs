@@ -1,8 +1,8 @@
 use crate::core::{Cacheline, SegmentOffset, cxl_read_cacheline_sync};
 use crate::cxl::Ctx;
 use crate::cxl_obj::{
-    CUSTOM_FIELD_IDX_START, CXLConstantSizedObject, CXLObject, cxl_obj_from_cl_sync,
-    cxl_sized_obj_new,
+    CUSTOM_FIELD_IDX_START, CXLConstantSizedObject, CXLObject, METADATA_SIZE_CL,
+    cxl_obj_from_cl_sync, cxl_sized_obj_new,
 };
 use crate::cxl_write_sync;
 use crate::mutex::{CXLMutexGuarded, CXLMutexImpl};
@@ -32,8 +32,9 @@ pub struct CXLBumpAlloc {
 }
 
 impl CXLConstantSizedObject for CXLBumpAlloc {
-    fn required_cachelines(ctx: &Ctx) -> usize {
-        ctx.config.mem.size_cl
+    fn required_cachelines(_ctx: &Ctx) -> usize {
+        METADATA_SIZE_CL
+        // TODO the control structure size depends on the size of the allocatable region...
     }
 }
 
@@ -83,6 +84,12 @@ impl CXLBumpAlloc {
                 (MAX_BUMP_OFFSET_IDX, allocator_max_offset as u64)
             ]
         ));
+
+        let meta_cls = (next_cl as usize - base_cl as usize) / size_of::<Cacheline>();
+        let allocatable_bytes = (capacity_cls as usize).saturating_sub(meta_cls) * 64;
+        ctx.total_alloc_mem
+            .set(allocatable_bytes as u64)
+            .expect("ctx.total_alloc_mem should not be set already");
 
         CXLBumpAlloc {
             base_cl,
@@ -150,26 +157,16 @@ impl CXLObject for CXLBumpAlloc {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::{
-        allocator::MemOptions, cxl_shm::SharedMemSegmentOptions, utils::test::new_ctx_leader,
-    };
+    use crate::{cxl_shm::SharedMemSegmentOptions, utils::test::open_test_dev_for_leader};
     use log::*;
-    use std::alloc::Layout;
 
     #[test]
     fn base() {
-        let _ = env_logger::try_init();
-
-        // ── Setup ──────────────────────────────────────────────────────────
         let capacity_cls: u64 = 128;
-        let heap_bytes = capacity_cls as usize * 64;
-        let heap = unsafe { std::alloc::alloc(Layout::from_size_align(heap_bytes, 64).unwrap()) };
-        let base = heap as *mut Cacheline;
-
         let opts = SharedMemSegmentOptions::default()
             .with_hosts(2)
-            .with_mem_opts(MemOptions::default().with_size_cl(capacity_cls as usize));
-        let ctx = new_ctx_leader(opts);
+            .with_size(capacity_cls as usize * 64);
+        let (base, ctx) = open_test_dev_for_leader(&opts);
 
         // ═══════════════════════════════════════════════════════════════════
         // 1. init / from_cl_sync must yield identical views
@@ -177,19 +174,15 @@ mod test {
         let a = CXLBumpAlloc::init(base, capacity_cls, &ctx);
         let mut ma = a.read_meta();
         Cacheline::print_hex(&mut ma);
-        assert_eq!(
-            a.cxl_sized_obj_get_size_cl(),
-            capacity_cls as usize,
-            "Required cachelines calculation broken"
-        );
 
         let b = CXLBumpAlloc::from_cl(base, &ctx);
         let mut mb = b.read_meta();
         Cacheline::print_hex(&mut mb);
+
         assert_eq!(
             a.cxl_sized_obj_get_size_cl(),
-            capacity_cls as usize,
-            "Required cachelines calculation broken"
+            b.cxl_sized_obj_get_size_cl(),
+            "Required cachelines calculation differs between init and from_cl"
         );
 
         assert_eq!(

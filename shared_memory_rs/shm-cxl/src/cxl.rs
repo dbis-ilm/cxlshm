@@ -1,14 +1,14 @@
 use crate::core::host::{LEADER_ID, PeerID};
 use crate::core::{Cacheline, SegmentOffset};
 use crate::cxl_shm::SharedMemSegmentOptions;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 // ------------------------------------------------------
 // Context for an instance of a CXLSharedMemory context
 // ------------------------------------------------------
 
 #[repr(C)]
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Clone)]
 pub struct RuntimeContext {
     // Global offset to use when reconstructing pointers or creating SegmentOffsets
     pub mem_offset: u64,
@@ -16,6 +16,9 @@ pub struct RuntimeContext {
     pub id: PeerID,
     // TODO used when trying to recover to determine if the segment is the same we expect
     pub recover_magic: u64,
+    // How much memory is managed by an allocator in this segment.
+    // Will be set by the allocator itself.
+    pub total_alloc_mem: std::sync::OnceLock<u64>,
     // The config used when creating this segment
     pub config: SharedMemSegmentOptions,
 }
@@ -32,6 +35,7 @@ impl RuntimeContext {
             id,
             recover_magic: u64::MAX, // unused
             config,
+            total_alloc_mem: OnceLock::new(),
         }
     }
 
@@ -41,6 +45,7 @@ impl RuntimeContext {
             id,
             recover_magic: u64::MAX, // unused
             config: SharedMemSegmentOptions::default(),
+            total_alloc_mem: OnceLock::new(),
         }
     }
 
@@ -50,6 +55,7 @@ impl RuntimeContext {
             id: PeerID::from_machine_id(LEADER_ID as u16),
             recover_magic: u64::MAX, // unused
             config: SharedMemSegmentOptions::default(),
+            total_alloc_mem: OnceLock::new(),
         }
     }
 

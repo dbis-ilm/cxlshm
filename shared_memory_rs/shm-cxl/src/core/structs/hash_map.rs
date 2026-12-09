@@ -544,69 +544,28 @@ where
 mod tests {
     use super::*;
     use crate::{
-        allocator::{CXL_ALLOC_MIN_SIZE, bitmap::CXLBitMapAlloc},
+        allocator::{CXL_ALLOC_MIN_SIZE, CXLBitMapAlloc, MemOptions},
         cxl_shm::SharedMemSegmentOptions,
-        utils::{open_test_cxl_dev, test::new_ctx_leader},
+        utils::test::open_test_dev_for_leader,
     };
     use log::*;
-    use std::alloc::Layout;
 
     #[test]
     fn base() {
-        let _ = env_logger::try_init();
+        let size = 1 << 20;
+        let opts = SharedMemSegmentOptions::default()
+            .with_size(size)
+            .with_mem_opts(
+                MemOptions::default().with_allocator(crate::allocator::CXLAllocVariant::BitMap),
+            );
+        let (mem_base, ctx) = open_test_dev_for_leader(&opts);
 
-        let block_size = CXL_ALLOC_MIN_SIZE;
-        let mem_size = block_size * 512 * 3;
-        let mem = unsafe { std::alloc::alloc(Layout::from_size_align(mem_size, 64).unwrap()) };
-        info!("{mem:p} mem start");
-
-        let opts = SharedMemSegmentOptions::default();
-        let ctx = new_ctx_leader(opts);
+        let alloc = CXLBitMapAlloc::try_new(mem_base, CXL_ALLOC_MIN_SIZE, size / 64, &ctx).unwrap();
 
         let buckets = 32;
         let bucket_default_capacity = 1024;
-        let mut hm = CXLHashMap::try_new(
-            buckets,
-            bucket_default_capacity,
-            Arc::new(std::alloc::System),
-            &ctx,
-        )
-        .unwrap();
-        info!("{hm:?}");
-
-        hm.insert_sync(1, 10);
-        hm.insert_sync(1, 11);
-        hm.insert_sync(2, 12);
-        hm.insert_sync(3, 13);
-        hm.insert_sync(1, 14);
-        hm.insert_sync(1, 15);
-        hm.insert_sync(1, 16);
-
-        let k = hm.get_values(2);
-        assert_eq!(k.len(), 1);
-
-        let k = hm.get_values(3);
-        assert_eq!(k.len(), 1);
-
-        let keys = hm.get_values(1);
-        assert_eq!(keys.len(), 5);
-        debug!("{keys:?}");
-    }
-
-    #[test]
-    fn base_cxl() {
-        let (mem_base, size) = open_test_cxl_dev();
-
-        let opts = SharedMemSegmentOptions::default();
-        let ctx = new_ctx_leader(opts);
-
-        let cxl_alloc = CXLBitMapAlloc::try_new(mem_base, CXL_ALLOC_MIN_SIZE, size, &ctx).unwrap();
-
-        let buckets = 32;
-        let bucket_default_capacity = 256;
         let mut hm =
-            CXLHashMap::try_new(buckets, bucket_default_capacity, Arc::new(cxl_alloc), &ctx)
-                .unwrap();
+            CXLHashMap::try_new(buckets, bucket_default_capacity, Arc::new(alloc), &ctx).unwrap();
         info!("{hm:?}");
 
         hm.insert_sync(1, 10);
@@ -624,7 +583,7 @@ mod tests {
         assert_eq!(k.len(), 1);
 
         let keys = hm.get_values(1);
-        debug!("{keys:?}");
         assert_eq!(keys.len(), 5);
+        debug!("{keys:?}");
     }
 }

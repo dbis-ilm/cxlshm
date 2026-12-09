@@ -340,31 +340,27 @@ impl CXLObject for NamedPipes {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::allocator::os::OSAlloc;
     use crate::core::Cacheline;
     use crate::cxl_shm::SharedMemSegmentOptions;
-    use crate::utils::open_test_cxl_dev;
-    use crate::utils::test::{new_ctx_for, new_ctx_leader};
-    use std::sync::Arc;
+    use crate::utils::test::{open_test_dev_for_leader, thread_ctx_for};
     use std::thread;
     use std::time::Duration;
 
     #[test]
     fn base() {
-        let _ = env_logger::try_init();
-
-        let os_alloc = OSAlloc::create();
-
         let target_id = 0xb00b;
 
-        let ctx = new_ctx_leader(SharedMemSegmentOptions::default().with_hosts(1));
+        let opts = SharedMemSegmentOptions::default()
+            .with_hosts(2)
+            .with_size(1 << 18);
+        let (mem, ctx) = open_test_dev_for_leader(&opts);
 
-        let np = NamedPipes::new(Arc::new(os_alloc), &ctx);
+        let np = NamedPipes::init(mem, &ctx);
 
         let np_ptr = ctx.cl_to_offset(np.base_cl);
 
         let join_handle = thread::spawn(move || {
-            let thread_ctx = new_ctx_for(2, SharedMemSegmentOptions::default());
+            let thread_ctx = thread_ctx_for(2, &ctx);
 
             let my_np = NamedPipes::from_cl(thread_ctx.offset_to_cl(np_ptr), &thread_ctx);
 
@@ -388,13 +384,14 @@ mod test {
 
     #[test]
     fn pingpong_paired_channels() {
-        let (base, _) = open_test_cxl_dev();
-        let base = unsafe { base.add(16 * 1024) };
+        let opts = SharedMemSegmentOptions::default()
+            .with_hosts(2)
+            .with_size(1 << 18);
+        let (mem, ctx) = open_test_dev_for_leader(&opts);
 
-        let ctx = new_ctx_leader(SharedMemSegmentOptions::default().with_hosts(1));
-        let _np = NamedPipes::init(base, &ctx);
+        let _np = NamedPipes::init(mem, &ctx);
 
-        let mem_ptr = base as usize;
+        let mem_ptr = mem as usize;
 
         let channels: Vec<u64> = vec![10, 10, 20, 20];
 

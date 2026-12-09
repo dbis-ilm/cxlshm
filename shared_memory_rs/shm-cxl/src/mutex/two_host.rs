@@ -133,14 +133,12 @@ unsafe impl Sync for PetersonLock {}
 mod test_two_hosts {
     use super::*;
     use crate::core::cl_set_sync;
-    use crate::cxl_shm::SharedMemSegmentOptions;
-    use crate::utils::open_test_cxl_dev;
-    use crate::utils::test::{new_ctx_for, new_ctx_leader};
+    use crate::utils::test::{open_test_dev_for_leader_default_with_size, thread_ctx_for};
     use std::thread;
 
     #[test]
     fn peterson() {
-        let (mem, _) = open_test_cxl_dev();
+        let (mem, ctx) = open_test_dev_for_leader_default_with_size(1 << 16);
 
         // Set the lock cachelines to something wrong
         cl_set_sync(mem, 0x10101);
@@ -149,7 +147,6 @@ mod test_two_hosts {
         let counter = unsafe { mem.add(4) };
         cxl_write_sync!((counter, 0));
 
-        let ctx = new_ctx_leader(SharedMemSegmentOptions::default());
         let lock = PetersonLock::init(mem, &ctx).unwrap();
         lock.print_state();
 
@@ -178,7 +175,7 @@ mod test_two_hosts {
 
             let barrier_b = unsafe { mem_ptr.add(4) };
 
-            let thread_ctx = new_ctx_for(2, SharedMemSegmentOptions::default());
+            let thread_ctx = thread_ctx_for(2, &ctx);
             let lock_b = PetersonLock::init(mem_ptr, &thread_ctx).unwrap();
 
             lock_b.lock();

@@ -507,17 +507,14 @@ mod test {
     use crate::core::Cacheline;
     use crate::cxl_shm::SharedMemSegmentOptions;
     use crate::cxl_write_sync;
-    use crate::utils::open_test_cxl_dev;
-    use crate::utils::test::{new_ctx_leader, new_ctx_with_default_options_for_leader};
+    use crate::utils::test::open_test_dev_for_leader;
     use std::alloc::Allocator;
-    use std::sync::Arc;
-    use std::thread;
-    use std::time::SystemTime;
 
     // Small helper
+    #[inline]
     fn make_base_rb(capacity: usize, slot_size_cl: usize) -> CXLRingBuffer {
-        let os_alloc = OSAlloc::create();
         let opts = SharedMemSegmentOptions::default()
+            .with_size((3 + (capacity * slot_size_cl)) * 64)
             .with_hosts(1)
             .with_com_opts(
                 ComOptions::default().with_ipc_options(
@@ -528,18 +525,13 @@ mod test {
                     ),
                 ),
             );
-        let ctx = new_ctx_leader(opts);
-        CXLRingBuffer::new(Arc::new(os_alloc), &ctx)
+        let (mem, ctx) = open_test_dev_for_leader(&opts);
+        CXLRingBuffer::init(mem, &ctx)
     }
 
     #[test]
     fn base() {
-        let _ = env_logger::try_init();
-
-        let os_alloc = OSAlloc::create();
-
-        let ctx = new_ctx_with_default_options_for_leader(1);
-        let mut rb = CXLRingBuffer::new(Arc::new(os_alloc), &ctx);
+        let mut rb = make_base_rb(DEFAULT_RING_CAPACITY, 1);
 
         let mut dummy_data = Cacheline {
             d: [1, 2, 3, 4, 5, 6, 7, 8],
@@ -584,7 +576,6 @@ mod test {
 
     #[test]
     fn base_slice() {
-        let _ = env_logger::try_init();
         let mut rb = make_base_rb(16, 1024);
 
         let os_alloc = OSAlloc::create();
@@ -632,8 +623,6 @@ mod test {
 
     #[test]
     fn base_pop_all() {
-        let _ = env_logger::try_init();
-
         let cap = 4;
         let mut rb = make_base_rb(cap, 1);
 
@@ -649,8 +638,6 @@ mod test {
 
     #[test]
     fn base_pop_all_state() {
-        let _ = env_logger::try_init();
-
         let cap = 4;
         let mut rb = make_base_rb(cap, 1);
 
@@ -675,7 +662,6 @@ mod test {
 
     #[test]
     fn base_pop_all_wraparound() {
-        let _ = env_logger::try_init();
         let cap = 4;
         let mut rb = make_base_rb(cap, 1);
 
@@ -705,7 +691,6 @@ mod test {
 
     #[test]
     fn base_pop_all_slice_wraparound() {
-        let _ = env_logger::try_init();
         let cap = 4;
         let slot_size_cl = 64;
         let mut rb = make_base_rb(cap, slot_size_cl);
@@ -741,7 +726,6 @@ mod test {
 
     #[test]
     fn base_pop_all_state_machine_wraparound() {
-        let _ = env_logger::try_init();
         let cap = 4;
         let mut rb = make_base_rb(cap, 1);
 
@@ -770,7 +754,6 @@ mod test {
 
     #[test]
     fn base_pop_all_partial_drain_refill() {
-        let _ = env_logger::try_init();
         let cap = 8;
         let mut rb = make_base_rb(cap, 1);
 
@@ -798,7 +781,6 @@ mod test {
 
     #[test]
     fn base_pop_all_slice_partial_drain_refill() {
-        let _ = env_logger::try_init();
         let cap = 8;
         let slot_size_cl = 64;
         let mut rb = make_base_rb(cap, slot_size_cl);
@@ -830,7 +812,6 @@ mod test {
 
     #[test]
     fn base_pop_all_state_machine_partial_drain_refill() {
-        let _ = env_logger::try_init();
         let cap = 8;
         let mut rb = make_base_rb(cap, 1);
 
@@ -858,64 +839,9 @@ mod test {
         assert!(rb.is_empty());
     }
 
-    //####################
-    // --- CXL tests
-    //####################
-
     #[test]
-    fn cxl_base() {
-        let (mem, _) = open_test_cxl_dev();
-
-        let ctx = new_ctx_with_default_options_for_leader(1);
-        let mut rb = CXLRingBuffer::init(mem, &ctx);
-
-        let mut dummy_data = Cacheline {
-            d: [1, 2, 3, 4, 5, 6, 7, 8],
-        };
-
-        assert!(rb.is_empty());
-
-        rb.try_push(&dummy_data).unwrap();
-
-        assert!(!rb.is_empty());
-
-        let res = rb.try_pop().unwrap();
-
-        assert_eq!(dummy_data, res);
-
-        assert!(rb.is_empty());
-
-        // Fill
-        let start_val = 10;
-        for i in 0..DEFAULT_RING_CAPACITY {
-            dummy_data.d[0] = (start_val + i) as u64;
-            rb.try_push(&dummy_data).unwrap();
-        }
-        assert!(!rb.is_empty());
-        assert!(rb.is_full());
-        let should_fail = rb.try_push(&dummy_data);
-        assert!(should_fail.is_err());
-        let err = should_fail.unwrap_err();
-        assert_eq!(err, RingError::Full);
-
-        // Drain again and check for correctness
-        for i in 0..DEFAULT_RING_CAPACITY {
-            let res = rb.try_pop().unwrap();
-            assert_eq!(res.d[0], (start_val + i) as u64);
-        }
-        assert!(rb.is_empty());
-        let res = rb.try_pop();
-        assert!(res.is_err());
-        let err = res.unwrap_err();
-        assert_eq!(err, RingError::Empty);
-    }
-
-    #[test]
-    fn cxl_edge_case() {
-        let (mem, _) = open_test_cxl_dev();
-
-        let ctx = new_ctx_with_default_options_for_leader(1);
-        let mut rb = CXLRingBuffer::init(mem, &ctx);
+    fn edge_case() {
+        let mut rb = make_base_rb(DEFAULT_RING_CAPACITY, 1);
 
         assert!(rb.is_empty());
 
@@ -956,64 +882,5 @@ mod test {
         assert!(d_res3.is_err());
         assert!(!rb.is_full());
         assert!(rb.is_empty());
-    }
-
-    #[test]
-    fn cxl_bench() {
-        let (mem, _) = open_test_cxl_dev();
-        let mem_ptr = mem as usize;
-
-        let target = 1000000;
-
-        let prod = thread::spawn(move || {
-            let ctx = new_ctx_with_default_options_for_leader(1);
-            let mut rb = CXLRingBuffer::init(mem_ptr as *mut Cacheline, &ctx);
-
-            let mut stalled = 0;
-            let mut dummy_data = Cacheline {
-                d: [1, 2, 3, 4, 5, 6, 7, 8],
-            };
-            let start = SystemTime::now();
-            for i in 0..target {
-                dummy_data.d[0] = i;
-                loop {
-                    let res = rb.try_push(&dummy_data);
-                    if res.is_ok() {
-                        break;
-                    }
-                    stalled = stalled + 1;
-                }
-            }
-            let dur = start.elapsed().unwrap();
-            println!(
-                "Producer took {:?} -> {:?}/msg for {target} messages (stalls: {stalled})",
-                dur,
-                dur / target as u32
-            );
-        });
-        let con = thread::spawn(move || {
-            let ctx = new_ctx_with_default_options_for_leader(1);
-            let mut rb = CXLRingBuffer::from_cl(mem_ptr as *mut Cacheline, &ctx);
-            let mut stalled = 0;
-            let start = SystemTime::now();
-            for _i in 0..target {
-                loop {
-                    let res = rb.try_pop();
-                    if res.is_ok() {
-                        break;
-                    }
-                    stalled = stalled + 1;
-                }
-            }
-            let dur = start.elapsed().unwrap();
-            println!(
-                "Consumer took {:?} -> {:?}/msg for {target} messages (stalls: {stalled})",
-                dur,
-                dur / target as u32
-            );
-        });
-
-        prod.join().unwrap();
-        con.join().unwrap();
     }
 }

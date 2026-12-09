@@ -112,7 +112,21 @@ pub unsafe fn stream_copy_u64(dst: *mut u64, src: *const u64, len: usize) {
             std::arch::x86_64::_mm_stream_si64(dst.add(i) as *mut i64, *src.add(i) as i64);
         }
     }
-    #[cfg(not(target_arch = "x86_64"))]
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        let mut i = 0;
+        while i + 1 < len {
+            std::arch::asm!(
+                "stnp {val0}, {val1}, [{addr}]",
+                addr = in(reg) dst.add(i),
+                val0 = in(reg) *src.add(i),
+                val1 = in(reg) *src.add(i + 1),
+            );
+            i += 2;
+        }
+        if i < len { *dst.add(i) = *src.add(i); }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     unsafe {
         std::ptr::copy_nonoverlapping(src, dst, len);
     }

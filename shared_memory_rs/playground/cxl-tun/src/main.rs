@@ -6,7 +6,7 @@ use shm_cxl::core::host::PeerID;
 use shm_cxl::core::{CXLRBParams, Cacheline};
 use shm_cxl::cxl::{Ctx, RuntimeContext};
 use shm_cxl::cxl_obj::{CXLConstantSizedObject, CXLObject};
-use shm_cxl::cxl_shm::SharedMemSegmentOptions;
+use shm_cxl::cxl_shm::{ENV_VAR_MMAP_OFFSET, ENV_VAR_MMAP_SIZE, SharedMemSegmentOptions};
 use shm_cxl::utils::timestamps::{
     get_bench_metrics, record_wait_spins, reset_bench_metrics, set_bench_metrics_enabled,
 };
@@ -162,11 +162,11 @@ fn set_safe_mapping_defaults() {
     // privileged no-argument launch fall back to mapping the complete DAX
     // device. This compiled fallback must match scripts/ip_cxl.sh because the
     // restricted sudo rule intentionally accepts no command-line arguments.
-    if std::env::var_os("CXL_MAPOFFSET").is_none() {
-        unsafe { std::env::set_var("CXL_MAPOFFSET", "0x1800000000") };
+    if std::env::var_os(ENV_VAR_MMAP_OFFSET).is_none() {
+        unsafe { std::env::set_var(ENV_VAR_MMAP_OFFSET, "0x1800000000") };
     }
-    if std::env::var_os("CXL_MAPSIZE").is_none() {
-        unsafe { std::env::set_var("CXL_MAPSIZE", "1G") };
+    if std::env::var_os(ENV_VAR_MMAP_SIZE).is_none() {
+        unsafe { std::env::set_var(ENV_VAR_MMAP_SIZE, "1G") };
     }
 }
 
@@ -389,8 +389,7 @@ fn main() {
             let thread_rx_ctx = ctx.clone();
 
             let rx = std::thread::spawn(move || {
-                let mut ipc =
-                    CXLIpc::from_cl(ipc_base as *mut Cacheline, &thread_rx_ctx);
+                let mut ipc = CXLIpc::from_cl(ipc_base as *mut Cacheline, &thread_rx_ctx);
 
                 info!("[{instance_id}] CXL to Host from peer {source_id} ready.");
 

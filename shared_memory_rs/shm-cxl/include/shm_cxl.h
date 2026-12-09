@@ -26,6 +26,8 @@ typedef struct __attribute__((aligned(64))) Cacheline {
 
 #define CUSTOM_FIELD_IDX_END 7
 
+#define METADATA_SIZE_CL 1
+
 /**
  * Atm we cant implement CXLObject or the Config variant for this object.
  */
@@ -126,7 +128,6 @@ typedef struct ComOptions {
 } ComOptions;
 
 typedef struct MemOptions {
-  uintptr_t size_cl;
   enum CXLAllocVariant alloc;
 } MemOptions;
 

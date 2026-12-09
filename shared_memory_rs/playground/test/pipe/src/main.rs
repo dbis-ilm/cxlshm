@@ -58,7 +58,12 @@ fn main() {
             let segment = CXLSharedMemSegment::from_cl(base_cl, &ctx);
 
             //Case B
-            let mut myc = segment.com.named_pipes.unwrap().get_or_create_pipe(c).unwrap();
+            let mut myc = segment
+                .com
+                .named_pipes
+                .unwrap()
+                .get_or_create_pipe(c)
+                .unwrap();
 
             for n in 0..64 {
                 let _ = myc.try_push(&Cacheline::from_b0(c + n));

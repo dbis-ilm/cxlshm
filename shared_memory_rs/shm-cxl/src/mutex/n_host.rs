@@ -436,13 +436,17 @@ mod test_nhost {
     use super::*;
     use crate::core::{Cacheline, cl_set_sync, cxl_read_cacheline_sync};
     use crate::cxl_shm::SharedMemSegmentOptions;
-    use crate::utils::test::{new_ctx_for, new_ctx_leader};
-    use crate::{cxl_write_sync, utils::open_test_cxl_dev};
+    use crate::cxl_write_sync;
+    use crate::utils::test::{open_test_dev_for_leader, thread_ctx_for};
     use std::thread;
 
     #[test]
     fn tournament_peterson() {
-        let (mem, _) = open_test_cxl_dev();
+        let lock_slots = 8;
+        let opts = SharedMemSegmentOptions::default()
+            .with_hosts(lock_slots)
+            .with_size(1 << 16);
+        let (mem, ctx) = open_test_dev_for_leader(&opts);
 
         let barrier = mem as usize;
         cxl_write_sync!((barrier as *mut Cacheline, 0));
@@ -456,11 +460,6 @@ mod test_nhost {
             cl_set_sync(unsafe { cl_locks_start.add(3 * i + 2) }, 0x10101);
         }
 
-        let lock_slots = 8;
-
-        let opts = SharedMemSegmentOptions::default().with_hosts(lock_slots);
-        let ctx = new_ctx_leader(opts);
-
         let tpl = TournamentPetersonLock::init(cl_locks_header, &ctx);
         assert_eq!(
             cxl_read_cacheline_sync(cl_locks_header).d[2],
@@ -471,7 +470,7 @@ mod test_nhost {
         let mut threads = vec![];
         let machine_ids: Vec<usize> = (1..lock_slots + 1).collect();
         for i in machine_ids {
-            let thread_ctx = new_ctx_for(i as u16, opts);
+            let thread_ctx = thread_ctx_for(i as u16, &ctx);
             let thread_tpl = TournamentPetersonLock::from_cl(tpl.base_cl(), &thread_ctx);
             threads.push(thread::spawn(move || {
                 thread_tpl.lock();

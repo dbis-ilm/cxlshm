@@ -1,4 +1,4 @@
-use crate::core::{Cacheline, cxl_read_cacheline_sync};
+use crate::core::{Cacheline, cxl_read_cacheline_sync, cxl_write_cl_sync};
 use crate::cxl::Ctx;
 use crate::cxl_write_sync;
 
@@ -8,6 +8,8 @@ const OBJ_SIZE_CL_IDX: usize = 2;
 
 pub const CUSTOM_FIELD_IDX_START: usize = 3;
 pub const CUSTOM_FIELD_IDX_END: usize = 7;
+
+pub const METADATA_SIZE_CL: usize = 1;
 
 // ------------------------------------------------------
 // CXLObject trait
@@ -29,7 +31,7 @@ pub trait CXLObject {
     fn base_cl(&self) -> *mut Cacheline;
     /// Returns the first cacheline after the metadata
     fn start_cl(&self) -> *mut Cacheline {
-        unsafe { self.base_cl().add(1) }
+        unsafe { self.base_cl().add(METADATA_SIZE_CL) }
     }
 
     //type Config;
@@ -51,15 +53,12 @@ pub trait CXLObject {
 /// Creates the allocation metadata for a newly created data structure.
 /// Returns a pointer to the address directly after the metadata.
 /// Requires external locking.
-/// NOTE in the future this might clear the whole `base_cl`.
 pub fn cxl_obj_new<S: CXLObject>(base_cl: *mut Cacheline) -> *mut Cacheline {
-    // TODO maybe we make this a full cacheline write on x86 to ensure that the full line is zeroed
-    cxl_write_sync!((base_cl => [
-        (TYPE_ID_IDX, S::obj_type_id()),
-        (REF_COUNTER_IDX, 1)
-    ]));
-    // Return
-    unsafe { base_cl.add(1) }
+    let mut cl = Cacheline::empty();
+    cl.d[TYPE_ID_IDX] = S::obj_type_id();
+    cl.d[REF_COUNTER_IDX] = 1;
+    cxl_write_cl_sync(base_cl, &cl);
+    unsafe { base_cl.add(METADATA_SIZE_CL) }
 }
 
 ///Increments the reference counter resident in shared memory.
@@ -78,7 +77,7 @@ pub fn cxl_obj_from_cl_sync<S: CXLObject>(
         );
     }
     cxl_write_sync!((base_cl, REF_COUNTER_IDX, meta.d[REF_COUNTER_IDX] + 1));
-    build(meta, unsafe { base_cl.add(1) })
+    build(meta, unsafe { base_cl.add(METADATA_SIZE_CL) })
 }
 
 /// Decrements the reference counter resident in shared memory.
@@ -121,6 +120,13 @@ pub trait CXLConstantSizedObject: CXLObject {
         unsafe { self.base_cl().add(size_in_cl) }
     }
 
+    fn meta_size(&self, base_cl: *mut Cacheline) -> usize {
+        self.next_cl() as usize - base_cl as usize
+    }
+    fn meta_size_cl(&self, base_cl: *mut Cacheline) -> usize {
+        self.meta_size(base_cl) / size_of::<Cacheline>()
+    }
+
     /*
     fn new(alloc: Arc<impl Allocator>, ctx: &Ctx) -> Self
     where
@@ -139,17 +145,14 @@ pub trait CXLConstantSizedObject: CXLObject {
 /// Expects the object size to be constant during lifetime.
 /// Returns a pointer to the address directly after the metadata.
 /// Requires external locking.
-/// NOTE in the future this might clear the whole `base_cl`.
 pub fn cxl_sized_obj_new<S: CXLConstantSizedObject>(
     base_cl: *mut Cacheline,
     ctx: &Ctx,
 ) -> *mut Cacheline {
-    // TODO maybe we make this a full cacheline write on x86 to ensure that the full line is zeroed
-    cxl_write_sync!((base_cl => [
-        (TYPE_ID_IDX, S::obj_type_id()),
-        (REF_COUNTER_IDX, 1),
-        (OBJ_SIZE_CL_IDX, S::required_cachelines(ctx))
-    ]));
-    // Return
-    unsafe { base_cl.add(1) }
+    let mut cl = Cacheline::empty();
+    cl.d[TYPE_ID_IDX] = S::obj_type_id();
+    cl.d[REF_COUNTER_IDX] = 1;
+    cl.d[OBJ_SIZE_CL_IDX] = S::required_cachelines(ctx) as u64;
+    cxl_write_cl_sync(base_cl, &cl);
+    unsafe { base_cl.add(METADATA_SIZE_CL) }
 }
