@@ -299,7 +299,7 @@ fn main() {
     let mut threads: Vec<JoinHandle<_>> = Vec::new();
     for instance_id in 0..args.num_num_ipc_instances {
         // Create IPC instance
-        let base_cl_with_offset = unsafe { dev.add(ipc_opts.required_cachelines() * instance_id) };
+        let base_cl_with_offset = unsafe { dev.add(CXLIpc::required_cachelines(&ctx) * instance_id) };
         let ipc_base: u64 = if machine_id == 1 {
             CXLIpc::init(base_cl_with_offset, &ctx)
         } else {
